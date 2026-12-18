@@ -418,7 +418,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
           percentage: item.totalStudents == 0
               ? 0
               : ((item.present + item.late) / item.totalStudents) * 100,
-          status: _overview?.schoolDay == false
+          status:
+              _overview?.schoolDay == false ||
+                  item.registerStatus == AttendanceRegisterStatus.nonSchoolDay
               ? AttendanceRegisterStatus.nonSchoolDay
               : (!item.submitted ||
                     item.present + item.absent + item.late < item.totalStudents)
@@ -561,6 +563,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     final complete = classes
         .where((item) => item.status == AttendanceRegisterStatus.complete)
         .length;
+    final nonSchool = classes
+        .where((item) => item.status == AttendanceRegisterStatus.nonSchoolDay)
+        .length;
     return Wrap(
       key: const ValueKey('attendance-workflow-summary'),
       spacing: 10,
@@ -569,6 +574,8 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
         _workflowCount('Not submitted', notSubmitted, AppColors.amber),
         _workflowCount('Awaiting acknowledgment', awaiting, AppColors.blue),
         _workflowCount('Complete', complete, AppColors.green),
+        if (nonSchool > 0)
+          _workflowCount('Non-school day', nonSchool, AppColors.muted),
       ],
     );
   }
@@ -1524,7 +1531,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
             ? '${item.present} present · ${item.absent} absent · ${item.late} late · acknowledged'
             : 'Acknowledged by ${item.acknowledgedBy}',
       AttendanceRegisterStatus.nonSchoolDay =>
-        'No attendance is required for this date',
+        _overview?.schoolDay == true
+            ? 'Class-only non-school day'
+            : 'No attendance is required for this date',
     };
   }
 

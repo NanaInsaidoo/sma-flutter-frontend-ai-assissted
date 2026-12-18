@@ -236,6 +236,7 @@ class AttendanceApiClient
         _withQuery('/api/schools/$customSchoolId/attendance/students', {
           'gradeLevelId': '$gradeLevelId',
           'streamId': '$streamId',
+          'date': _date(date),
         }),
       ),
       _send(
@@ -308,6 +309,7 @@ class AttendanceApiClient
       currentDate: _dateTime(json['currentDate']) ?? DateTime.now(),
       futureDate: json['futureDate'] == true,
       schoolDay: json['schoolDay'] == true,
+      classOnlyNonSchoolDay: json['classOnlyNonSchoolDay'] == true,
       assignedClassTeacher: json['assignedClassTeacher'] == true,
       permissionAffirmationRequired:
           json['permissionAffirmationRequired'] == true,
@@ -407,6 +409,7 @@ class AttendanceApiClient
         late: _integer(item['late']),
         eventName: _string(item['eventName']),
         eventDescription: _string(item['eventDescription']),
+        classOnlyNonSchoolDay: item['classOnlyNonSchoolDay'] == true,
       );
     }).toList();
     return AttendanceTermHistory(
@@ -533,6 +536,27 @@ class AttendanceApiClient
         'type': type,
         if (description?.trim().isNotEmpty == true)
           'description': description!.trim(),
+      },
+    );
+  }
+
+  @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
+  }) async {
+    await _send(
+      'POST',
+      '/api/schools/$customSchoolId/attendance/streams/$streamId/non-school-day',
+      body: {
+        'termId': termId,
+        'date': _date(date),
+        'name': name.trim(),
+        'reason': reason.trim(),
       },
     );
   }

@@ -254,6 +254,16 @@ class FakeAttendanceRepository implements AttendanceRepository {
   }) async {}
 
   @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
+  }) async {}
+
+  @override
   Future<void> acknowledgeAttendance({
     required String customSchoolId,
     required DateTime date,

@@ -551,6 +551,63 @@ void main() {
     );
     expect(find.textContaining('classes have not submitted'), findsNothing);
   });
+
+  testWidgets('class-only non-school day is excluded from pending classes', (
+    tester,
+  ) async {
+    await pumpDashboard(
+      tester,
+      repository: _ClassNonSchoolDayAttendanceRepository(),
+    );
+
+    expect(
+      find.text('21 classes have not submitted attendance today'),
+      findsOneWidget,
+    );
+    expect(find.text('Non-school day · 1'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('view-pending-attendance-classes')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Pending attendance (21)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('pending-attendance-11')), findsNothing);
+    expect(find.byKey(const ValueKey('pending-attendance-12')), findsOneWidget);
+  });
+}
+
+class _ClassNonSchoolDayAttendanceRepository extends FakeAttendanceRepository {
+  @override
+  Future<AttendanceDashboardOverview> getOverview(String customSchoolId) async {
+    final overview = await super.getOverview(customSchoolId);
+    final first = overview.classes.first;
+    final classes = [
+      AttendanceClassSummary(
+        gradeId: first.gradeId,
+        gradeName: first.gradeName,
+        streamId: first.streamId,
+        streamName: first.streamName,
+        totalStudents: first.totalStudents,
+        teacherName: first.teacherName,
+        present: 0,
+        absent: 0,
+        late: 0,
+        attendanceRate: 0,
+        submitted: false,
+        registerStatus: AttendanceRegisterStatus.nonSchoolDay,
+      ),
+      ...overview.classes.skip(1),
+    ];
+    return AttendanceDashboardOverview(
+      currentDate: overview.currentDate,
+      schoolDay: true,
+      today: overview.today,
+      week: overview.week,
+      month: overview.month,
+      classes: classes,
+      alerts: overview.alerts,
+      streamsPending: classes.length - 1,
+    );
+  }
 }
 
 class _NonSchoolDayAttendanceRepository extends FakeAttendanceRepository {

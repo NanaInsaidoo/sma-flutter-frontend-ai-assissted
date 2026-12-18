@@ -255,6 +255,48 @@ void main() {
     expect(calendarOpened, isTrue);
   });
 
+  testWidgets('class-only closure explains the scope and blocks the register', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = _FakeAttendanceRepository(
+      context: AttendanceEntryContext(
+        date: DateTime.now(),
+        currentDate: DateTime.now(),
+        futureDate: false,
+        schoolDay: false,
+        classOnlyNonSchoolDay: true,
+        assignedClassTeacher: true,
+        permissionAffirmationRequired: false,
+        calendarMessage: 'Class excused for an official activity.',
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: AttendanceScreen(
+            customSchoolId: 'SCH-001',
+            repository: repository,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Class-only non-school day'), findsOneWidget);
+    expect(find.textContaining('official activity'), findsOneWidget);
+    expect(find.byKey(const ValueKey('view-non-school-days')), findsNothing);
+    final submit = find.byKey(const ValueKey('submit-attendance'));
+    if (submit.evaluate().isNotEmpty) {
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    }
+    expect(repository.saveCount, 0);
+  });
+
   testWidgets(
     'submitted attendance is read-only until edit and changes require a reason',
     (tester) async {
@@ -647,6 +689,16 @@ class _FakeAttendanceRepository implements AttendanceRepository {
     required String name,
     required String type,
     String? description,
+  }) async {}
+
+  @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
   }) async {}
 
   @override

@@ -536,6 +536,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   Widget _nonSchoolDayBanner() {
     final message = _entryContext?.calendarMessage.trim();
+    final classOnly = _entryContext?.classOnlyNonSchoolDay == true;
     return Container(
       key: const ValueKey('non-school-day-banner'),
       width: double.infinity,
@@ -554,18 +555,21 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 850),
             child: Text(
-              message?.isNotEmpty == true
+              classOnly
+                  ? 'Class-only non-school day. Attendance is excused for this class.${message?.isNotEmpty == true ? ' $message' : ''}'
+                  : message?.isNotEmpty == true
                   ? message!
                   : 'This date is not an official school day per the school calendar.',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
-          TextButton.icon(
-            key: const ValueKey('view-non-school-days'),
-            onPressed: widget.onOpenCalendar,
-            icon: const Icon(Icons.calendar_month_outlined, size: 18),
-            label: const Text('View non-school days'),
-          ),
+          if (!classOnly)
+            TextButton.icon(
+              key: const ValueKey('view-non-school-days'),
+              onPressed: widget.onOpenCalendar,
+              icon: const Icon(Icons.calendar_month_outlined, size: 18),
+              label: const Text('View non-school days'),
+            ),
         ],
       ),
     );

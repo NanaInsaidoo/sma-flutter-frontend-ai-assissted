@@ -88,6 +88,78 @@ void main() {
     expect(attendanceRepository.requestedStreamId, 1);
   });
 
+  testWidgets(
+    'attendance resolution confirms class-only and school-wide scope',
+    (tester) async {
+      tester.view.physicalSize = const Size(1500, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final attendance = _RecordingAttendanceRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GradeStreamsScreen(
+              customSchoolId: 'SCHOOL-1',
+              repository: _FakeClassesRepository(),
+              attendanceRepository: attendance,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('open-grade-10')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('open-stream-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('stream-tab-attendance')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resolve'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.text('Resolve attendance'), findsOneWidget);
+      expect(find.text('Class-only non-school day'), findsOneWidget);
+      expect(find.text('Whole-school non-school day'), findsOneWidget);
+      await tester.tap(find.text('Whole-school non-school day'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('All classes and staff'), findsOneWidget);
+      expect(find.text('Resolve for school'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Resolve'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Class-only non-school day'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Resolve for class'));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a reason.'), findsOneWidget);
+      expect(attendance.closedStream, isNull);
+
+      await tester.enterText(
+        find
+            .descendant(
+              of: find.byType(AlertDialog),
+              matching: find.byType(TextFormField),
+            )
+            .last,
+        'Class excused for a school activity',
+      );
+      await tester.tap(find.text('Resolve for class'));
+      await tester.pumpAndSettle();
+      expect(attendance.closedStream, 1);
+      expect(attendance.closedTerm, 1);
+      expect(attendance.closureReason, 'Class excused for a school activity');
+      expect(attendance.schoolClosures, 0);
+      expect(
+        find.textContaining('Class only · Class non-school day'),
+        findsOneWidget,
+      );
+      expect(find.text('Resolve'), findsNothing);
+    },
+  );
+
   testWidgets('class configuration keeps custom classes above GES levels', (
     tester,
   ) async {
@@ -683,6 +755,68 @@ void main() {
 class _RecordingAttendanceRepository extends FakeAttendanceRepository {
   int? requestedGradeLevelId;
   int? requestedStreamId;
+  int? closedStream;
+  int? closedTerm;
+  String? closureReason;
+  String? closureName;
+  int schoolClosures = 0;
+
+  @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
+  }) async {
+    closedStream = streamId;
+    closedTerm = termId;
+    closureReason = reason;
+    closureName = name;
+  }
+
+  @override
+  Future<void> markNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required DateTime date,
+    required String name,
+    required String type,
+    String? description,
+  }) async {
+    schoolClosures++;
+  }
+
+  @override
+  Future<AttendanceTermHistory> getTermHistory({
+    required String customSchoolId,
+    required int gradeLevelId,
+    required int streamId,
+  }) async {
+    final history = await super.getTermHistory(
+      customSchoolId: customSchoolId,
+      gradeLevelId: gradeLevelId,
+      streamId: streamId,
+    );
+    if (streamId != closedStream) return history;
+    return AttendanceTermHistory(
+      termId: history.termId,
+      teachingStartDate: history.teachingStartDate,
+      teachingEndDate: history.teachingEndDate,
+      expectedStudents: history.expectedStudents,
+      days: [
+        AttendanceDaySummary(
+          date: history.days.first.date,
+          status: AttendanceDayStatus.nonSchoolDay,
+          expectedStudents: 0,
+          classOnlyNonSchoolDay: true,
+          eventName: closureName!,
+          eventDescription: closureReason!,
+        ),
+      ],
+    );
+  }
 
   @override
   Future<AttendanceRoster> getRoster({
