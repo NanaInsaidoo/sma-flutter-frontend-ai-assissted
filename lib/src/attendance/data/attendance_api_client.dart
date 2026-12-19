@@ -410,6 +410,8 @@ class AttendanceApiClient
         eventName: _string(item['eventName']),
         eventDescription: _string(item['eventDescription']),
         classOnlyNonSchoolDay: item['classOnlyNonSchoolDay'] == true,
+        recordedBy: _string(item['recordedBy']),
+        recordedAt: _dateTime(item['recordedAt']),
       );
     }).toList();
     return AttendanceTermHistory(

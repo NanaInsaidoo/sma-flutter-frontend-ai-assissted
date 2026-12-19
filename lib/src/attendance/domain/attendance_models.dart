@@ -149,6 +149,8 @@ class AttendanceDaySummary {
     this.eventName = '',
     this.eventDescription = '',
     this.classOnlyNonSchoolDay = false,
+    this.recordedBy = '',
+    this.recordedAt,
   });
 
   final DateTime date;
@@ -161,6 +163,8 @@ class AttendanceDaySummary {
   final String eventName;
   final String eventDescription;
   final bool classOnlyNonSchoolDay;
+  final String recordedBy;
+  final DateTime? recordedAt;
 }
 
 class AttendanceTermHistory {

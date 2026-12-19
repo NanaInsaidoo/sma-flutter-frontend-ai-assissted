@@ -6,6 +6,43 @@ import 'package:http/testing.dart';
 import 'package:school_management_app/src/attendance/data/attendance_api_client.dart';
 
 void main() {
+  test('term history reads the recorded-by name and timestamp', () async {
+    final api = AttendanceApiClient(
+      accessToken: 'test-token',
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode({
+            'termId': 10,
+            'teachingStartDate': '2026-12-16',
+            'teachingEndDate': '2026-12-18',
+            'days': [
+              {
+                'date': '2026-12-18',
+                'status': 'NON_SCHOOL_DAY',
+                'classOnlyNonSchoolDay': true,
+                'eventName': 'Class non-school day',
+                'eventDescription': 'Class excused',
+                'recordedBy': 'Ama Mensah',
+                'recordedAt': '2026-12-18T09:30:00',
+              },
+              {'date': '2026-12-17', 'status': 'NON_SCHOOL_DAY'},
+            ],
+          }),
+          200,
+        ),
+      ),
+    );
+    final history = await api.getTermHistory(
+      customSchoolId: 'SCH-1',
+      gradeLevelId: 3,
+      streamId: 22,
+    );
+    expect(history.days.first.recordedBy, 'Ama Mensah');
+    expect(history.days.first.recordedAt, DateTime(2026, 12, 18, 9, 30));
+    expect(history.days.last.recordedBy, isEmpty);
+    expect(history.days.last.recordedAt, isNull);
+  });
+
   test('register roster is requested for the attendance date', () async {
     final requests = <http.Request>[];
     final api = AttendanceApiClient(

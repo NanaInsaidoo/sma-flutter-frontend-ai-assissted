@@ -2422,42 +2422,152 @@ class _StreamAttendanceTabState extends State<_StreamAttendanceTab> {
     }
   }
 
-  Future<void> _showNonSchoolDay(AttendanceDaySummary day) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(
-        day.classOnlyNonSchoolDay
-            ? 'Class-only non-school day'
-            : 'Whole-school non-school day',
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '${day.classOnlyNonSchoolDay ? widget.streamName : 'All classes and staff'} · ${_attendanceDate(day.date)}',
+  Future<void> _showNonSchoolDay(AttendanceDaySummary day) {
+    final eventName = day.eventName.trim();
+    final reason = day.eventDescription.trim();
+    final showEventName =
+        eventName.isNotEmpty &&
+        eventName != reason &&
+        !const {
+          'class non-school day',
+          'class-only non-school day',
+          'whole-school non-school day',
+          'non-school day',
+          'no school',
+        }.contains(eventName.toLowerCase());
+
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Non-school day'),
+        scrollable: true,
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.greenSoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.event_available_outlined,
+                      color: AppColors.green,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            day.classOnlyNonSchoolDay
+                                ? 'Class only'
+                                : 'Whole school',
+                            style: const TextStyle(
+                              color: Color(0xFF006B61),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            day.classOnlyNonSchoolDay
+                                ? widget.streamName
+                                : 'All classes and staff',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(_attendanceDate(day.date)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Reason',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              if (showEventName)
+                Text(
+                  eventName,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              if (reason.isNotEmpty) ...[
+                if (showEventName) const SizedBox(height: 4),
+                Text(reason),
+              ] else if (!showEventName)
+                const Text(
+                  'No reason recorded',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+              const Divider(height: 32, color: AppColors.border),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const CircleAvatar(
+                    radius: 19,
+                    backgroundColor: AppColors.background,
+                    child: Icon(
+                      Icons.person_outline,
+                      color: AppColors.muted,
+                      size: 21,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Recorded by',
+                          style: TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          day.recordedBy.isEmpty
+                              ? 'Name unavailable'
+                              : day.recordedBy,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        if (day.recordedAt != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Recorded ${_attendanceDate(day.recordedAt!)}',
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          if (day.eventName.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(
-              day.eventName,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ],
-          if (day.eventDescription.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(day.eventDescription),
-          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
         ],
       ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-      ],
-    ),
-  );
+    );
+  }
 }
 
 enum _MissingAttendanceAction { takeAttendance, classOnly, wholeSchool }

@@ -157,6 +157,44 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Resolve'), findsNothing);
+      await tester.tap(find.text('View'));
+      await tester.pumpAndSettle();
+      final details = find.byType(AlertDialog);
+      expect(details, findsOneWidget);
+      expect(
+        find.descendant(of: details, matching: find.text('Non-school day')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.text('Class only')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.text('Reason')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.text('Class excused for a school activity'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.text('Recorded by')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.text('Ama Mensah')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: details,
+          matching: find.text('Class non-school day'),
+        ),
+        findsNothing,
+      );
     },
   );
 
@@ -813,6 +851,8 @@ class _RecordingAttendanceRepository extends FakeAttendanceRepository {
           classOnlyNonSchoolDay: true,
           eventName: closureName!,
           eventDescription: closureReason!,
+          recordedBy: 'Ama Mensah',
+          recordedAt: DateTime(2026, 12, 18, 9, 30),
         ),
       ],
     );
