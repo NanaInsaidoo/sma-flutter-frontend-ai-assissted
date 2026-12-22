@@ -465,54 +465,67 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
     );
   }
 
-  Widget _header() => Wrap(
-    spacing: 16,
-    runSpacing: 12,
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      SizedBox(
-        width: 650,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _header() {
+    final today = DateTime.now();
+    final submittedToday =
+        _data?.days.any(
+          (day) =>
+              DateUtils.isSameDay(day.date, today) && day.status == 'SUBMITTED',
+        ) ??
+        false;
+    return Wrap(
+      spacing: 16,
+      runSpacing: 12,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SizedBox(
+          width: 650,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Staff attendance',
+                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''} attendance registers and term performance.',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            ],
+          ),
+        ),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
           children: [
-            const Text(
-              'Staff attendance',
-              style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+            OutlinedButton.icon(
+              key: const ValueKey('create-staff-attendance-report'),
+              onPressed: _reportLoading ? null : _openReportBuilder,
+              icon: _reportLoading
+                  ? const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.analytics_outlined),
+              label: const Text('Create report'),
             ),
-            const SizedBox(height: 4),
-            Text(
-              '${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''} attendance registers and term performance.',
-              style: const TextStyle(color: AppColors.muted),
+            FilledButton.icon(
+              key: const ValueKey('take-staff-attendance'),
+              onPressed: () => widget.onOpenRegister(today),
+              icon: Icon(
+                submittedToday ? Icons.fact_check_outlined : Icons.add,
+              ),
+              label: Text(
+                submittedToday ? 'View today’s register' : 'Take attendance',
+              ),
             ),
           ],
         ),
-      ),
-      Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          OutlinedButton.icon(
-            key: const ValueKey('create-staff-attendance-report'),
-            onPressed: _reportLoading ? null : _openReportBuilder,
-            icon: _reportLoading
-                ? const SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.analytics_outlined),
-            label: const Text('Create report'),
-          ),
-          FilledButton.icon(
-            key: const ValueKey('take-staff-attendance'),
-            onPressed: () => widget.onOpenRegister(DateTime.now()),
-            icon: const Icon(Icons.add),
-            label: const Text('Take attendance'),
-          ),
-        ],
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Future<void> _openReportBuilder() async {
     setState(() => _reportLoading = true);

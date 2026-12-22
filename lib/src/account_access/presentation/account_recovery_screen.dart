@@ -241,6 +241,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
                 ? 'Registered phone number'
                 : 'Global username',
           ),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           validator: _required,
         ),
       ];
@@ -279,6 +280,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
           controller: _code,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(labelText: 'Verification code'),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           validator: _required,
         ),
         const SizedBox(height: 12),
@@ -288,6 +290,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
               child: TextFormField(
                 controller: _firstName,
                 decoration: const InputDecoration(labelText: 'First name'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
             ),
@@ -296,6 +299,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
               child: TextFormField(
                 controller: _lastName,
                 decoration: const InputDecoration(labelText: 'Last name'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
             ),
@@ -345,6 +349,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
         controller: _newPassword,
         obscureText: true,
         decoration: const InputDecoration(labelText: 'New password'),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: _passwordValidator,
       ),
       const SizedBox(height: 12),
@@ -352,6 +357,7 @@ class _AccountRecoveryScreenState extends State<AccountRecoveryScreen> {
         controller: _confirmPassword,
         obscureText: true,
         decoration: const InputDecoration(labelText: 'Confirm new password'),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: (value) =>
             value != _newPassword.text ? 'Passwords do not match' : null,
       ),

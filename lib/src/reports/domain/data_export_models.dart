@@ -3,17 +3,53 @@ class DataExportDataset {
     required this.code,
     required this.label,
     required this.description,
+    this.exports = const [],
   });
   final String code;
   final String label;
   final String description;
+  final List<DataExportFile> exports;
 
   factory DataExportDataset.fromJson(Map<String, dynamic> json) =>
       DataExportDataset(
         code: '${json['code'] ?? ''}',
         label: '${json['label'] ?? ''}',
         description: '${json['description'] ?? ''}',
+        exports: (json['exports'] as List? ?? [])
+            .whereType<Map>()
+            .map(
+              (item) =>
+                  DataExportFile.fromJson(Map<String, dynamic>.from(item)),
+            )
+            .toList(),
       );
+}
+
+class DataExportFile {
+  const DataExportFile({
+    required this.code,
+    required this.fileName,
+    required this.label,
+    required this.description,
+    this.fields = const [],
+    this.supportsPeriod = true,
+  });
+
+  final String code;
+  final String fileName;
+  final String label;
+  final String description;
+  final List<String> fields;
+  final bool supportsPeriod;
+
+  factory DataExportFile.fromJson(Map<String, dynamic> json) => DataExportFile(
+    code: '${json['code'] ?? ''}',
+    fileName: '${json['fileName'] ?? json['code'] ?? 'data.csv'}',
+    label: '${json['label'] ?? ''}',
+    description: '${json['description'] ?? ''}',
+    fields: (json['fields'] as List? ?? []).map((item) => '$item').toList(),
+    supportsPeriod: json['supportsPeriod'] != false,
+  );
 }
 
 class DataExportTerm {
@@ -129,6 +165,7 @@ class DataExportRequest {
     this.endDate,
     this.minimumAmount,
     this.maximumAmount,
+    this.exportFile,
   });
 
   final List<String> datasets;
@@ -144,6 +181,7 @@ class DataExportRequest {
   final bool anonymized;
   final bool includeAnalysisColumns;
   final bool includeDataDictionary;
+  final String? exportFile;
 
   Map<String, dynamic> toJson() => {
     'datasets': datasets,
@@ -159,6 +197,7 @@ class DataExportRequest {
     'anonymized': anonymized,
     'includeAnalysisColumns': includeAnalysisColumns,
     'includeDataDictionary': includeDataDictionary,
+    'exportFile': exportFile,
   };
 
   static String? _date(DateTime? value) => value == null

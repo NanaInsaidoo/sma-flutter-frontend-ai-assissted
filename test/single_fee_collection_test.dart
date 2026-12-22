@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -18,7 +19,11 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       var posts = 0;
+      var receiptDownloads = 0;
       String? posted;
+      final receiptPdf = Uint8List.fromList(
+        '%PDF-1.7\nReceipt fixture\n%%EOF'.codeUnits,
+      );
       final student = {
         'customStudentId': 'STU-1',
         'studentName': 'Ama',
@@ -50,6 +55,23 @@ void main() {
             response = [
               {'id': 1, 'method': 'Cash'},
             ];
+          } else if (path.endsWith('/api/payments/school/SCH-1/receipts.pdf')) {
+            expect(request.method, 'GET');
+            expect(request.url.queryParameters['paymentIds'], '1');
+            receiptDownloads++;
+            if (receiptDownloads == 1) {
+              return http.Response(
+                jsonEncode({
+                  'message': 'Receipt storage is temporarily unavailable.',
+                }),
+                503,
+              );
+            }
+            return http.Response.bytes(
+              receiptPdf,
+              200,
+              headers: {'Content-Type': 'application/pdf'},
+            );
           } else if (path.endsWith('/api/payments') &&
               request.method == 'POST') {
             posts++;
@@ -73,14 +95,28 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => showHouseholdFeeCollection(
-                  context: context,
-                  api: api,
-                  customSchoolId: 'SCH-1',
-                  householdId: 9,
-                ),
-                child: const Text('Receive payment'),
+              builder: (context) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => showHouseholdFeeCollection(
+                      context: context,
+                      api: api,
+                      customSchoolId: 'SCH-1',
+                      householdId: 9,
+                    ),
+                    child: const Text('Receive payment'),
+                  ),
+                  TextButton(
+                    onPressed: () => showHouseholdFeeCollection(
+                      context: context,
+                      api: api,
+                      customSchoolId: 'SCH-1',
+                      householdId: 9,
+                      studentId: 'STU-1',
+                    ),
+                    child: const Text('Receive payment for Ama'),
+                  ),
+                ],
               ),
             ),
           ),
@@ -93,13 +129,19 @@ void main() {
       final amount = find.byKey(const ValueKey('payment-amount'));
       String amountText() =>
           tester.widget<TextFormField>(amount).controller!.text;
-      await tester.enterText(
-        find.byKey(const ValueKey('payment-student-search')),
-        'Am',
+      final householdSelector = find.byKey(const ValueKey('payment-household-student'));
+      Finder focusedDropdown(Finder field) => find.descendant(
+        of: field,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Focus && widget.focusNode?.hasPrimaryFocus == true,
+        ),
       );
+      expect(focusedDropdown(householdSelector), findsOneWidget);
+      await tester.tap(householdSelector);
       await tester.pumpAndSettle();
-      expect(find.text('Ama'), findsOneWidget);
-      await tester.tap(find.text('Ama'));
+      expect(find.text('Kojo · STU-2'), findsWidgets);
+      await tester.tap(find.text('Ama · STU-1').last);
       await tester.pumpAndSettle();
       expect(amountText(), isEmpty);
       await tester.tap(find.text('Save Payment'));
@@ -116,8 +158,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(amountText(), isEmpty);
       await tester.enterText(amount, '15');
-      final methodField = find.byWidgetPredicate(
-        (widget) => widget is DropdownButtonFormField<String>,
+      final methodField = find.widgetWithText(
+        DropdownButtonFormField<String>,
+        'Payment Method',
       );
       await tester.ensureVisible(methodField);
       await tester.tap(methodField);
@@ -176,19 +219,80 @@ void main() {
       expect(posted, contains('filename="receipt.pdf"'));
       expect(find.text('Tuition'), findsOneWidget);
       expect(find.text('Receipt TEST-RECEIPT'), findsOneWidget);
+      const printingChannel = MethodChannel('net.nfet.printing');
+      final receiptActions = <String>[];
+      Future<Object?> printerCallback(String method, Object arguments) async {
+        final reply = Completer<ByteData?>();
+        await messenger.handlePlatformMessage(
+          printingChannel.name,
+          printingChannel.codec.encodeMethodCall(MethodCall(method, arguments)),
+          reply.complete,
+        );
+        final envelope = await reply.future;
+        return envelope == null
+            ? null
+            : printingChannel.codec.decodeEnvelope(envelope);
+      }
+
+      messenger.setMockMethodCallHandler(printingChannel, (call) async {
+        receiptActions.add(call.method);
+        final arguments = call.arguments as Map;
+        expect(arguments['name'], 'receipt-TEST-RECEIPT.pdf');
+        if (call.method == 'printPdf') {
+          expect(await printerCallback('onLayout', arguments), receiptPdf);
+          await printerCallback('onCompleted', {
+            'job': arguments['job'],
+            'completed': true,
+          });
+        } else {
+          expect(call.method, 'sharePdf');
+          expect(arguments['doc'], receiptPdf);
+        }
+        return 1;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(printingChannel, null),
+      );
+      final receiptError = find.textContaining(
+        'Receipt storage is temporarily unavailable.',
+      );
+      await tester.ensureVisible(find.text('Print receipt'));
+      await tester.tap(find.text('Print receipt'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(AlertDialog), matching: receiptError),
+        findsOneWidget,
+      );
+      expect(receiptActions, isEmpty);
+      expect(posts, 1);
+      for (final label in ['Print receipt', 'Share']) {
+        final action = find.text(label);
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+      }
+      expect(receiptError, findsNothing);
+      expect(receiptActions, ['printPdf', 'sharePdf']);
+      expect(receiptDownloads, 2);
+      expect(posts, 1);
+
       await tester.ensureVisible(find.text('Record another'));
       await tester.tap(find.text('Record another'));
       await tester.pumpAndSettle();
       expect(amountText(), isEmpty);
-      expect(
-        tester
-            .widget<TextFormField>(
-              find.byKey(const ValueKey('payment-student-search')),
-            )
-            .controller!
-            .text,
-        isEmpty,
-      );
+      expect(find.text('Collecting fees from Ama'), findsNothing);
+      expect(householdSelector, findsOneWidget);
+      expect(focusedDropdown(householdSelector), findsOneWidget);
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Receive payment for Ama'));
+      await tester.pumpAndSettle();
+      expect(find.text('Collecting fees from Ama'), findsOneWidget);
+      expect(householdSelector, findsNothing);
+      expect(find.byKey(const ValueKey('payment-student-search')), findsNothing);
+      expect(find.textContaining('Kojo'), findsNothing);
+      expect(focusedDropdown(feeField), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

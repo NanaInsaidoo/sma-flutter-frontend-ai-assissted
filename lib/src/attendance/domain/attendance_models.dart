@@ -1,3 +1,5 @@
+import 'attendance_change_history.dart';
+
 enum AttendanceMark { unmarked, present, absent, late }
 
 enum AttendanceRegisterStatus {
@@ -433,6 +435,12 @@ abstract class AttendanceRepository {
   });
 
   Future<AttendanceEntryContext> getEntryContext({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  });
+
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
     required String customSchoolId,
     required int streamId,
     required DateTime date,

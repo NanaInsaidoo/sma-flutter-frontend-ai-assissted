@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/students/data/api_students_repository.dart';
 import 'package:school_management_app/src/students/domain/student_models.dart';
+import 'package:school_management_app/src/fees/domain/class_requirement_models.dart';
 
 void main() {
   test('loads the register when a legacy birth date uses MM/DD/YYYY', () async {
@@ -190,54 +191,316 @@ void main() {
     },
   );
 
-  test('shows approved class items while they await publication', () async {
-    final client = MockClient((request) async {
-      final path = request.url.path;
-      if (path.endsWith('/api/v1/current-term/SCH-001')) {
-        return _json({
-          'id': 44,
-          'academicYear': {'name': '2026-2027'},
-          'termType': {'name': 'First Term'},
-          'startDate': '2026-08-25',
-          'endDate': '2026-12-11',
-        });
-      }
-      if (path.endsWith('/api/students/schools/SCH-001/students/STU-001')) {
-        return _json({
-          'customStudentId': 'STU-001',
-          'firstName': 'Kojo',
-          'lastName': 'Boateng',
-          'status': 'ACTIVE',
-          'gradeLevel': {'id': 7, 'name': 'Creche'},
-          'genderName': 'Male',
-          'dateOfBirth': '2020-01-02',
-        });
-      }
-      if (path.endsWith('/api/schools/SCH-001/class-requirements')) {
-        return _json([
-          {
-            'requirementId': 90,
-            'className': 'Creche',
-            'gradeLevelId': 7,
-            'status': 'APPROVED',
-            'items': [
+  for (final hasPublished in [false, true]) {
+    test(
+      'shows approved unpublished items alongside only the active published obligations (revision: $hasPublished)',
+      () async {
+        final publishedItem = {
+          'itemId': 801,
+          'itemKey': 'books',
+          'name': 'Exercise books',
+          'quantity': 5,
+          'unit': 'pieces',
+          'dueDate': '2026-09-10',
+        };
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/api/v1/current-term/SCH-001')) {
+            return _json({
+              'id': 44,
+              'academicYear': {'name': '2026-2027'},
+              'termType': {'name': 'First Term'},
+              'startDate': '2026-08-25',
+              'endDate': '2026-12-11',
+            });
+          }
+          if (path.endsWith('/api/students/schools/SCH-001/students/STU-001')) {
+            return _json({
+              'customStudentId': 'STU-001',
+              'firstName': 'Kojo',
+              'lastName': 'Boateng',
+              'status': 'ACTIVE',
+              'gradeLevel': {'id': 7, 'name': 'Creche'},
+              'genderName': 'Male',
+              'dateOfBirth': '2020-01-02',
+            });
+          }
+          if (path.endsWith('/api/schools/SCH-001/class-requirements')) {
+            return _json([
+              if (hasPublished)
+                {
+                  'requirementId': 89,
+                  'className': 'Creche',
+                  'gradeLevelId': 7,
+                  'status': 'PUBLISHED',
+                  'items': [publishedItem],
+                },
               {
-                'itemId': 901,
-                'name': 'Exercise books',
-                'category': 'Learning materials',
-                'quantity': 10,
-                'unit': 'pieces',
-                'estimatedUnitPrice': 30,
-                'dueDate': '2026-09-10',
+                'requirementId': 90,
+                'className': 'Creche',
+                'gradeLevelId': 7,
+                'status': 'APPROVED',
+                'hasPublishedVersion': hasPublished,
+                'publishedItems': hasPublished ? [publishedItem] : [],
+                'items': [
+                  {...publishedItem, 'itemId': 901, 'quantity': 10},
+                  if (hasPublished)
+                    {
+                      'itemId': 902,
+                      'itemKey': 'pencils',
+                      'name': 'Pencils',
+                      'quantity': 4,
+                      'unit': 'pieces',
+                    },
+                ],
               },
-            ],
-          },
-        ]);
-      }
-      if (path.contains('/attendance/student/')) {
-        return _json({'attendanceRate': 0, 'recentAttendanceRecords': []});
-      }
-      return http.Response('{}', 404);
+            ]);
+          }
+          if (path.endsWith('/students/STU-001/requirements')) {
+            return _json({
+              'studentId': 'STU-001',
+              'classRequirementId': hasPublished ? 89 : null,
+              'items': hasPublished
+                  ? [
+                      {
+                        'obligationId': 41,
+                        'itemId': 801,
+                        'itemKey': 'books',
+                        'requiredQuantity': 5,
+                        'receivedQuantity': 2,
+                        'status': 'PARTIAL',
+                      },
+                    ]
+                  : [],
+              'customRequirements': [],
+            });
+          }
+          if (path.contains('/attendance/student/')) {
+            return _json({'attendanceRate': 0, 'recentAttendanceRecords': []});
+          }
+          return http.Response('{}', 404);
+        });
+        final repository = ApiStudentsRepository(
+          customSchoolId: 'SCH-001',
+          accessToken: 'token',
+          client: client,
+        );
+
+        final student = await repository.getStudent('STU-001');
+        expect(student.requirements, hasLength(hasPublished ? 2 : 1));
+        final preview = student.requirements.singleWhere(
+          (item) => item.status == StudentRequirementStatus.awaitingPublication,
+        );
+        expect(preview.name, hasPublished ? 'Pencils' : 'Exercise books');
+        expect(preview.id, isEmpty);
+        expect(preview.requiredQuantity, hasPublished ? 4 : 10);
+        expect(student.requirementsAwaitingPublication, 1);
+        expect(student.requirementsOutstanding, hasPublished ? 1 : 0);
+        if (hasPublished) {
+          final active = student.requirements.singleWhere(
+            (item) => item.id == '41',
+          );
+          expect(active.requiredQuantity, 5);
+          expect(active.receivedQuantity, 2);
+          expect(active.status, StudentRequirementStatus.partial);
+        }
+      },
+    );
+  }
+
+  for (final studentSpecific in [false, true]) {
+    test(
+      'quantity adjustment uses the student obligation and preserves the required quantity until approval (student-specific: $studentSpecific)',
+      () async {
+        var approved = false;
+        var anotherPending = false;
+        Map<String, dynamic>? submitted;
+        final client = MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/api/v1/current-term/SCH-001')) {
+            return _json({
+              'id': 44,
+              'academicYear': {'name': '2026-2027'},
+              'termType': {'name': 'First Term'},
+              'startDate': '2026-08-25',
+              'endDate': '2026-12-11',
+            });
+          }
+          if (path.endsWith('/api/students/schools/SCH-001/students/STU-001')) {
+            return _json({
+              'customStudentId': 'STU-001',
+              'firstName': 'Kojo',
+              'lastName': 'Boateng',
+              'status': 'ACTIVE',
+              'gradeLevel': {'id': 7, 'name': 'Creche'},
+              'dateOfBirth': '2020-01-02',
+            });
+          }
+          if (path.endsWith('/class-requirements')) {
+            return _json(
+              studentSpecific
+                  ? []
+                  : [
+                      {
+                        'requirementId': 90,
+                        'className': 'Creche',
+                        'gradeLevelId': 7,
+                        'status': 'PUBLISHED',
+                        'items': [
+                          {
+                            'itemId': 901,
+                            'name': 'Exercise books',
+                            'quantity': 5,
+                            'unit': 'books',
+                          },
+                        ],
+                      },
+                    ],
+            );
+          }
+          if (path.endsWith('/items/41/quantity-adjustment')) {
+            expect(request.method, 'POST');
+            submitted = Map<String, dynamic>.from(
+              jsonDecode(request.body) as Map,
+            );
+            return _json({});
+          }
+          if (path.endsWith('/students/STU-001/requirements')) {
+            final adjustment = {
+              'adjustmentId': 33,
+              'type': anotherPending
+                  ? 'INCREASED_QUANTITY'
+                  : 'REDUCED_QUANTITY',
+              'adjustedQuantity': anotherPending ? 4 : 3,
+              'reason': 'Individual requirement',
+              'workflowStatus': approved && !anotherPending
+                  ? 'ACTIVE'
+                  : 'PENDING_APPROVAL',
+            };
+            return _json({
+              'studentId': 'STU-001',
+              'classRequirementId': studentSpecific ? null : 90,
+              'items': studentSpecific
+                  ? []
+                  : [
+                      {
+                        'itemId': 901,
+                        'obligationId': 41,
+                        'baseQuantity': 5,
+                        'requiredQuantity': approved ? 3 : 5,
+                        'receivedQuantity': 2,
+                        'status': 'PARTIAL',
+                        'quantityAdjusted': approved,
+                        'adjustment': adjustment,
+                      },
+                    ],
+              'customRequirements': studentSpecific
+                  ? [
+                      {
+                        'obligationId': 41,
+                        'name': 'Exercise books',
+                        'unit': 'books',
+                        'quantity': approved ? 3 : 5,
+                        'receivedQuantity': 2,
+                        'workflowStatus': 'ACTIVE',
+                        'requirementStatus': 'PARTIAL',
+                        'quantityAdjusted': approved,
+                        'adjustment': adjustment,
+                      },
+                    ]
+                  : [],
+            });
+          }
+          if (path.contains('/attendance/student/')) {
+            return _json({'attendanceRate': 0, 'recentAttendanceRecords': []});
+          }
+          return http.Response('{}', 404);
+        });
+        final repository = ApiStudentsRepository(
+          customSchoolId: 'SCH-001',
+          accessToken: 'token',
+          client: client,
+        );
+        await repository.adjustStudentItemQuantity(
+          studentId: 'STU-001',
+          requirementId: '41',
+          adjustedQuantity: 3,
+          reason: 'Individual requirement',
+          approverId: 12,
+          submit: true,
+        );
+        expect(submitted, {
+          'adjustedQuantity': 3,
+          'reason': 'Individual requirement',
+          'submit': true,
+          'approverId': 12,
+        });
+
+        final pending = (await repository.getStudent(
+          'STU-001',
+        )).requirements.single;
+        expect(pending.requiredQuantity, 5);
+        expect(pending.receivedQuantity, 2);
+        expect(pending.quantityAdjustment?.adjustedQuantity, 3);
+        expect(pending.hasPendingItemChange, isTrue);
+        expect(pending.hasAppliedAdjustment, isFalse);
+
+        approved = true;
+        final item = (await repository.getStudent(
+          'STU-001',
+        )).requirements.single;
+        expect(item.requiredQuantity, 3);
+        expect(item.receivedQuantity, 2);
+        expect(
+          item.quantityAdjustment?.workflowStatus,
+          StudentSpecificRequirementStatus.active,
+        );
+        expect(item.hasPendingItemChange, isFalse);
+        expect(item.hasAppliedAdjustment, isTrue);
+
+        anotherPending = true;
+        final changedAgain = (await repository.getStudent(
+          'STU-001',
+        )).requirements.single;
+        expect(changedAgain.requiredQuantity, 3);
+        expect(changedAgain.hasAppliedAdjustment, isTrue);
+        expect(changedAgain.hasPendingItemChange, isTrue);
+        expect(changedAgain.quantityAdjustment?.adjustedQuantity, 4);
+      },
+    );
+  }
+
+  test('loads all adjustments for the selected student item', () async {
+    final client = MockClient((request) async {
+      expect(request.method, 'GET');
+      expect(
+        request.url.path,
+        endsWith(
+          '/api/schools/SCH-001/students/STU-001/requirement-collections/items/41/adjustments',
+        ),
+      );
+      return _json([
+        {
+          'adjustmentId': 22,
+          'type': 'REDUCED_QUANTITY',
+          'previousQuantity': 4,
+          'adjustedQuantity': 3,
+          'workflowStatus': 'ACTIVE',
+          'reason': 'Revised quantity',
+          'requesterName': 'Ben Benasco',
+          'reviewerName': 'Julis Attaka',
+          'createdAt': [2026, 12, 17, 15, 30],
+          'reviewedAt': '2026-12-18T09:15:00',
+        },
+        {
+          'adjustmentId': 21,
+          'type': 'INCREASED_QUANTITY',
+          'previousQuantity': 2,
+          'adjustedQuantity': 4,
+          'workflowStatus': 'ACTIVE',
+          'reason': 'Additional items',
+        },
+      ]);
     });
     final repository = ApiStudentsRepository(
       customSchoolId: 'SCH-001',
@@ -245,16 +508,20 @@ void main() {
       client: client,
     );
 
-    final student = await repository.getStudent('STU-001');
-
-    expect(student.requirements, hasLength(1));
-    expect(student.requirements.single.name, 'Exercise books');
-    expect(
-      student.requirements.single.status,
-      StudentRequirementStatus.awaitingPublication,
+    final history = await repository.getItemAdjustmentHistory(
+      studentId: 'STU-001',
+      requirementId: '41',
     );
-    expect(student.requirementsAwaitingPublication, 1);
-    expect(student.requirementsOutstanding, 0);
+
+    expect(history.map((item) => item.adjustmentId), [22, 21]);
+    expect(history.first.previousQuantity, 4);
+    expect(history.first.adjustedQuantity, 3);
+    expect(history.first.reason, 'Revised quantity');
+    expect(history.first.requesterName, 'Ben Benasco');
+    expect(history.first.reviewerName, 'Julis Attaka');
+    expect(history.first.createdAt, DateTime(2026, 12, 17));
+    expect(history.first.reviewedAt, DateTime(2026, 12, 18, 9, 15));
+    expect(history.last.reason, 'Additional items');
   });
 
   test(

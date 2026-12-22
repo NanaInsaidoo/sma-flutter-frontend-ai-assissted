@@ -3,20 +3,20 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../domain/shop_refund_status.dart';
+
 typedef ReceiptJson = Map<String, dynamic>;
 
 bool shopReceiptAwaitingCollection(ReceiptJson receipt) =>
     {'PENDING_COLLECTION', 'PENDING_PICKUP'}.contains(receipt['status']);
 
 String shopReceiptStatusLabel(ReceiptJson receipt) =>
+    shopRefundStatusLabel(receipt['status']) ??
     switch (receipt['status']) {
       'PENDING_COLLECTION' || 'PENDING_PICKUP' => 'Paid · Awaiting collection',
       'COLLECTED' => 'Paid · Collected',
       'CANCELLATION_PENDING' => 'Cancellation pending',
       'CANCELLED' => 'Cancelled',
-      'REFUND_PENDING' => 'Refund pending',
-      'REFUNDED' => 'Refunded',
-      'PARTIALLY_REFUNDED' => 'Partially refunded',
       _ => 'Paid',
     };
 
@@ -169,6 +169,19 @@ Future<Uint8List> buildShopReceiptPdf({
             ),
           ],
         ),
+        if ((sale['refundedAmount'] as num? ?? 0) > 0) ...[
+          _detailRow('Refunded', _money(sale['refundedAmount']), navy, muted),
+          _detailRow(
+            'Net payment',
+            _money(
+              sale['netAmount'] ??
+                  ((sale['totalAmount'] as num? ?? 0) -
+                      (sale['refundedAmount'] as num? ?? 0)),
+            ),
+            navy,
+            muted,
+          ),
+        ],
         if (pendingCollection) ...[
           pw.SizedBox(height: 18),
           pw.Container(

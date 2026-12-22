@@ -71,6 +71,37 @@ void main() {
     expect(householdNextDueDate(accounts), DateTime(2026, 9, 15));
   });
 
+  test('posted surcharges, discounts, and waivers retain separate amounts', () {
+    final account = _account(
+      balance: 140,
+      totalAdjustments: 40,
+      adjustments: [
+        _adjustment('Surcharge', 'APPROVED', 30),
+        _adjustment('Discount', 'COMPLETED', -20),
+        _adjustment('WAIVER: School support', 'ACTIVE', -10),
+        _adjustment('GROUP SURCHARGE: Term charge', 'ACTIVE', 40),
+        _adjustment('Discount', 'PENDING_APPROVAL', -40),
+        _adjustment('Surcharge', 'REJECTED', 80),
+      ],
+    );
+    expect(householdFeeAdjustments(account), (
+      surcharge: 70.0,
+      discount: 20.0,
+      waiver: 10.0,
+    ));
+  });
+
+  test('fee accounts with only a net adjustment still show its direction', () {
+    expect(
+      householdFeeAdjustments(_account(balance: 105, totalAdjustments: 5)),
+      (surcharge: 5.0, discount: 0.0, waiver: 0.0),
+    );
+    expect(
+      householdFeeAdjustments(_account(balance: 95, totalAdjustments: -5)),
+      (surcharge: 0.0, discount: 5.0, waiver: 0.0),
+    );
+  });
+
   test('received payments exclude pending and reversed money', () {
     expect(
       householdPaymentCountsAsReceived(_payment('COMPLETED', 120)),
@@ -88,8 +119,10 @@ void main() {
 FeeStudentAccount _account({
   required double balance,
   double totalFees = 0,
+  double totalAdjustments = 0,
   double totalExpected = 0,
   List<FeeAssessmentLine> assessments = const [],
+  List<FeeAccountAdjustment> adjustments = const [],
 }) {
   return FeeStudentAccount(
     termId: 1,
@@ -99,16 +132,27 @@ FeeStudentAccount _account({
     studentName: 'Student One',
     className: 'Basic 1',
     totalFees: totalFees,
-    totalAdjustments: 0,
+    totalAdjustments: totalAdjustments,
     totalExpected: totalExpected,
     totalPaid: 0,
     balance: balance,
     paymentStatus: '',
     assessments: assessments,
-    adjustments: const [],
+    adjustments: adjustments,
     payments: const [],
   );
 }
+
+FeeAccountAdjustment _adjustment(String type, String status, double amount) =>
+    FeeAccountAdjustment(
+      adjustmentId: 1,
+      adjustmentType: type,
+      feeName: 'Tuition',
+      description: '',
+      amount: amount,
+      status: status,
+      createdDate: null,
+    );
 
 FeeAssessmentLine _assessment(String status, DateTime dueDate) {
   return FeeAssessmentLine(

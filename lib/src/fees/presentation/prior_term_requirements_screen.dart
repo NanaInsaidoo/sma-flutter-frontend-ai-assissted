@@ -752,6 +752,7 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
                           : 'Quantity to carry forward',
                       suffixText: widget.requirement.unit,
                     ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) {
                       final quantity = int.tryParse(value ?? '');
                       if (quantity == null || quantity < 1) {
@@ -795,6 +796,7 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
                       labelText: 'Cash charge for current term',
                       prefixText: 'GH₵ ',
                     ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) {
                       final amount = double.tryParse(value ?? '');
                       return amount == null || amount <= 0
@@ -817,6 +819,7 @@ class _ResolutionDialogState extends State<_ResolutionDialog> {
                     labelText: 'Resolution note *',
                     hintText: 'Explain the decision for the audit record',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? 'Enter a resolution note'
                       : null,

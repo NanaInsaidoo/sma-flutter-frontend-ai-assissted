@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../common/active_view_refresh.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
 import '../data/dashboard_repository.dart';
@@ -156,6 +157,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   late Future<SchoolReadiness> _readiness;
   late Future<FeeWorkflowSummary?> _feeWorkflowSummary;
   late Future<ApprovalInbox?> _approvalInbox;
+  late final StreamSubscription<String> _admissionReviewChanges;
   late Future<SchoolNotificationInbox?> _notifications;
   late Future<bool> _shopAccess;
   late Future<bool> _payrollAccess;
@@ -190,6 +192,11 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
         : widget.readinessRepository!.getReadiness(_schoolId);
     _feeWorkflowSummary = _loadFeeWorkflowSummary();
     _approvalInbox = _loadApprovalInbox();
+    _admissionReviewChanges = AdmissionsApiClient.reviewChanges.listen((
+      school,
+    ) {
+      if (school == _schoolId) _refreshApprovalInbox();
+    });
     _notifications = _loadNotifications();
     _shopAccess = _loadShopAccess();
     _payrollAccess = _loadPayrollAccess();
@@ -201,6 +208,9 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialPage != oldWidget.initialPage) {
       _selectedPage = _schoolAdminPageFromName(widget.initialPage);
+      if (_selectedPage == _SchoolAdminPage.approvals) {
+        _approvalInbox = _loadApprovalInbox();
+      }
     }
     if (!_availableRoles.contains(_activeRole)) {
       _activeRole = _initialRole();
@@ -213,6 +223,12 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
       _payrollAccess = _loadPayrollAccess();
       _teacherWorkspace = _loadTeacherWorkspace(_activeRole);
     }
+  }
+
+  @override
+  void dispose() {
+    _admissionReviewChanges.cancel();
+    super.dispose();
   }
 
   List<String> get _availableRoles {
@@ -274,6 +290,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
       return context['isAdmin'] == true ||
           context['canSell'] == true ||
           context['canTakePayment'] == true ||
+          context['canViewPersonalActivity'] == true ||
           context['canRelease'] == true ||
           context['canHoldStock'] == true ||
           context['canBuy'] == true ||
@@ -319,12 +336,53 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     });
   }
 
-  void _refreshFeeWorkflowSummary() {
+  Future<void> _refreshVisibleSummary() async {
+    // The approvals view refreshes its inbox and publishes the result here.
+    if (_selectedPage == _SchoolAdminPage.approvals) return;
+    final previousInbox = _approvalInbox;
+    final previousDashboard = _dashboard;
+    final previousSummary = _feeWorkflowSummary;
+    final onDashboard = _selectedPage == _SchoolAdminPage.dashboard;
+    await Future.wait([
+      _loadApprovalInbox().then<void>((inbox) {
+        if (mounted && inbox != null && _approvalInbox == previousInbox) {
+          setState(() {
+            _approvalInbox = Future.value(inbox);
+          });
+        }
+      }),
+      if (onDashboard)
+        _loadDashboard().then<void>((dashboard) {
+          if (mounted && _dashboard == previousDashboard) {
+            setState(() {
+              _dashboard = Future.value(dashboard);
+            });
+          }
+        }),
+      if (onDashboard)
+        _loadFeeWorkflowSummary().then<void>((summary) {
+          if (mounted &&
+              summary != null &&
+              _feeWorkflowSummary == previousSummary) {
+            setState(() {
+              _feeWorkflowSummary = Future.value(summary);
+            });
+          }
+        }),
+    ]);
+  }
+
+  void _refreshFeeWorkflowSummary([ApprovalInbox? inbox]) {
     if (!mounted) return;
     setState(() {
       _feeWorkflowSummary = _loadFeeWorkflowSummary();
-      _approvalInbox = _loadApprovalInbox();
+      _approvalInbox = inbox == null
+          ? _loadApprovalInbox()
+          : Future.value(inbox);
       _notifications = _loadNotifications();
+      if (_selectedPage == _SchoolAdminPage.dashboard) {
+        _dashboard = _loadDashboard();
+      }
     });
   }
 
@@ -559,12 +617,31 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     });
   }
 
-  void _openRecordPaymentForStudent(EnrolledStudent student) {
-    setState(() {
-      _recordPaymentStudentId = student.id;
-      _openRecordPaymentOnNextFees = true;
-      _selectedPage = _SchoolAdminPage.fees;
-    });
+  Future<bool?> _openRecordPaymentForStudent(
+    BuildContext source,
+    EnrolledStudent student,
+  ) {
+    final householdId = student.householdRecordId;
+    if (householdId == null) {
+      ScaffoldMessenger.of(source).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This student has no household available for fee collection.',
+          ),
+        ),
+      );
+      return Future.value(false);
+    }
+    return showHouseholdFeeCollection(
+      context: source,
+      api: FeeApiClient(
+        accessToken: widget.accessToken,
+        onRefreshAccessToken: widget.onRefreshAccessToken,
+      ),
+      customSchoolId: _schoolId,
+      householdId: householdId,
+      studentId: student.id,
+    );
   }
 
   void _openRecordExpense() {
@@ -594,9 +671,14 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<SchoolReadiness>(
-      future: _readiness,
-      builder: (context, _) => _buildDashboard(),
+    return ActiveViewRefresh(
+      onRefresh: _refreshVisibleSummary,
+      onInteraction: _selectedPage != _SchoolAdminPage.approvals,
+      enabled: _schoolId.isNotEmpty,
+      child: FutureBuilder<SchoolReadiness>(
+        future: _readiness,
+        builder: (context, _) => _buildDashboard(),
+      ),
     );
   }
 
@@ -644,6 +726,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                         repository: widget.repository,
                         feeWorkflowSummary: _feeWorkflowSummary,
                         approvalInbox: _approvalInbox,
+                        loadApprovalInbox: _loadApprovalInbox,
                         notifications: _notifications,
                         onOpenNotifications: _openNotifications,
                         dashboardUnavailable: dashboardUnavailable,
@@ -739,6 +822,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                 repository: widget.repository,
                 feeWorkflowSummary: _feeWorkflowSummary,
                 approvalInbox: _approvalInbox,
+                loadApprovalInbox: _loadApprovalInbox,
                 notifications: _notifications,
                 onOpenNotifications: _openNotifications,
                 dashboardUnavailable: dashboardUnavailable,
@@ -835,6 +919,7 @@ class _DashboardBody extends StatelessWidget {
     required this.repository,
     required this.feeWorkflowSummary,
     required this.approvalInbox,
+    required this.loadApprovalInbox,
     required this.notifications,
     required this.onOpenNotifications,
     required this.dashboardUnavailable,
@@ -887,6 +972,7 @@ class _DashboardBody extends StatelessWidget {
   final DashboardRepository repository;
   final Future<FeeWorkflowSummary?> feeWorkflowSummary;
   final Future<ApprovalInbox?> approvalInbox;
+  final Future<ApprovalInbox?> Function() loadApprovalInbox;
   final Future<SchoolNotificationInbox?> notifications;
   final VoidCallback onOpenNotifications;
   final bool dashboardUnavailable;
@@ -905,7 +991,7 @@ class _DashboardBody extends StatelessWidget {
   final ValueChanged<TeacherClassAssignment> onOpenTeacherClass;
   final ValueChanged<int> onOpenAssessmentsForStream;
   final VoidCallback onOpenFeeWorkflow;
-  final VoidCallback onFeeWorkflowChanged;
+  final void Function([ApprovalInbox? inbox]) onFeeWorkflowChanged;
   final bool openFeeStructureOnNextFees;
   final String schoolId;
   final String? schoolName;
@@ -926,7 +1012,8 @@ class _DashboardBody extends StatelessWidget {
   final ValueChanged<String> onOpenStudentProfile;
   final VoidCallback onFindStudent;
   final VoidCallback onRecordPayment;
-  final ValueChanged<EnrolledStudent> onCollectStudentPayment;
+  final Future<bool?> Function(BuildContext, EnrolledStudent)
+  onCollectStudentPayment;
   final bool openNewRequisitionOnNextExpenses;
   final VoidCallback onNewRequisitionRequestConsumed;
   final VoidCallback onRecordExpense;
@@ -995,16 +1082,23 @@ class _DashboardBody extends StatelessWidget {
     if (selectedPage == _SchoolAdminPage.approvals) {
       return ApprovalsScreen(
         schoolId: schoolId,
+        sharedInbox: approvalInbox,
+        loadInbox: loadApprovalInbox,
         repository: ApprovalApiClient(
           accessToken: accessToken,
           onRefreshAccessToken: onRefreshAccessToken,
         ),
-        onInboxChanged: (_) => onFeeWorkflowChanged(),
+        onInboxChanged: onFeeWorkflowChanged,
         onOpenSource: (ApprovalItem item) {
           if (item.sourcePage == 'fees') {
             onSelectPage(_SchoolAdminPage.fees);
           } else if (item.sourcePage == 'students') {
-            onSelectPage(_SchoolAdminPage.students);
+            final studentId = item.linkedStudentId;
+            if (studentId.isNotEmpty) {
+              onOpenStudentProfile(studentId);
+            } else {
+              onSelectPage(_SchoolAdminPage.students);
+            }
           } else if (item.sourcePage == 'incidents') {
             onSelectPage(_SchoolAdminPage.incidents);
           } else if (item.sourcePage == 'shop') {
@@ -1060,7 +1154,7 @@ class _DashboardBody extends StatelessWidget {
           onRefreshAccessToken: onRefreshAccessToken,
         ),
         onOpenHousehold: () => onSelectPage(_SchoolAdminPage.households),
-        onCollectPayment: _canSeeFinancialNotices(role)
+        onCollectPayment: canCollectFeesForRole(role)
             ? onCollectStudentPayment
             : null,
         onApprovalChanged: onFeeWorkflowChanged,
@@ -2711,7 +2805,7 @@ class _MoneyRow extends StatelessWidget {
             ),
           ),
           Text(
-            'GH\u20b5${amount.toStringAsFixed(0)}',
+            'GH\u20b5${amount.toStringAsFixed(amount % 1 == 0 ? 0 : 2)}',
             style: TextStyle(
               color: color,
               fontWeight: FontWeight.w700,
@@ -5326,6 +5420,7 @@ class _CalendarEventEditorState extends State<_CalendarEventEditor> {
                             labelText: 'Event name',
                             hintText: 'e.g. PTA Meeting',
                           ),
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) =>
                               value == null || value.trim().isEmpty
                               ? 'Enter the event name'
@@ -6745,6 +6840,10 @@ class _Sidebar extends StatelessWidget {
                   decoration: InputDecoration(
                     labelText: 'Workspace',
                     labelStyle: const TextStyle(color: Color(0xFF9DA8B8)),
+                    floatingLabelStyle: const TextStyle(
+                      color: Color(0xFFB6C2D0),
+                      fontWeight: FontWeight.w600,
+                    ),
                     prefixIcon: const Icon(
                       Icons.swap_horiz_rounded,
                       color: AppColors.green,
@@ -6754,6 +6853,13 @@ class _Sidebar extends StatelessWidget {
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide.none,
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(
+                        color: Color(0xFF9EE7DC),
+                        width: 2,
+                      ),
                     ),
                   ),
                   items: roles
@@ -7228,6 +7334,11 @@ class _SidebarSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final headerColor = active
+        ? const Color(0xFF24483F)
+        : expanded
+        ? const Color(0xFF26384C)
+        : const Color(0xFF182536);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -7236,8 +7347,17 @@ class _SidebarSection extends StatelessWidget {
           child: Tooltip(
             message: collapsed ? label : '',
             child: Material(
-              color: active ? const Color(0xFF24483F) : const Color(0xFF182536),
-              borderRadius: BorderRadius.circular(10),
+              color: headerColor,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: expanded
+                    ? BorderSide(
+                        color: active
+                            ? AppColors.green.withValues(alpha: .75)
+                            : const Color(0xFF536278),
+                      )
+                    : BorderSide.none,
+              ),
               child: InkWell(
                 onTap: onTap,
                 borderRadius: BorderRadius.circular(10),
@@ -7254,7 +7374,9 @@ class _SidebarSection extends StatelessWidget {
                       Icon(
                         icon,
                         size: 20,
-                        color: active ? AppColors.green : Colors.white,
+                        color: active || expanded
+                            ? AppColors.green
+                            : Colors.white,
                       ),
                       if (!collapsed) ...[
                         const SizedBox(width: 12),
@@ -7273,10 +7395,20 @@ class _SidebarSection extends StatelessWidget {
                         AnimatedRotation(
                           turns: expanded ? 0.25 : 0,
                           duration: const Duration(milliseconds: 180),
-                          child: const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Color(0xFF9DA8B8),
-                            size: 18,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: expanded
+                                  ? Colors.white.withValues(alpha: .08)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Color(0xFFC0C9D5),
+                              size: 18,
+                            ),
                           ),
                         ),
                       ],
@@ -7292,14 +7424,41 @@ class _SidebarSection extends StatelessWidget {
           child: expanded
               ? Padding(
                   key: ValueKey('$label-expanded'),
-                  padding: EdgeInsets.only(left: collapsed ? 0 : 10),
-                  child: Column(children: children),
+                  padding: EdgeInsets.only(
+                    left: collapsed ? 4 : 12,
+                    right: collapsed ? 4 : 0,
+                    bottom: 8,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF111C2A),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.green.withValues(alpha: .45),
+                      ),
+                    ),
+                    child: _SidebarSubmenuScope(
+                      child: Column(children: children),
+                    ),
+                  ),
                 )
               : const SizedBox.shrink(),
         ),
       ],
     );
   }
+}
+
+class _SidebarSubmenuScope extends InheritedWidget {
+  const _SidebarSubmenuScope({required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SidebarSubmenuScope>() !=
+      null;
+
+  @override
+  bool updateShouldNotify(_SidebarSubmenuScope oldWidget) => false;
 }
 
 class _SidebarButton extends StatelessWidget {
@@ -7320,20 +7479,30 @@ class _SidebarButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final nested = _SidebarSubmenuScope.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: EdgeInsets.only(bottom: nested ? 4 : 8),
       child: Tooltip(
         message: collapsed ? label : '',
         child: Material(
-          color: active ? AppColors.green : const Color(0xFF202B3D),
-          borderRadius: BorderRadius.circular(10),
+          color: active
+              ? AppColors.green
+              : nested
+              ? const Color(0xFF192637)
+              : const Color(0xFF202B3D),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(nested ? 8 : 10),
+            side: nested && !active
+                ? const BorderSide(color: Color(0xFF2B3A4D))
+                : BorderSide.none,
+          ),
           child: InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(nested ? 8 : 10),
             child: Padding(
               padding: EdgeInsets.symmetric(
-                horizontal: collapsed ? 16 : 14,
-                vertical: 13,
+                horizontal: collapsed ? 14 : (nested ? 11 : 14),
+                vertical: nested ? 11 : 13,
               ),
               child: Row(
                 mainAxisAlignment: collapsed
@@ -7349,10 +7518,20 @@ class _SidebarButton extends StatelessWidget {
                         fontSize: 9,
                         fontWeight: FontWeight.w900,
                       ),
-                      child: Icon(icon, size: 20, color: Colors.white),
+                      child: Icon(
+                        icon,
+                        size: nested ? 18 : 20,
+                        color: Colors.white,
+                      ),
                     )
                   else
-                    Icon(icon, size: 20, color: Colors.white),
+                    Icon(
+                      icon,
+                      size: nested ? 18 : 20,
+                      color: active || !nested
+                          ? Colors.white
+                          : const Color(0xFFC1CAD6),
+                    ),
                   if (!collapsed) ...[
                     const SizedBox(width: 12),
                     Expanded(
@@ -7360,10 +7539,16 @@ class _SidebarButton extends StatelessWidget {
                         label,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                        style: TextStyle(
+                          color: active
+                              ? Colors.white
+                              : nested
+                              ? const Color(0xFFE2E7ED)
+                              : Colors.white,
+                          fontSize: nested ? 12.5 : 13,
+                          fontWeight: active
+                              ? FontWeight.w800
+                              : FontWeight.w600,
                           height: 1.25,
                         ),
                       ),
@@ -7383,7 +7568,8 @@ class _SidebarButton extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (label != 'Dashboard' &&
+                    if (!nested &&
+                        label != 'Dashboard' &&
                         label != 'Log out' &&
                         label != 'Collapse')
                       const Icon(
@@ -7391,6 +7577,8 @@ class _SidebarButton extends StatelessWidget {
                         color: Color(0xFF9DA8B8),
                         size: 18,
                       ),
+                    if (nested && active)
+                      const Icon(Icons.circle, color: Colors.white, size: 7),
                   ],
                 ],
               ),

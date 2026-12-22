@@ -25,6 +25,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
   late final AccountAccessApiClient _api =
       widget.api ?? AccountAccessApiClient();
   final _formKey = GlobalKey<FormState>();
+  final _contact = TextEditingController();
   final _code = TextEditingController();
   final _firstName = TextEditingController();
   final _lastName = TextEditingController();
@@ -38,19 +39,26 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
   InvitationSummary? _summary;
   VerifiedInvitation? _verified;
   ActivationResult? _result;
+  String? _verifiedInvitationToken;
   String _decision = 'CREATE_NEW';
   bool _loading = true;
   String? _error;
+  bool get _codeOnly => widget.token.isEmpty;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    if (_codeOnly) {
+      _loading = false;
+    } else {
+      _load();
+    }
   }
 
   @override
   void dispose() {
     for (final controller in [
+      _contact,
       _code,
       _firstName,
       _lastName,
@@ -95,16 +103,29 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
       _error = null;
     });
     try {
-      final verified = await _api.verifyInvitation(
-        token: widget.token,
-        code: _code.text,
-        firstName: _firstName.text,
-        lastName: _lastName.text,
-        dateOfBirth: _dob.text,
-      );
+      final VerifiedInvitation verified;
+      String? invitationToken;
+      if (_codeOnly) {
+        final result = await _api.verifyStaffCode(
+          contact: _contact.text,
+          code: _code.text,
+          dateOfBirth: _dob.text,
+        );
+        verified = result.verification;
+        invitationToken = result.invitationToken;
+      } else {
+        verified = await _api.verifyInvitation(
+          token: widget.token,
+          code: _code.text,
+          firstName: _firstName.text,
+          lastName: _lastName.text,
+          dateOfBirth: _dob.text,
+        );
+      }
       if (!mounted) return;
       setState(() {
         _verified = verified;
+        _verifiedInvitationToken = invitationToken;
         _loading = false;
         _decision = 'CREATE_NEW';
         if (verified.assignedUsername.isNotEmpty) {
@@ -131,7 +152,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
     });
     try {
       final result = await _api.activate(
-        token: widget.token,
+        token: _verifiedInvitationToken ?? widget.token,
         activationSession: _verified!.activationSession,
         decision: _verified!.accountType == 'STAFF'
             ? 'ACTIVATE_RESERVED'
@@ -267,7 +288,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             child: Card(
               child: Padding(
                 padding: const EdgeInsets.all(28),
-                child: _loading && _summary == null
+                child: !_codeOnly && _loading && _summary == null
                     ? const Center(child: CircularProgressIndicator())
                     : Form(key: _formKey, child: _content()),
               ),
@@ -280,21 +301,27 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
 
   Widget _content() {
     if (_result != null) return _success();
-    if (_summary == null) return _unavailable();
+    if (!_codeOnly && _summary == null) return _unavailable();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Icon(Icons.school_outlined, color: AppColors.green, size: 38),
         const SizedBox(height: 14),
         Text(
-          _verified == null ? 'Confirm your invitation' : 'Set up your access',
+          _verified == null
+              ? (_codeOnly ? 'Activate account' : 'Confirm your invitation')
+              : 'Set up your access',
           style: Theme.of(
             context,
           ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
         Text(
-          '${_summary!.schoolName} invited you as ${_summary!.accountType.toLowerCase()}.',
+          _codeOnly
+              ? (_verified == null
+                    ? 'Enter the contact details and code your school provided.'
+                    : '${_verified!.schoolName} · Staff account')
+              : '${_summary!.schoolName} invited you as ${_summary!.accountType.toLowerCase()}.',
           style: const TextStyle(color: AppColors.muted),
         ),
         if (_error != null) ...[
@@ -302,10 +329,81 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
           _notice(_error!, error: true),
         ],
         const SizedBox(height: 24),
-        if (_verified == null) _verificationFields() else _accountDecision(),
+        if (_verified == null)
+          _codeOnly ? _staffCodeFields() : _verificationFields()
+        else
+          _accountDecision(),
       ],
     );
   }
+
+  Widget _staffCodeFields() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      TextFormField(
+        controller: _contact,
+        decoration: const InputDecoration(
+          labelText: 'Phone number or email',
+          hintText: '+233… or name@example.com',
+        ),
+        keyboardType: TextInputType.emailAddress,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        validator: (value) {
+          final contact = value?.trim() ?? '';
+          if (contact.isEmpty) {
+            return 'Enter the contact that received the code';
+          }
+          if (contact.contains('@')) {
+            return RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(contact)
+                ? null
+                : 'Enter a valid email address';
+          }
+          final digits = contact.replaceAll(RegExp(r'[^0-9]'), '');
+          return digits.length >= 9 && digits.length <= 15
+              ? null
+              : 'Enter a valid phone number';
+        },
+      ),
+      const SizedBox(height: 14),
+      TextFormField(
+        controller: _code,
+        decoration: const InputDecoration(
+          labelText: '6-digit verification code',
+        ),
+        keyboardType: TextInputType.number,
+        autofillHints: const [AutofillHints.oneTimeCode],
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(6),
+        ],
+        autovalidateMode: AutovalidateMode.onUserInteraction,
+        validator: (value) => RegExp(r'^\d{6}$').hasMatch(value ?? '')
+            ? null
+            : 'Enter the six-digit code',
+      ),
+      const SizedBox(height: 14),
+      _dateOfBirthField(),
+      const SizedBox(height: 22),
+      SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: _loading ? null : _verify,
+          child: _loading
+              ? const _Spinner()
+              : const Text('Verify and continue'),
+        ),
+      ),
+      const SizedBox(height: 12),
+      const Text(
+        'If your code has expired, ask your school to send a new one.',
+        style: TextStyle(color: AppColors.muted),
+      ),
+      TextButton(
+        onPressed: _loading ? null : widget.onGoToLogin,
+        child: const Text('Back to sign in'),
+      ),
+    ],
+  );
 
   Widget _verificationFields() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -320,6 +418,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
           labelText: '6-digit verification code',
         ),
         keyboardType: TextInputType.number,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: _required,
       ),
       const SizedBox(height: 14),
@@ -329,6 +428,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             child: TextFormField(
               controller: _firstName,
               decoration: const InputDecoration(labelText: 'First name'),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required,
             ),
           ),
@@ -337,6 +437,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             child: TextFormField(
               controller: _lastName,
               decoration: const InputDecoration(labelText: 'Last name'),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required,
             ),
           ),
@@ -344,34 +445,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
       ),
       if (_summary!.dateOfBirthRequired) ...[
         const SizedBox(height: 14),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: TextFormField(
-                controller: _dob,
-                decoration: const InputDecoration(
-                  labelText: 'Date of birth',
-                  hintText: 'YYYY-MM-DD',
-                ),
-                keyboardType: TextInputType.datetime,
-                autofillHints: const [AutofillHints.birthday],
-                inputFormatters: [
-                  FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
-                  LengthLimitingTextInputFormatter(10),
-                ],
-                autovalidateMode: AutovalidateMode.onUserInteraction,
-                validator: _validateDateOfBirth,
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.outlined(
-              tooltip: 'Choose date of birth',
-              onPressed: _loading ? null : _chooseDateOfBirth,
-              icon: const Icon(Icons.calendar_month_outlined),
-            ),
-          ],
-        ),
+        _dateOfBirthField(),
       ],
       const SizedBox(height: 22),
       SizedBox(
@@ -394,6 +468,35 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             child: const Text('This is not me'),
           ),
         ],
+      ),
+    ],
+  );
+
+  Widget _dateOfBirthField() => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(
+        child: TextFormField(
+          controller: _dob,
+          decoration: const InputDecoration(
+            labelText: 'Date of birth',
+            hintText: 'YYYY-MM-DD',
+          ),
+          keyboardType: TextInputType.datetime,
+          autofillHints: const [AutofillHints.birthday],
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
+            LengthLimitingTextInputFormatter(10),
+          ],
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          validator: _validateDateOfBirth,
+        ),
+      ),
+      const SizedBox(width: 8),
+      IconButton.outlined(
+        tooltip: 'Choose date of birth',
+        onPressed: _loading ? null : _chooseDateOfBirth,
+        icon: const Icon(Icons.calendar_month_outlined),
       ),
     ],
   );
@@ -439,6 +542,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             decoration: const InputDecoration(
               labelText: 'Existing global username',
             ),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: _required,
           ),
           const SizedBox(height: 12),
@@ -448,6 +552,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             decoration: const InputDecoration(
               labelText: 'Existing account password',
             ),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: _required,
           ),
           const SizedBox(height: 8),
@@ -462,6 +567,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
                   ? 'Username for this school'
                   : 'New global username',
             ),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: _required,
           ),
           const SizedBox(height: 12),
@@ -473,6 +579,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
                   ? 'Password for this school'
                   : 'New password',
             ),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: _passwordValidator,
           ),
           const SizedBox(height: 12),
@@ -482,6 +589,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
             decoration: const InputDecoration(
               labelText: 'Confirm new password',
             ),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: (value) =>
                 value != _password.text ? 'Passwords do not match' : null,
           ),
@@ -522,6 +630,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
           labelText: 'Assigned username',
           suffixIcon: Icon(Icons.lock_outline),
         ),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: _required,
       ),
       const SizedBox(height: 12),
@@ -529,6 +638,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
         controller: _password,
         obscureText: true,
         decoration: const InputDecoration(labelText: 'Create password'),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: _passwordValidator,
       ),
       const SizedBox(height: 12),
@@ -536,6 +646,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
         controller: _confirmPassword,
         obscureText: true,
         decoration: const InputDecoration(labelText: 'Confirm password'),
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator: (value) =>
             value != _password.text ? 'Passwords do not match' : null,
       ),
@@ -561,7 +672,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
       ),
       const SizedBox(height: 18),
       Text(
-        'Your account is ready',
+        _codeOnly ? 'Account setup complete' : 'Your account is ready',
         style: Theme.of(
           context,
         ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),

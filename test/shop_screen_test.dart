@@ -9,6 +9,11 @@ import 'package:school_management_app/src/shop/presentation/school_shop_screen.d
 import 'package:school_management_app/src/shop/presentation/shop_accounting_csv_export.dart';
 import 'package:school_management_app/src/shop/presentation/shop_receipt_pdf.dart';
 
+Future<void> openWorkspace(WidgetTester tester, String workspace) async {
+  await tester.tap(find.byKey(ValueKey('shop-open-$workspace-workspace')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test('accounting CSV formats backend dates for spreadsheet readers', () {
     expect(
@@ -35,15 +40,27 @@ void main() {
     List<dynamic> inventoryAdjustments = const [],
     List<dynamic>? stockMovements,
     List<dynamic> customerReturns = const [],
+    List<dynamic> replacementStock = const [],
+    void Function(Map<String, dynamic>)? onReturnRequested,
+    void Function(Map<String, dynamic>)? onReplacementReleased,
+    List<dynamic> Function()? readCustomerReturns,
     List<dynamic> staffReturns = const [],
+    List<dynamic> periodRecords = const [],
+    List<dynamic> cashHandovers = const [],
     Map<String, dynamic>? report,
     void Function(Uri uri)? onReportDownload,
     void Function(Map<String, dynamic> input)? onItemSaved,
     String? itemSaveError,
     void Function(Map<String, dynamic> input)? onStockAdded,
+    void Function(Map<String, dynamic> input)? onQuarantineTransfer,
+    bool updateInventoryOnStockReceipt = false,
     void Function(Map<String, dynamic> input)? onStockIssued,
+    void Function(Map<String, dynamic> input)? onStockIssueAnswered,
     void Function(Map<String, dynamic> input)? onSaleSaved,
     void Function(Map<String, dynamic> input)? onSellerChanged,
+    void Function(Map<String, dynamic> input)? onReceiptRelease,
+    void Function(Map<String, dynamic> input)? onStaffReturnReceived,
+    bool receiptReleaseConflict = false,
     List<dynamic> studentDirectory = const [],
   }) {
     final itemRows =
@@ -102,6 +119,12 @@ void main() {
         .map((row) => Map<String, dynamic>.from(row as Map))
         .toList();
     final staffReturnRows = staffReturns
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+    final receiptRows = receipts
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+    final consignmentRows = consignments
         .map((row) => Map<String, dynamic>.from(row as Map))
         .toList();
     final reportPayload =
@@ -277,14 +300,37 @@ void main() {
       final path = request.url.path;
       dynamic body;
       if (path.endsWith('/context')) {
-        body = context;
+        final currentSeller = shopRoleRows.where(
+          (role) =>
+              role['userId'] == context['currentUserId'] &&
+              role['roleCode'] == 'SELLER',
+        );
+        final currentCashier = shopRoleRows.where(
+          (role) =>
+              role['userId'] == context['currentUserId'] &&
+              role['roleCode'] == 'CASHIER',
+        );
+        body = {
+          ...context,
+          if (currentSeller.isNotEmpty)
+            'canSell': currentSeller.first['active'] == true,
+          if (currentCashier.isNotEmpty)
+            'canSellAnyStock': currentCashier.first['active'] == true,
+        };
       } else if (path.endsWith('/dashboard')) {
         body = {
           'centralAvailable': 12,
           'reserved': 1,
           'revenue': 40,
           'profit': 10,
-          'pendingPickups': receipts.length,
+          'pendingPickups': receiptRows
+              .where(
+                (row) => const {
+                  'PENDING_COLLECTION',
+                  'PENDING_PICKUP',
+                }.contains(row['status']),
+              )
+              .length,
           'lowStock': 0,
           'flaggedReconciliations': 0,
           'lowStockItems': [],
@@ -337,9 +383,84 @@ void main() {
         };
       } else if (path.endsWith('/items')) {
         body = itemRows;
+      } else if (path.contains('/quarantine/') &&
+          path.endsWith('/transfer') &&
+          request.method == 'POST') {
+        final input = Map<String, dynamic>.from(jsonDecode(request.body));
+        onQuarantineTransfer?.call(input);
+        final id = int.parse(path.split('/')[path.split('/').length - 2]);
+        final source = itemRows.firstWhere((row) => row['id'] == id);
+        final quantity = input['quantity'] as int;
+        Map<String, dynamic> destination = source;
+        final central = (source['centralQuantity'] as num? ?? 0).toInt();
+        final held = (source['quarantinedQuantity'] as num? ?? 0).toInt();
+        if (input['action'] == 'QUARANTINE') {
+          source['centralQuantity'] = central - quantity;
+          source['quarantinedQuantity'] = held + quantity;
+          source['availableQuantity'] =
+              (source['availableQuantity'] as num? ?? 0) - quantity;
+        } else {
+          source['quarantinedQuantity'] = held - quantity;
+          final price = input['sellingPrice'] as num;
+          if (price == source['sellingPrice']) {
+            source['centralQuantity'] = central + quantity;
+            source['availableQuantity'] =
+                (source['availableQuantity'] as num? ?? 0) + quantity;
+          } else {
+            destination = {
+              ...source,
+              'id': 100 + itemRows.length,
+              'parentItemId': id,
+              'displayName':
+                  "${source['displayName']} · Resale GHS ${price.toStringAsFixed(2)}",
+              'sellingPrice': price,
+              'centralQuantity': quantity,
+              'quarantinedQuantity': 0,
+              'availableQuantity': quantity,
+              'unassignedQuantity': quantity,
+              'totalOnHand': quantity,
+              'schoolAvailableQuantity': quantity,
+              'hasStockHistory': true,
+              'version': 0,
+            };
+            itemRows.add(destination);
+          }
+        }
+        source['unassignedQuantity'] = source['centralQuantity'];
+        source['schoolAvailableQuantity'] = source['availableQuantity'];
+        source['totalOnHand'] =
+            (source['centralQuantity'] as num) +
+            (source['quarantinedQuantity'] as num);
+        source['version'] = ((source['version'] as num?) ?? 0) + 1;
+        body = {
+          'source': source,
+          'destination': destination,
+          'quantity': quantity,
+          'action': input['action'],
+        };
       } else if (path.endsWith('/stock') && request.method == 'POST') {
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
         onStockAdded?.call(input);
+        if (updateInventoryOnStockReceipt) {
+          for (final line in input['lines'] as List) {
+            final item = itemRows.firstWhere(
+              (row) => row['id'] == line['itemId'],
+            );
+            final received = line['quantity'] as int;
+            for (final field in [
+              'centralQuantity',
+              'availableQuantity',
+              'totalOnHand',
+              'unassignedQuantity',
+              'schoolAvailableQuantity',
+            ]) {
+              item[field] = (item[field] as int? ?? 0) + received;
+            }
+            item['hasStockHistory'] = true;
+            item['lowStock'] =
+                item['schoolAvailableQuantity'] <= item['lowStockThreshold'];
+          }
+        }
         body = {'id': 99, ...input};
       } else if (path.endsWith('/purchases')) {
         body = purchases;
@@ -379,23 +500,41 @@ void main() {
         final id = int.parse(path.split('/')[path.split('/').length - 2]);
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
         final row = staffReturnRows.firstWhere((value) => value['id'] == id);
+        onStaffReturnReceived?.call(input);
+        if (input['action'] == 'RECEIVE' &&
+            (input['receivedQuantity'] != row['requestedQuantity'] ||
+                input['itemsInRecipientPossession'] != true)) {
+          return http.Response(
+            jsonEncode({'message': 'Received quantity must match exactly'}),
+            400,
+          );
+        }
         row.addAll({
-          'status': input['action'] == 'REJECT'
-              ? 'REJECTED'
-              : (input['receivedQuantity'] == row['requestedQuantity']
-                    ? 'COMPLETED'
-                    : 'DISCREPANCY'),
+          'status': input['action'] == 'REJECT' ? 'REJECTED' : 'COMPLETED',
           'receivedQuantity': input['receivedQuantity'],
           'condition': input['condition'],
           'receivedByName': context['currentUserName'],
           'version': ((row['version'] as num?)?.toInt() ?? 0) + 1,
         });
         body = row;
+      } else if (path.endsWith('/returns/replacement-stock')) {
+        body = replacementStock;
       } else if (path.endsWith('/returns') && request.method == 'POST') {
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
-        final sale = (sales ?? const []).firstWhere(
-          (value) => value['id'] == input['saleId'],
+        onReturnRequested?.call(input);
+        final receipt = receiptRows.cast<Map<String, dynamic>?>().firstWhere(
+          (row) => row?['sale']?['id'] == input['saleId'],
+          orElse: () => null,
         );
+        final sale =
+            (sales ?? const []).cast<Map<String, dynamic>?>().firstWhere(
+              (value) => value?['id'] == input['saleId'],
+              orElse: () => null,
+            ) ??
+            {
+              ...Map<String, dynamic>.from(receipt!['sale'] as Map),
+              'receiptReference': receipt['reference'],
+            };
         final approver = (context['returnApprovers'] as List).firstWhere(
           (value) => value['id'] == input['approverId'],
         );
@@ -405,6 +544,8 @@ void main() {
           'receiptReference': sale['receiptReference'] ?? 'SHOP-TEST',
           'buyerName': sale['studentName'] ?? sale['buyerName'],
           'requestType': 'CUSTOMER_RETURN',
+          'outcome': input['outcome'],
+          'replacementHolderId': input['replacementHolderId'],
           'status': 'PENDING_APPROVAL',
           'reason': input['reason'],
           'requestedBy': context['currentUserId'],
@@ -412,14 +553,24 @@ void main() {
           'approverId': approver['id'],
           'approverName': approver['name'],
           'requestedAt': [2026, 9, 3, 10, 0, 0],
-          'refundAmount': 8,
+          'refundAmount': input['outcome'] == 'REFUND' ? 8 : 0,
           'version': 0,
           'lines': input['lines'],
         };
         customerReturnRows.insert(0, row);
+        if (receipt != null) {
+          for (final returned in input['lines'] as List) {
+            final line = (receipt['sale']['lines'] as List).firstWhere(
+              (line) => line['id'] == returned['saleLineId'],
+            );
+            line['returnableQuantity'] =
+                (line['returnableQuantity'] as int? ?? 0) -
+                (returned['quantity'] as int);
+          }
+        }
         body = row;
       } else if (path.endsWith('/returns')) {
-        body = customerReturnRows;
+        body = readCustomerReturns?.call() ?? customerReturnRows;
       } else if (path.contains('/returns/') && path.endsWith('/decision')) {
         final id = int.parse(path.split('/')[path.split('/').length - 2]);
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
@@ -428,6 +579,15 @@ void main() {
             ? 'REFUND_PENDING'
             : 'REJECTED';
         row['version'] = ((row['version'] as num?)?.toInt() ?? 0) + 1;
+        body = row;
+      } else if (path.contains('/returns/') &&
+          path.endsWith('/release-replacement')) {
+        final id = int.parse(path.split('/')[path.split('/').length - 2]);
+        final input = Map<String, dynamic>.from(jsonDecode(request.body));
+        onReplacementReleased?.call(input);
+        final row = customerReturnRows.firstWhere((value) => value['id'] == id);
+        row['status'] = 'COMPLETED';
+        row['replacementReleasedAt'] = '2026-12-21T21:00:00';
         body = row;
       } else if (path.contains('/returns/') && path.endsWith('/refund')) {
         final id = int.parse(path.split('/')[path.split('/').length - 2]);
@@ -475,6 +635,27 @@ void main() {
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
         onSaleSaved?.call(input);
         body = {'reference': 'SHOP-TEST-1', 'status': 'COLLECTED'};
+      } else if (path.endsWith('/redeem') && request.method == 'POST') {
+        final input = Map<String, dynamic>.from(jsonDecode(request.body));
+        onReceiptRelease?.call(input);
+        final reference = path.split('/')[path.split('/').length - 2];
+        final row = receiptRows.firstWhere(
+          (row) => row['reference'] == reference,
+        );
+        row['status'] = 'COLLECTED';
+        row['version'] = (row['version'] as num? ?? 0) + 1;
+        row['redeemedAt'] = '2026-12-21T12:48:23';
+        row['redeemedBy'] = context['currentUserId'];
+        row['redeemedByName'] = context['currentUserName'];
+        if (receiptReleaseConflict) {
+          return http.Response(
+            jsonEncode({
+              'message': 'This receipt changed. Refresh and try again',
+            }),
+            409,
+          );
+        }
+        body = row;
       } else if (path.endsWith('/receipts') && request.method == 'POST') {
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
         onSaleSaved?.call(input);
@@ -487,13 +668,15 @@ void main() {
         body =
             sales ??
             [
-              for (final receipt in receipts)
+              for (final receipt in receiptRows)
                 {
                   ...Map<String, dynamic>.from(receipt['sale'] as Map),
                   'receiptReference': receipt['reference'],
                   'createdAt': receipt['issuedAt'],
                   'status': receipt['status'],
                   'processedByName': receipt['cashierName'],
+                  'processedBy':
+                      receipt['cashierId'] ?? receipt['sale']['processedBy'],
                 },
             ];
       } else if (path.endsWith('/roles') && request.method == 'PUT') {
@@ -518,7 +701,7 @@ void main() {
                 : 100 + shopRoleRows.length,
             'userId': change['userId'],
             'userName': person['name'],
-            'roleCode': 'SELLER',
+            'roleCode': change['roleCode'],
             'active': change['active'],
           };
           if (index >= 0) {
@@ -530,22 +713,52 @@ void main() {
         body = shopRoleRows;
       } else if (path.endsWith('/roles')) {
         body = shopRoleRows;
-      } else if (path.endsWith('/reconciliations') ||
-          path.endsWith('/period-reconciliations') ||
-          path.endsWith('/cash-handovers')) {
+      } else if (path.endsWith('/period-reconciliations')) {
+        body = periodRecords;
+      } else if (path.endsWith('/cash-handovers')) {
+        body = cashHandovers;
+      } else if (path.endsWith('/reconciliations')) {
         body = [];
       } else if (path.endsWith('/audit')) {
         body = auditEvents;
       } else if (path.endsWith('/custody/available')) {
-        body = consignments;
+        body = consignmentRows;
+      } else if (path.contains('/consignments/') &&
+          path.endsWith('/acceptance')) {
+        final id = int.parse(path.split('/')[path.split('/').length - 2]);
+        final input = Map<String, dynamic>.from(jsonDecode(request.body));
+        onStockIssueAnswered?.call(input);
+        final row = consignmentRows.firstWhere((value) => value['id'] == id);
+        if (input['action'] == 'ACCEPT' &&
+            input['receivedQuantity'] == row['assignedQuantity'] &&
+            input['itemsInRecipientPossession'] == true) {
+          row['status'] = 'ACTIVE';
+          row['availableQuantity'] = row['assignedQuantity'];
+        }
+        body = row;
       } else if (path.endsWith('/consignments') && request.method == 'POST') {
         final input = Map<String, dynamic>.from(jsonDecode(request.body));
         onStockIssued?.call(input);
         body = {'id': 90, ...input, 'status': 'PENDING_ACCEPTANCE'};
       } else if (path.endsWith('/consignments')) {
-        body = consignments;
+        body = consignmentRows;
+      } else if (path.endsWith('/receipts/released')) {
+        body = receiptRows
+            .where(
+              (row) =>
+                  (row['redeemedAt'] != null ||
+                      const {
+                        'COLLECTED',
+                        'REDEEMED',
+                      }.contains(row['status'])) &&
+                  (row['redeemedBy'] == context['currentUserId'] ||
+                      (row['redeemedBy'] == null &&
+                          row['custodianId'] == context['currentUserId'])),
+            )
+            .map((row) => Map<String, dynamic>.from(row)..remove('pickupToken'))
+            .toList();
       } else if (path.endsWith('/receipts')) {
-        body = receipts;
+        body = receiptRows;
       } else {
         return http.Response(jsonEncode({'message': 'unexpected $path'}), 404);
       }
@@ -563,6 +776,469 @@ void main() {
       ),
     );
   }
+
+  testWidgets(
+    'administrator works as a seller only in the personal workspace',
+    (tester) async {
+      final changes = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 1,
+            'currentUserName': 'Ama Admin',
+            'isAdmin': true,
+            'canBuy': true,
+            'canConsign': true,
+            'canManageRoles': true,
+            'canSell': false,
+            'canTakePayment': true,
+            'canRelease': true,
+            'canHoldStock': true,
+            'staff': [
+              {'id': 1, 'name': 'Ama Admin', 'schoolRole': 'ADMINISTRATOR'},
+              {'id': 2, 'name': 'Other Seller', 'schoolRole': 'CLASS_TEACHER'},
+            ],
+          },
+          consignments: [
+            for (final id in [1, 2])
+              {
+                'id': id,
+                'holderId': id,
+                'sellerId': id,
+                'sellerName': id == 1 ? 'Ama Admin' : 'Other Seller',
+                'itemId': 1,
+                'itemName': id == 1 ? 'My Books' : 'Other Books',
+                'status': 'ACTIVE',
+                'assignedQuantity': 4,
+                'soldQuantity': 0,
+                'availableQuantity': 4,
+                'sellingPrice': 8,
+              },
+            for (final id in [1, 2])
+              {
+                'id': id + 10,
+                'holderId': id,
+                'sellerId': id,
+                'sellerName': id == 1 ? 'Ama Admin' : 'Other Seller',
+                'itemId': 1,
+                'itemName': 'Pending Books $id',
+                'status': 'PENDING_ACCEPTANCE',
+                'assignedQuantity': 10,
+                'soldQuantity': 0,
+                'availableQuantity': 0,
+                'sellingPrice': 8,
+              },
+          ],
+          receipts: [
+            for (final id in [1, 2])
+              {
+                'id': id + 20,
+                'reference': 'COLLECTION-$id',
+                'cashierId': id,
+                'custodianId': id,
+                'status': 'PENDING_COLLECTION',
+                'sale': {
+                  'id': id + 20,
+                  'processedBy': id,
+                  'lines': [
+                    {'quantity': 10},
+                  ],
+                },
+              },
+          ],
+          sales: [
+            for (final id in [1, 2])
+              {
+                'id': id,
+                'buyerName': id == 1 ? 'My Customer' : 'Other Customer',
+                'processedBy': id,
+                'processedByName': id == 1 ? 'Ama Admin' : 'Other Seller',
+                'createdAt': '2026-09-01T10:30:00',
+                'status': 'COLLECTED',
+                'modelType': 'IMMEDIATE_RELEASE',
+                'paymentMethod': 'CASH',
+                'totalAmount': id == 1 ? 8 : 30,
+                'lines': [],
+              },
+          ],
+          periodRecords: [
+            for (final id in [1, 2])
+              {
+                'id': id,
+                'staffId': id,
+                'staffName': id == 1 ? 'My Count' : 'Other Count',
+                'status': id == 1 ? 'AWAITING_SELLER_ACK' : 'REQUESTED',
+              },
+          ],
+          cashHandovers: [
+            for (final id in [1, 2])
+              {
+                'id': id,
+                'senderId': id,
+                'senderName': id == 1 ? 'My Remittance' : 'Other Remittance',
+                'recipientId': 3,
+                'recipientName': 'Treasurer',
+                'amount': 8,
+                'status': 'PENDING_RECEIPT',
+              },
+          ],
+          customerReturns: [
+            {
+              'id': 1,
+              'saleId': 1,
+              'requestedBy': 1,
+              'status': 'PENDING_APPROVAL',
+            },
+            {
+              'id': 2,
+              'saleId': 2,
+              'requestedBy': 2,
+              'status': 'REFUND_PENDING',
+            },
+          ],
+          onSellerChanged: changes.add,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('shop-open-manager-workspace')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('shop-open-seller-workspace')),
+        findsOneWidget,
+      );
+
+      Future<void> tab(String label) async {
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label))
+            .onSelected!(true);
+        await tester.pumpAndSettle();
+      }
+
+      await openWorkspace(tester, 'seller');
+      expect(find.text('Seller access required to make sales'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Items for sale'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'My returns (1)'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'My stock (1)'), findsOneWidget);
+      expect(
+        find.widgetWithText(ChoiceChip, 'Sales & receipts (1)'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'Release goods (1)'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'My cash remittances (1)'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'My reconciliation (1)'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ChoiceChip, 'Inventory'), findsNothing);
+      await tab('Sales & receipts (1)');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('shop-sell-immediate')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('shop-sell-collection')),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.widgetWithText(ChoiceChip, 'Sell items'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Items for sale'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Inventory'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Returns (2)'), findsOneWidget);
+      expect(
+        find.widgetWithText(ChoiceChip, 'Stock handovers (2)'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ChoiceChip, 'Sales (2)'), findsOneWidget);
+      expect(
+        find.widgetWithText(ChoiceChip, 'Cash remittances (2)'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'Reconciliation (2)'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('shop-tab-release')), findsNothing);
+      await tab('Sales (2)');
+      expect(find.text('My Customer'), findsOneWidget);
+      expect(find.text('Other Customer'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-receive-payment')), findsNothing);
+      await tab('Stock handovers (2)');
+      expect(find.text('My Books'), findsOneWidget);
+      expect(find.text('Other Books'), findsOneWidget);
+      expect(find.text('Return'), findsNothing);
+      await tab('Sellers');
+      await tester.ensureVisible(find.byKey(const ValueKey('shop-add-seller')));
+      await tester.tap(find.byKey(const ValueKey('shop-add-seller')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('shop-seller-search')),
+        'Ama Admin',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('shop-seller-result-1')));
+      await tester.pumpAndSettle();
+      expect(changes.single, {
+        'userId': 1,
+        'roleCode': 'SELLER',
+        'active': true,
+      });
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('shop-switch-workspace')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
+      expect(find.text('Seller access required to make sales'), findsNothing);
+      await tab('My stock (1)');
+      expect(find.text('My Books'), findsOneWidget);
+      expect(find.text('Other Books'), findsNothing);
+      expect(find.text('Prepare handover'), findsNothing);
+      expect(find.byKey(const ValueKey('shop-seller-scope-bar')), findsNothing);
+      await tab('Sales & receipts (1)');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('shop-sell-immediate')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('shop-sell-collection')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('shop-receive-payment')), findsNothing);
+      expect(find.text('My Customer'), findsOneWidget);
+      expect(find.text('Other Customer'), findsNothing);
+      expect(find.text('Sale profit'), findsNothing);
+      expect(
+        find.text('Pending collections outside this period'),
+        findsOneWidget,
+      );
+      expect(find.text('COLLECTION-1'), findsOneWidget);
+      expect(find.text('COLLECTION-2'), findsNothing);
+      await tab('My cash remittances (1)');
+      expect(find.byKey(const ValueKey('shop-remit-cash')), findsOneWidget);
+      expect(find.text('My Remittance'), findsOneWidget);
+      expect(find.text('Other Remittance'), findsNothing);
+      await tab('My reconciliation (1)');
+      expect(
+        find.byKey(const ValueKey('shop-start-reconciliation')),
+        findsNothing,
+      );
+      expect(find.text('My Count'), findsOneWidget);
+      expect(find.text('Other Count'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('shop-switch-workspace')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      await tab('Cashiers');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('shop-add-cashier')),
+      );
+      await tester.tap(find.byKey(const ValueKey('shop-add-cashier')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('shop-cashier-search')),
+        'Ama Admin',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('shop-cashier-result-1')));
+      await tester.pumpAndSettle();
+      expect(changes.last, {
+        'userId': 1,
+        'roleCode': 'CASHIER',
+        'active': true,
+      });
+      expect(
+        find.byKey(const ValueKey('shop-disable-cashier-1')),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('shop-switch-workspace')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
+      await tab('Sales & receipts (1)');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('shop-sell-collection')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-sell-collection')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-collection-holder')));
+      await tester.pumpAndSettle();
+      expect(find.text('Other Seller'), findsNothing);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byType(AlertDialog).last)).pop();
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('shop-switch-workspace')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+      await tab('Sales (2)');
+      expect(find.byKey(const ValueKey('shop-sell-immediate')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-sell-collection')), findsNothing);
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('shop-receive-payment')),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('shop-receive-payment')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-collection-holder')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other Seller').last);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .state<FormFieldState<int>>(
+              find.byKey(const ValueKey('shop-collection-holder')),
+            )
+            .value,
+        2,
+      );
+    },
+  );
+
+  testWidgets(
+    'Returns shows one pending transaction even for many items and updates live',
+    (tester) async {
+      final returns = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        appWith({
+          'currentUserId': 1,
+          'currentUserName': 'Office manager',
+          'isAdmin': true,
+          'canBuy': true,
+          'canManageRoles': true,
+          'staff': [],
+        }, readCustomerReturns: () => returns),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.widgetWithText(ChoiceChip, 'Returns'), findsOneWidget);
+      returns.add({
+        'id': 7,
+        'saleId': 30,
+        'buyerName': 'Frank Owusu',
+        'receiptReference': 'SHOP-TEST-7',
+        'requestType': 'CUSTOMER_RETURN',
+        'status': 'PENDING_APPROVAL',
+        'requestedAt': '2026-12-21T20:00:00',
+        'refundAmount': 80,
+        'lines': [
+          {
+            'id': 1,
+            'itemName': 'Exercise Book',
+            'quantity': 10,
+            'condition': 'GOOD',
+          },
+        ],
+      });
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsOneWidget);
+      returns.first['status'] = 'REFUND_PENDING';
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsOneWidget);
+      returns.first['status'] = 'COMPLETED';
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChoiceChip, 'Returns'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'manager menu picks up a reconciliation request while the shop is open',
+    (tester) async {
+      final periods = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        appWith({
+          'currentUserId': 1,
+          'currentUserName': 'Ama Manager',
+          'isAdmin': true,
+          'canBuy': true,
+          'canConsign': true,
+          'canManageRoles': true,
+          'staff': [
+            {'id': 2, 'name': 'Other Seller'},
+          ],
+        }, periodRecords: periods),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.widgetWithText(ChoiceChip, 'Reconciliation'), findsOneWidget);
+      periods.add({
+        'id': 9,
+        'staffId': 2,
+        'staffName': 'Other Seller',
+        'requestedAt': '2026-09-04T15:00:00',
+        'requestReason': 'End of term',
+        'status': 'REQUESTED',
+      });
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(ChoiceChip, 'Reconciliation (1)'),
+        findsOneWidget,
+      );
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-accounts')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Awaiting manager'), findsOneWidget);
+      expect(find.text('Other Seller'), findsWidgets);
+    },
+  );
 
   testWidgets(
     'administrator sees control pages and catalogue editor stays simple',
@@ -586,8 +1262,18 @@ void main() {
         }),
       );
       await tester.pumpAndSettle();
-
       expect(find.text('School Shop'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-open-manager-workspace')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('shop-open-seller-workspace')),
+        findsOneWidget,
+      );
+      await openWorkspace(tester, 'manager');
+
+      expect(find.text('Shop Office'), findsOneWidget);
       expect(find.text('Item types'), findsOneWidget);
       expect(find.text('Inventory'), findsOneWidget);
       expect(find.text('Sellers'), findsOneWidget);
@@ -596,18 +1282,18 @@ void main() {
 
       tester
           .widget<ChoiceChip>(
-            find.widgetWithText(ChoiceChip, 'Cash remittances'),
+            find.byKey(const ValueKey('shop-tab-remittances')),
           )
           .onSelected!(true);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('shop-remit-cash')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-remit-cash')), findsNothing);
       expect(
         find.byKey(const ValueKey('shop-start-reconciliation')),
         findsNothing,
       );
 
       tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Reconciliation'))
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-accounts')))
           .onSelected!(true);
       await tester.pumpAndSettle();
       expect(
@@ -797,6 +1483,7 @@ void main() {
         }, onItemSaved: (input) => submitted = input),
       );
       await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
 
       tester
           .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Item types'))
@@ -854,6 +1541,7 @@ void main() {
       }, onItemSaved: (input) => submitted = input),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Item types'))
@@ -897,6 +1585,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Required'), findsOneWidget);
     expect(submitted, isNull);
+    await tester.enterText(
+      find.byKey(const ValueKey('item-type-other-category')),
+      'Catering',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Required'), findsNothing);
+    expect(submitted, isNull);
   });
 
   testWidgets('duplicate item code is shown against the code field', (
@@ -921,6 +1616,7 @@ void main() {
       }, itemSaveError: 'This SKU is already used'),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Item types'))
@@ -977,6 +1673,105 @@ void main() {
     expect(find.byType(AlertDialog), findsOneWidget);
   });
 
+  testWidgets('an item type enters inventory after its first stock receipt', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      appWith(
+        {
+          'currentUserId': 1,
+          'currentUserName': 'Ama Admin',
+          'isAdmin': true,
+          'canBuy': true,
+          'canConsign': false,
+          'canSell': false,
+          'canTakePayment': false,
+          'canRelease': false,
+          'canHoldStock': false,
+          'canManageRoles': true,
+          'staff': [],
+          'roleOptions': ['BUYER'],
+          'units': ['piece'],
+          'categories': ['Stationery'],
+        },
+        items: [
+          for (final entry in [
+            (1, 'New type', false),
+            (2, 'Depleted type', true),
+          ])
+            {
+              'id': entry.$1,
+              'name': entry.$2,
+              'displayName': entry.$2,
+              'sku': 'ITEM-${entry.$1}',
+              'category': 'Stationery',
+              'unitOfMeasure': 'piece',
+              'costPrice': 2,
+              'sellingPrice': 3,
+              'centralQuantity': 0,
+              'availableQuantity': 0,
+              'totalOnHand': 0,
+              'unassignedQuantity': 0,
+              'heldQuantity': 0,
+              'schoolAvailableQuantity': 0,
+              'totalReservedQuantity': 0,
+              'holders': [],
+              'lowStockThreshold': 2,
+              'hasStockHistory': entry.$3,
+              'lowStock': entry.$3,
+              'active': true,
+              'version': 0,
+            },
+        ],
+        updateInventoryOnStockReceipt: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
+
+    Future<void> tab(String label) async {
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+    }
+
+    await tab('Item types');
+    expect(find.text('New type'), findsOneWidget);
+    expect(find.text('Depleted type'), findsOneWidget);
+    await tab('Inventory');
+    expect(find.text('New type'), findsNothing);
+    expect(find.text('Depleted type'), findsOneWidget);
+    expect(find.text('Out of stock'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('shop-add-stock')));
+    await tester.pumpAndSettle();
+    final menu = tester.widget<DropdownMenu<int>>(
+      find.byKey(const ValueKey('purchase-item-search-0')),
+    );
+    expect(menu.dropdownMenuEntries.any((entry) => entry.value == 1), isTrue);
+    menu.onSelected!(1);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('purchase-quantity-0')),
+      '5',
+    );
+    await tester.enterText(find.byKey(const ValueKey('purchase-cost-0')), '2');
+    await tester.enterText(
+      find.byKey(const ValueKey('purchase-selling-0')),
+      '3',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(FilledButton, 'Add to inventory'),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Add to inventory'));
+    await tester.pumpAndSettle();
+    expect(find.text('New type'), findsOneWidget);
+    expect(find.text('Depleted type'), findsOneWidget);
+    expect(find.text('Healthy'), findsOneWidget);
+    expect(find.text('Out of stock'), findsOneWidget);
+  });
+
   testWidgets(
     'stock entry searches a large catalogue and saves without a source',
     (tester) async {
@@ -1028,6 +1823,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
 
       tester
           .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
@@ -1096,6 +1892,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
 
       tester
           .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
@@ -1180,6 +1977,7 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Item types'))
@@ -1259,11 +2057,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
 
-      expect(find.text('Release goods'), findsOneWidget);
+      expect(
+        find.widgetWithText(ChoiceChip, 'Release goods (1)'),
+        findsOneWidget,
+      );
       expect(find.text('Take payment'), findsNothing);
       expect(find.text('Purchases'), findsNothing);
-      await tester.tap(find.text('Release goods'));
+      await tester.tap(find.byKey(const ValueKey('shop-tab-release')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-open-release-goods')));
       await tester.pumpAndSettle();
       expect(find.text('482913'), findsNothing);
       await tester.enterText(
@@ -1283,6 +2087,230 @@ void main() {
       expect(find.text('Release'), findsOneWidget);
     },
   );
+
+  testWidgets('released goods history uses paginated order rows', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      appWith(
+        {
+          'currentUserId': 4,
+          'currentUserName': 'Stock holder',
+          'canRelease': true,
+          'canHoldStock': true,
+          'canReceiveStock': true,
+          'roles': ['STOCK_HOLDER'],
+        },
+        receipts: [
+          for (var i = 1; i <= 13; i++)
+            {
+              'id': i,
+              'reference': 'COLLECTION-$i',
+              'status': 'COLLECTED',
+              'custodianId': 4,
+              'redeemedBy': 4,
+              'redeemedAt': '2026-12-${i.toString().padLeft(2, '0')}T10:00:00',
+              'cashierName': 'Cashier',
+              'sale': {
+                'studentName': 'Customer $i',
+                'totalAmount': 8,
+                'lines': [
+                  {'itemName': 'Book', 'quantity': 1},
+                ],
+              },
+            },
+          {
+            'id': 14,
+            'reference': 'STILL-PENDING',
+            'status': 'PENDING_COLLECTION',
+            'custodianId': 4,
+            'sale': {'lines': []},
+          },
+          {
+            'id': 15,
+            'reference': 'OTHER-SELLER',
+            'status': 'COLLECTED',
+            'redeemedBy': 5,
+            'custodianId': 5,
+            'sale': {'lines': []},
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
+    tester
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-release')))
+        .onSelected!(true);
+    await tester.pumpAndSettle();
+    final table = find.byKey(const ValueKey('shop-released-goods-table'));
+    expect(tester.widget<DataTable>(table).rows.length, 10);
+    expect(find.text('1-10 of 13'), findsOneWidget);
+    expect(find.text('STILL-PENDING'), findsNothing);
+    expect(find.text('OTHER-SELLER'), findsNothing);
+    tester
+        .widget<IconButton>(
+          find.byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == 'Next page',
+          ),
+        )
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(tester.widget<DataTable>(table).rows.length, 3);
+    expect(find.text('11-13 of 13'), findsOneWidget);
+    final details = find.byKey(
+      const ValueKey('shop-released-details-receipt-1'),
+    );
+    tester.widget<TextButton>(details).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('Released goods details'), findsOneWidget);
+    expect(find.text('Collected · Goods released'), findsOneWidget);
+  });
+
+  testWidgets('sales history and item performance are separate views', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      appWith({
+        'currentUserId': 1,
+        'currentUserName': 'Admin',
+        'isAdmin': true,
+        'canBuy': true,
+        'canManageRoles': true,
+        'staff': [],
+      }),
+    );
+    await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
+    tester
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
+        .onSelected!(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Sales history'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('shop-item-performance-table')),
+      findsNothing,
+    );
+    await tester.tap(find.text('Performance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sales history'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('shop-item-performance-table')),
+      findsOneWidget,
+    );
+    expect(find.text('Last 30 days'), findsOneWidget);
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sales history'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('shop-item-performance-table')),
+      findsNothing,
+    );
+  });
+
+  for (final conflict in [false, true]) {
+    testWidgets(
+      conflict
+          ? 'stale collection release displays the already collected receipt'
+          : 'collection release updates the receipt immediately and the code cannot be reused',
+      (tester) async {
+        var releaseRequests = 0;
+        await tester.pumpWidget(
+          appWith(
+            {
+              'currentUserId': 3,
+              'currentUserName': 'Admin Seller',
+              'isAdmin': true,
+              'canBuy': true,
+              'canSell': true,
+              'canTakePayment': true,
+              'canRelease': true,
+              'canHoldStock': true,
+              'canManageRoles': true,
+            },
+            receipts: [
+              {
+                'id': 3,
+                'reference': 'SHOP-TEST-COLLECTION',
+                'pickupToken': '482913',
+                'status': 'PENDING_COLLECTION',
+                'cashierId': 3,
+                'cashierName': 'Admin Seller',
+                'custodianId': 3,
+                'version': 0,
+                'sale': {
+                  'id': 10,
+                  'studentName': 'Customer',
+                  'totalAmount': 8,
+                  'lines': [
+                    {'itemName': 'Exercise Book', 'quantity': 1},
+                  ],
+                },
+              },
+            ],
+            receiptReleaseConflict: conflict,
+            onReceiptRelease: (input) {
+              expect(input['version'], 0);
+              releaseRequests++;
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openWorkspace(tester, 'seller');
+        expect(
+          find.widgetWithText(ChoiceChip, 'Release goods (1)'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('shop-tab-release')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('shop-open-release-goods')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('shop-release-search')),
+          '482913',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('shop-find-order')));
+        await tester.pumpAndSettle();
+        final releaseButton = find.byKey(
+          const ValueKey('shop-release-order-3'),
+        );
+        await tester.ensureVisible(releaseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(releaseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm release'));
+        await tester.pumpAndSettle();
+        expect(releaseRequests, 1);
+        expect(releaseButton, findsNothing);
+        expect(
+          find.byKey(const ValueKey('shop-released-goods-table')),
+          findsOneWidget,
+        );
+        expect(find.text('SHOP-TEST-COLLECTION'), findsOneWidget);
+        expect(
+          find.widgetWithText(ChoiceChip, 'Release goods'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('shop-open-release-goods')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('shop-release-search')),
+          '482913',
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('shop-find-order')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('shop-find-order')));
+        await tester.pumpAndSettle();
+        expect(releaseRequests, 1);
+        expect(releaseButton, findsNothing);
+        expect(find.text('Collected · Goods released'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets(
     'item types can be archived and restored without losing history',
@@ -1332,6 +2360,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
 
       tester
           .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Item types'))
@@ -1402,6 +2431,7 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
         .onSelected!(true);
@@ -1531,6 +2561,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
         .onSelected!(true);
@@ -1574,6 +2605,116 @@ void main() {
     expect(find.text('LINE TOTAL'), findsWidgets);
   });
 
+  testWidgets(
+    'quarantine transfers require physical confirmation and restore discounted goods as a separate item',
+    (tester) async {
+      final transfers = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        appWith({
+          'currentUserId': 1,
+          'currentUserName': 'Shop manager',
+          'isAdmin': true,
+          'canBuy': true,
+          'canManageRoles': true,
+          'staff': [],
+        }, onQuarantineTransfer: transfers.add),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-catalog')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Quarantine'));
+      await tester.pumpAndSettle();
+      expect(find.text('No stock is held for inspection.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('shop-move-to-quarantine')));
+      await tester.pumpAndSettle();
+      final quantity = find.byKey(
+        const ValueKey('quarantine-transfer-quantity'),
+      );
+      final reason = find.byKey(const ValueKey('quarantine-transfer-reason'));
+      final confirm = find.byKey(
+        const ValueKey('quarantine-transfer-confirmed'),
+      );
+      final submit = find.byKey(const ValueKey('quarantine-transfer-submit'));
+      await tester.enterText(quantity, '13');
+      await tester.pumpAndSettle();
+      expect(find.text('Only 12 units are available'), findsOneWidget);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.enterText(quantity, '4');
+      await tester.enterText(reason, 'Damaged covers');
+      await tester.pumpAndSettle();
+      expect(find.text('Only 12 units are available'), findsNothing);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      tester.widget<CheckboxListTile>(confirm).onChanged!(true);
+      await tester.pumpAndSettle();
+      tester.widget<FilledButton>(submit).onPressed!();
+      await tester.pumpAndSettle();
+      expect(transfers.single['action'], 'QUARANTINE');
+      expect(transfers.single['quantity'], 4);
+      expect(find.text('4 book'), findsOneWidget);
+      expect(find.text('Quarantine (1)'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('shop-restore-quarantine-1')),
+      );
+      await tester.pumpAndSettle();
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('shop-restore-quarantine-1')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      final price = find.byKey(const ValueKey('quarantine-transfer-price'));
+      expect(tester.widget<TextFormField>(price).controller!.text, '8.00');
+      await tester.enterText(quantity, '2');
+      await tester.enterText(price, '5.00');
+      await tester.enterText(reason, 'Fit for resale at a discount');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('separate resale item type'), findsOneWidget);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      tester.widget<CheckboxListTile>(confirm).onChanged!(true);
+      await tester.pumpAndSettle();
+      tester.widget<FilledButton>(submit).onPressed!();
+      await tester.pumpAndSettle();
+      expect(transfers.last['action'], 'RESTORE');
+      expect(transfers.last['quantity'], 2);
+      expect(transfers.last['sellingPrice'], 5);
+      expect(find.text('2 book'), findsOneWidget);
+      await tester.tap(find.text('Current stock'));
+      await tester.pumpAndSettle();
+      expect(find.text('Exercise Book · 80 pages'), findsOneWidget);
+      expect(
+        find.text('Exercise Book · 80 pages · Resale GHS 5.00'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Quarantine (1)'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('shop-restore-quarantine-1')),
+      );
+      await tester.pumpAndSettle();
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('shop-restore-quarantine-1')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextFormField>(price).controller!.text, '8.00');
+      await tester.enterText(quantity, '2');
+      await tester.enterText(
+        reason,
+        'Inspected and fit for resale at original price',
+      );
+      tester.widget<CheckboxListTile>(confirm).onChanged!(true);
+      await tester.pumpAndSettle();
+      tester.widget<FilledButton>(submit).onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('No stock is held for inspection.'), findsOneWidget);
+      expect(transfers.last['sellingPrice'], 8);
+    },
+  );
+
   testWidgets('shop registers are sortable and paginated consistently', (
     tester,
   ) async {
@@ -1590,11 +2731,28 @@ void main() {
         'sellingPrice': index + 3,
         'margin': 2,
         'centralQuantity': 20 - index,
-        'availableQuantity': 20 - index,
-        'totalOnHand': 20 - index + (index == 0 ? 7 : 0),
+        'availableQuantity': 20 - index - (index == 1 ? 2 : 0),
+        'totalOnHand':
+            20 -
+            index +
+            (index == 0
+                ? 9
+                : index == 1
+                ? 1
+                : 0),
         'unassignedQuantity': 20 - index,
         'heldQuantity': index == 0 ? 7 : 0,
-        'totalReservedQuantity': index == 0 ? 1 : 0,
+        'totalReservedQuantity': index == 0
+            ? 1
+            : index == 1
+            ? 2
+            : 0,
+        'quarantinedQuantity': index == 0
+            ? 2
+            : index == 1
+            ? 1
+            : 0,
+        if (index == 0) 'schoolAvailableQuantity': 26,
         'holders': index == 0
             ? [
                 {
@@ -1683,6 +2841,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
@@ -1692,13 +2851,54 @@ void main() {
     expect(inventoryFinder, findsOneWidget);
     var inventory = tester.widget<DataTable>(inventoryFinder);
     expect(
-      inventory.columns.take(5).every((column) => column.onSort != null),
+      inventory.columns.take(7).every((column) => column.onSort != null),
       isTrue,
     );
-    expect(inventory.columns, hasLength(6));
+    expect(inventory.columns, hasLength(9));
     expect(find.text('DATE ADDED'), findsOneWidget);
+    expect(find.text('HELD FOR INSPECTION'), findsOneWidget);
     expect(find.byKey(const ValueKey('shop-new-item-1')), findsOneWidget);
-    expect(find.text('27 piece'), findsOneWidget);
+    expect(find.text('CENTRAL STOCK'), findsOneWidget);
+    expect(find.text('STOCK WITH SELLERS'), findsOneWidget);
+    expect(find.text('AVAILABLE TO SELL'), findsOneWidget);
+    expect(find.text('TOTAL STOCK'), findsOneWidget);
+    final first = inventory.rows.firstWhere(
+      (row) => (row.key as ValueKey).value == 'shop-item-1',
+    );
+    expect((first.cells[2].child as Text).data, '20 piece');
+    expect((first.cells[3].child as Text).data, '7 piece');
+    expect((first.cells[4].child as Text).data, '26 piece');
+    expect((first.cells[5].child as Text).data, '29 piece');
+    expect((first.cells[6].child as Text).data, '2 piece');
+    await tester.tap(find.text('Quarantine (2)'));
+    await tester.pumpAndSettle();
+    expect(inventoryFinder, findsNothing);
+    final quarantineTable = tester.widget<DataTable>(
+      find.byKey(const ValueKey('shop-quarantine-table')),
+    );
+    expect(quarantineTable.columns.length, 3);
+    expect(find.text('QUARANTINED QUANTITY'), findsOneWidget);
+    expect(find.text('AVAILABLE TO SELL'), findsNothing);
+    expect(find.text('TOTAL STOCK'), findsNothing);
+    expect(find.widgetWithText(TextButton, 'Details'), findsNothing);
+    expect(find.text('Return to inventory'), findsNWidgets(2));
+    final inspectionRows = quarantineTable.rows;
+    expect(inspectionRows.length, 2);
+    expect(
+      inspectionRows.map((row) => (row.key as ValueKey).value),
+      containsAll(['shop-quarantined-item-1', 'shop-quarantined-item-2']),
+    );
+    expect((inspectionRows.first.cells[1].child as Text).data, '2 piece');
+    await tester.tap(find.text('Current stock'));
+    await tester.pumpAndSettle();
+    final older = inventory.rows.firstWhere(
+      (row) => (row.key as ValueKey).value == 'shop-item-2',
+    );
+    expect((older.cells[2].child as Text).data, '19 piece');
+    expect((older.cells[3].child as Text).data, '0 piece');
+    expect((older.cells[4].child as Text).data, '17 piece');
+    expect((older.cells[5].child as Text).data, '20 piece');
+    expect(find.text('29 piece'), findsOneWidget);
     inventory.rows.first.cells.first.onTap!();
     await tester.pumpAndSettle();
     expect(find.text('Item information'), findsOneWidget);
@@ -1734,9 +2934,18 @@ void main() {
     inventory.columns[1].onSort!(1, false);
     await tester.pumpAndSettle();
     expect(tester.widget<DataTable>(inventoryFinder).sortColumnIndex, 1);
+    inventory = tester.widget<DataTable>(inventoryFinder);
+    inventory.columns[3].onSort!(3, false);
+    await tester.pumpAndSettle();
+    expect(tester.widget<DataTable>(inventoryFinder).sortColumnIndex, 3);
+    expect(
+      (tester.widget<DataTable>(inventoryFinder).rows.first.key as ValueKey)
+          .value,
+      'shop-item-1',
+    );
 
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Stock handovers'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-consignments')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     final custody = tester.widget<DataTable>(
@@ -1748,17 +2957,26 @@ void main() {
     );
 
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('shop-sales-table')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('shop-item-performance-table')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(find.text('01 Sep 2026'), findsOneWidget);
     expect(find.text('2:05 PM'), findsOneWidget);
     expect(find.textContaining('[2026, 9, 1'), findsNothing);
+    await tester.ensureVisible(find.text('Performance'));
+    await tester.tap(find.text('Performance'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('shop-item-performance-table')),
+      findsOneWidget,
+    );
+    tester.widget<ListView>(find.byType(ListView).first).controller!.jumpTo(0);
+    await tester.pumpAndSettle();
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Audit trail'))
@@ -1795,6 +3013,7 @@ void main() {
       }, onReportDownload: (uri) => downloadedReport = uri),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Reports'))
@@ -1935,6 +3154,7 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     expect(find.widgetWithText(ChoiceChip, 'Reports'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, 'Item types'), findsNothing);
@@ -1984,8 +3204,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('shop-open-manager-workspace')),
+      findsNothing,
+    );
+    await openWorkspace(tester, 'seller');
 
-    await tester.tap(find.text('Sell items'));
+    await tester.tap(find.byKey(const ValueKey('shop-tab-sales')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sell and hand over now'));
     await tester.pumpAndSettle();
@@ -2000,6 +3225,18 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('Other Staff Marker'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('shop-sell-collection')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shop-sell-collection')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shop-collection-holder')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ama Seller (your stock)'), findsOneWidget);
+    expect(find.text('Other Staff'), findsNothing);
   });
 
   testWidgets('stock issue shows a persistent maximum quantity warning', (
@@ -2037,8 +3274,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Stock handovers'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-consignments')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Prepare handover').last);
@@ -2152,6 +3390,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Inventory'))
         .onSelected!(true);
@@ -2241,8 +3480,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Stock handovers'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-consignments')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Prepare handover').last);
@@ -2288,6 +3528,7 @@ void main() {
   testWidgets('stock recipient confirms physical receipt in a popup', (
     tester,
   ) async {
+    final answered = <Map<String, dynamic>>[];
     await tester.pumpWidget(
       appWith(
         {
@@ -2322,18 +3563,49 @@ void main() {
             'version': 0,
           },
         ],
+        onStockIssueAnswered: answered.add,
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'My stock'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-consignments')))
         .onSelected!(true);
     await tester.pumpAndSettle();
-    tester
+    final problemAction = find.byKey(const ValueKey('shop-handover-problem-5'));
+    final receiptAction = find.byKey(const ValueKey('shop-handover-confirm-5'));
+    expect(find.text('Awaiting your receipt'), findsOneWidget);
+    expect(problemAction, findsOneWidget);
+    expect(receiptAction, findsOneWidget);
+    expect(
+      tester.getRect(problemAction).right,
+      lessThan(tester.getRect(receiptAction).left),
+    );
+    expect(
+      tester.getCenter(problemAction).dy,
+      closeTo(tester.getCenter(receiptAction).dy, 1),
+    );
+    tester.widget<OutlinedButton>(problemAction).onPressed!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Report problem'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a reason'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'What is wrong?'),
+      'One book missing',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a reason'), findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, 'Back').last);
+    await tester.pumpAndSettle();
+    expect(answered, isEmpty);
+    final openReceipt = tester
         .widget<FilledButton>(
           find.widgetWithText(FilledButton, 'Confirm receipt'),
         )
-        .onPressed!();
+        .onPressed!;
+    openReceipt();
+    openReceipt();
     await tester.pumpAndSettle();
 
     expect(find.text('Confirm stock received?'), findsOneWidget);
@@ -2342,9 +3614,95 @@ void main() {
       find.textContaining('physically received and counted this stock'),
       findsOneWidget,
     );
-    await tester.tap(find.widgetWithText(TextButton, 'Back').last);
+    final quantity = find.byKey(const ValueKey('stock-receipt-quantity'));
+    final possession = find.byKey(const ValueKey('stock-receipt-possession'));
+    final submit = find.byKey(const ValueKey('confirm-stock-received'));
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.enterText(quantity, '4');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    tester.widget<CheckboxListTile>(possession).onChanged!(true);
+    await tester.pumpAndSettle();
+    await tester.enterText(quantity, '3');
+    await tester.pumpAndSettle();
+    expect(find.text('Received quantity must be exactly 4'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    expect(answered, isEmpty);
+    await tester.enterText(quantity, '4');
+    await tester.pumpAndSettle();
+    expect(find.text('Received quantity must be exactly 4'), findsNothing);
+    final confirm = tester.widget<FilledButton>(submit).onPressed!;
+    confirm();
+    confirm();
     await tester.pumpAndSettle();
     expect(find.text('Confirm stock received?'), findsNothing);
+    expect(answered.single['receivedQuantity'], 4);
+    expect(answered.single['itemsInRecipientPossession'], isTrue);
+    expect(problemAction, findsNothing);
+    expect(receiptAction, findsNothing);
+    expect(find.text('Receipt confirmed'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Return'), findsOneWidget);
+  });
+
+  testWidgets('pending handover actions stay on the first page of My stock', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      appWith(
+        {
+          'currentUserId': 9,
+          'currentUserName': 'Kofi Storekeeper',
+          'isAdmin': false,
+          'canHoldStock': true,
+        },
+        consignments: [
+          for (var id = 1; id <= 12; id++)
+            {
+              'id': id,
+              'holderId': 9,
+              'sellerName': 'Kofi Storekeeper',
+              'itemName': 'Book $id',
+              'status': 'ACTIVE',
+              'assignedQuantity': 4,
+              'soldQuantity': 0,
+              'availableQuantity': 4,
+            },
+          {
+            'id': 20,
+            'holderId': 9,
+            'sellerName': 'Kofi Storekeeper',
+            'itemName': 'Z Pencil',
+            'status': 'PENDING_ACCEPTANCE',
+            'assignedQuantity': 4,
+            'soldQuantity': 0,
+            'availableQuantity': 0,
+          },
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
+    tester
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-consignments')))
+        .onSelected!(true);
+    await tester.pumpAndSettle();
+    expect(find.text('Z Pencil'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('shop-handover-problem-20')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('shop-handover-confirm-20')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .getRect(find.byKey(const ValueKey('shop-handover-confirm-20')))
+          .right,
+      lessThanOrEqualTo(500),
+    );
   });
 
   testWidgets('sale accepts a staff member as the buyer', (tester) async {
@@ -2381,8 +3739,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sell items'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sell and hand over now'));
@@ -2455,8 +3814,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sell items'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sell and hand over now'));
@@ -2517,8 +3877,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sell items'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Sell and hand over now'));
@@ -2560,8 +3921,74 @@ void main() {
   });
 
   testWidgets(
-    'cashier receives payment from Sales and searches available items',
+    'release-only seller can receive stock and release paid orders without selling',
     (tester) async {
+      await tester.pumpWidget(
+        appWith({
+          'currentUserId': 3,
+          'currentUserName': 'Stock attendant',
+          'canReceiveStock': true,
+          'canHoldStock': true,
+          'canRelease': true,
+          'canSell': false,
+          'canTakePayment': false,
+          'canSellAnyStock': false,
+          'roles': ['STOCK_HOLDER'],
+          'staff': [],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('shop-open-manager-workspace')),
+        findsNothing,
+      );
+      await openWorkspace(tester, 'seller');
+      expect(find.text('Release-only seller'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-tab-consignments')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('shop-tab-release')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-tab-sales')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-tab-remittances')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-tab-accounts')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'delegated office manager can manage shop without collecting payments',
+    (tester) async {
+      await tester.pumpWidget(
+        appWith({
+          'currentUserId': 7,
+          'currentUserName': 'Shop administrator',
+          'isAdmin': false,
+          'canManageShop': true,
+          'canManageRoles': true,
+          'canAssignManagers': false,
+          'canBuy': true,
+          'canConsign': true,
+          'canSell': false,
+          'canSellAnyStock': false,
+          'roles': ['SHOP_MANAGER'],
+          'staff': [],
+        }),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.text('Shop Office'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-tab-catalog')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-tab-accounts')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-tab-roles')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'cashier chooses a stock holder before selling items for later collection',
+    (tester) async {
+      Map<String, dynamic>? submitted;
       await tester.pumpWidget(
         appWith(
           {
@@ -2591,19 +4018,96 @@ void main() {
               'availableQuantity': 25,
               'sellingPrice': 8,
             },
+            {
+              'id': 12,
+              'holderId': 10,
+              'holderName': 'Esi Storekeeper',
+              'locationName': 'Annex store',
+              'itemId': 1,
+              'itemName': 'Exercise Book · 80 pages',
+              'status': 'ACTIVE',
+              'availableQuantity': 14,
+              'sellingPrice': 8,
+            },
           ],
+          onSaleSaved: (input) => submitted = input,
         ),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('shop-open-seller-workspace')),
+        findsNothing,
+      );
+      await openWorkspace(tester, 'manager');
+      expect(find.widgetWithText(ChoiceChip, 'Inventory'), findsNothing);
+      expect(
+        find.widgetWithText(ChoiceChip, 'My cash remittances'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'My reconciliation'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ChoiceChip, 'Receive payment'), findsNothing);
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
       tester
-          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
           .onSelected!(true);
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shop-sell-immediate')), findsNothing);
+      expect(find.byKey(const ValueKey('shop-sell-collection')), findsNothing);
       expect(find.widgetWithText(ChoiceChip, 'Take payment'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('shop-receive-payment')),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const ValueKey('shop-receive-payment')));
       await tester.pumpAndSettle();
       expect(find.text('Sell for later collection'), findsWidgets);
-      expect(find.byType(DropdownButtonFormField<int>), findsNothing);
+      final holderPicker = find.byKey(const ValueKey('shop-collection-holder'));
+      expect(holderPicker, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-sale-item-search-0')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('shop-buyer-type')), findsNothing);
+
+      await tester.tap(holderPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Esi Storekeeper · Annex store').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Exercise Book · 80 pages · 14 available · GHS 8.00 each'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Exercise Book · 80 pages · 25 available · GHS 8.00 each'),
+        findsNothing,
+      );
+      await tester.ensureVisible(
+        find.text('Exercise Book · 80 pages · 14 available · GHS 8.00 each'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Exercise Book · 80 pages · 14 available · GHS 8.00 each'),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(holderPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(holderPicker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kofi Storekeeper · Main store').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Exercise Book · 80 pages · 14 available · GHS 8.00 each'),
+        findsNothing,
+      );
+      final itemSearch = find.byKey(const ValueKey('shop-sale-item-search-0'));
+      expect(
+        tester.widget<TextFormField>(itemSearch).controller!.text,
+        isEmpty,
+      );
 
       await tester.enterText(
         find.byKey(const ValueKey('shop-student-buyer-search')),
@@ -2629,6 +4133,10 @@ void main() {
         find.text('Held by Kofi Storekeeper · Main store'),
         findsOneWidget,
       );
+      await tester.ensureVisible(
+        find.text('Exercise Book · 80 pages · 25 available · GHS 8.00 each'),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(
         find.text('Exercise Book · 80 pages · 25 available · GHS 8.00 each'),
       );
@@ -2641,6 +4149,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Receive payment and create token'));
       await tester.pumpAndSettle();
+
+      expect(submitted?['lines'], [
+        {'itemId': 1, 'consignmentId': 11, 'quantity': 1},
+      ]);
 
       expect(find.text('Payment received'), findsOneWidget);
       expect(
@@ -2660,6 +4172,12 @@ void main() {
       expect(find.text('GHS 8.00 each'), findsOneWidget);
       expect(find.byKey(const ValueKey('shop-receipt-total')), findsOneWidget);
       expect(find.byKey(const ValueKey('shop-receipt-token')), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Present this receipt and token to Kofi Storekeeper',
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('shop-share-receipt')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('shop-download-receipt')),
@@ -2678,6 +4196,7 @@ void main() {
         'pickupToken': '482913',
         'issuedAt': '2026-09-04T14:41:00',
         'cashierName': 'Ama Cashier',
+        'cashierId': 6,
         'custodianName': 'Kofi Storekeeper',
         'sale': {
           'buyerName': 'Ama Customer',
@@ -2699,47 +4218,433 @@ void main() {
     expect(String.fromCharCodes(bytes.take(4)), '%PDF');
   });
 
-  testWidgets('issuing cashier can reopen a receipt and its token', (
+  testWidgets(
+    'cashier can reopen an outstanding receipt outside the sales date filter',
+    (tester) async {
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 6,
+            'currentUserName': 'Cashier',
+            'canTakePayment': true,
+            'roles': ['CASHIER'],
+          },
+          sales: [],
+          receipts: [
+            {
+              'id': 20,
+              'reference': 'SHOP-OLD-COLLECTION',
+              'pickupToken': '642519',
+              'status': 'PENDING_COLLECTION',
+              'cashierName': 'Cashier',
+              'cashierId': 6,
+              'issuedAt': '2025-09-04T14:41:00',
+              'version': 0,
+              'sale': {
+                'id': 30,
+                'buyerName': 'Yaw Teacher',
+                'paymentMethod': 'CASH',
+                'totalAmount': 16,
+                'lines': [
+                  {
+                    'itemName': 'Exercise Book',
+                    'quantity': 2,
+                    'unitPrice': 8,
+                    'lineTotal': 16,
+                  },
+                ],
+              },
+            },
+            {
+              'id': 21,
+              'reference': 'SHOP-OTHER-COLLECTION',
+              'status': 'PENDING_COLLECTION',
+              'cashierId': 7,
+              'sale': {'id': 31, 'lines': []},
+            },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('shop-receive-payment')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Pending collections outside this period'),
+        findsOneWidget,
+      );
+      expect(find.text('SHOP-OLD-COLLECTION'), findsOneWidget);
+      expect(find.text('SHOP-OTHER-COLLECTION'), findsNothing);
+      final open = find.byKey(const ValueKey('shop-open-receipt-20'));
+      tester.widget<TextButton>(open).onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('642519'), findsOneWidget);
+    },
+  );
+
+  for (final sellerView in [false, true]) {
+    testWidgets(
+      '${sellerView ? 'Seller' : 'Cashier'} can reopen a receipt and its token',
+      (tester) async {
+        await tester.pumpWidget(
+          appWith(
+            {
+              'currentUserId': 6,
+              'currentUserName': 'Ama Cashier',
+              'isAdmin': false,
+              'canBuy': false,
+              'canConsign': false,
+              'canSell': sellerView,
+              'canTakePayment': true,
+              'canRelease': sellerView,
+              'canHoldStock': sellerView,
+              'canManageRoles': false,
+              'roles': [sellerView ? 'SELLER' : 'CASHIER'],
+              'staff': [],
+            },
+            receipts: [
+              {
+                'id': 20,
+                'reference': 'SHOP-20260901-000020',
+                'pickupToken': '642519',
+                'status': 'PENDING_COLLECTION',
+                'cashierName': 'Ama Cashier',
+                'cashierId': 6,
+                'issuedAt': '2026-09-04T14:41:00',
+                'version': 0,
+                'sale': {
+                  'id': 30,
+                  'buyerType': 'STAFF',
+                  'buyerName': 'Yaw Teacher',
+                  'paymentMethod': 'CASH',
+                  'totalAmount': 16,
+                  'lines': [
+                    {
+                      'itemId': 1,
+                      'itemName': 'Exercise Book',
+                      'quantity': 2,
+                      'unitPrice': 8,
+                      'lineTotal': 16,
+                    },
+                  ],
+                },
+              },
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openWorkspace(tester, sellerView ? 'seller' : 'manager');
+        tester
+            .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
+            .onSelected!(true);
+        await tester.pumpAndSettle();
+        expect(find.widgetWithText(ChoiceChip, 'Take payment'), findsNothing);
+        expect(find.text('Sales history'), findsOneWidget);
+        if (sellerView) {
+          expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+          expect(
+            find.byKey(const ValueKey('shop-receive-payment')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('shop-sell-immediate')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('shop-sell-collection')),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Pending collections outside this period'),
+            findsNothing,
+          );
+          expect(find.text('My issued receipts'), findsNothing);
+        } else {
+          expect(find.byKey(const ValueKey('shop-tab-sell')), findsNothing);
+          expect(
+            find.text('Pending collections outside this period'),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('shop-receive-payment')),
+            findsOneWidget,
+          );
+        }
+        final paymentTable = tester.widget<DataTable>(
+          find.byKey(const ValueKey('shop-sales-table')),
+        );
+        expect(paymentTable.sortColumnIndex, 0);
+        expect(paymentTable.sortAscending, isFalse);
+        expect(find.text('04 Sep 2026'), findsOneWidget);
+        expect(find.text('2:41 PM'), findsOneWidget);
+        expect(find.text('Cash'), findsOneWidget);
+        expect(find.text('SHOP-20260901-000020'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('shop-sales-table-sort-date')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('shop-sales-table-sort-date')),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<DataTable>(find.byKey(const ValueKey('shop-sales-table')))
+              .sortAscending,
+          isTrue,
+        );
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('shop-view-sale-receipt-30')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('shop-view-sale-receipt-30')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('shop-receipt-preview')),
+          findsOneWidget,
+        );
+        expect(find.text('Yaw Teacher'), findsWidgets);
+        expect(find.text('Paid · Awaiting collection'), findsOneWidget);
+        expect(find.text('642519'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('shop-receipt-token')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('shop-print-receipt')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('shop-download-receipt')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('shop-share-receipt')),
+          findsOneWidget,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'shop refreshes refund pending, partial and full payment statuses',
+    (tester) async {
+      final sale = <String, dynamic>{
+        'id': 40,
+        'receiptReference': 'SHOP-REFUND-40',
+        'buyerName': 'Customer',
+        'processedBy': 1,
+        'paymentMethod': 'CASH',
+        'status': 'REFUND_PENDING',
+        'totalAmount': 16,
+        'refundedAmount': 0,
+        'netAmount': 16,
+        'lines': [],
+        'createdAt': '2026-12-21T10:00:00',
+      };
+      final returned = <String, dynamic>{
+        'id': 60,
+        'saleId': 40,
+        'receiptReference': 'SHOP-REFUND-40',
+        'buyerName': 'Customer',
+        'requestType': 'CUSTOMER_RETURN',
+        'outcome': 'REFUND',
+        'refundAmount': 8,
+        'status': 'REFUND_PENDING',
+        'refundStatus': 'REFUND_PENDING',
+        'saleTotal': 16,
+        'saleRefundedAmount': 0,
+        'requestedBy': 1,
+        'lines': [],
+      };
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 1,
+            'currentUserName': 'Admin',
+            'isAdmin': true,
+            'canBuy': true,
+            'canManageRoles': true,
+            'staff': [],
+          },
+          sales: [sale],
+          readCustomerReturns: () => [returned],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Refund pending'), findsOneWidget);
+      sale.addAll({
+        'status': 'PARTIALLY_REFUNDED',
+        'refundedAmount': 8,
+        'netAmount': 8,
+      });
+      returned.addAll({
+        'status': 'COMPLETED',
+        'refundStatus': 'PARTIALLY_REFUNDED',
+        'saleRefundedAmount': 8,
+      });
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('Partially refunded'), findsOneWidget);
+      expect(find.text('Refund pending'), findsNothing);
+      sale.addAll({'status': 'REFUNDED', 'refundedAmount': 16, 'netAmount': 0});
+      returned.addAll({'refundStatus': 'REFUNDED', 'saleRefundedAmount': 16});
+      await tester.pump(const Duration(seconds: 16));
+      await tester.pumpAndSettle();
+      expect(find.text('Fully refunded'), findsOneWidget);
+      expect(find.text('Partially refunded'), findsNothing);
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      expect(find.text('Fully refunded'), findsOneWidget);
+      final table = tester.widget<DataTable>(
+        find.byKey(const ValueKey('shop-customer-returns-table')),
+      );
+      table.rows.single.cells.first.onTap!();
+      await tester.pumpAndSettle();
+      expect(find.text('Paid refund: GHS 8.00'), findsOneWidget);
+      expect(find.text('Refunded to date: GHS 16.00'), findsOneWidget);
+    },
+  );
+
+  test('receipt labels distinguish the three refund statuses', () {
+    expect(
+      shopReceiptStatusLabel({'status': 'REFUND_PENDING'}),
+      'Refund pending',
+    );
+    expect(
+      shopReceiptStatusLabel({'status': 'PARTIALLY_REFUNDED'}),
+      'Partially refunded',
+    );
+    expect(shopReceiptStatusLabel({'status': 'REFUNDED'}), 'Fully refunded');
+  });
+
+  testWidgets(
+    'cashier cannot start a return for goods released by another seller',
+    (tester) async {
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 1,
+            'currentUserName': 'Cashier',
+            'canSellAnyStock': true,
+            'canTakePayment': true,
+            'roles': ['CASHIER'],
+          },
+          receipts: [
+            {
+              'id': 20,
+              'reference': 'SHOP-PAID-30',
+              'cashierId': 1,
+              'custodianId': 6,
+              'redeemedBy': 6,
+              'status': 'COLLECTED',
+              'sale': {
+                'id': 30,
+                'processedBy': 1,
+                'buyerName': 'Customer',
+                'status': 'COLLECTED',
+                'totalAmount': 8,
+                'lines': [
+                  {
+                    'id': 31,
+                    'itemId': 1,
+                    'itemName': 'Book',
+                    'quantity': 1,
+                    'returnableQuantity': 1,
+                    'unitPrice': 8,
+                    'lineTotal': 8,
+                  },
+                ],
+              },
+            },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      tester
+          .widget<TextButton>(find.byKey(const ValueKey('shop-open-sale-30')))
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('Sale details'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shop-start-return-30')), findsNothing);
+    },
+  );
+
+  testWidgets('release-only seller starts customer return from released goods', (
     tester,
   ) async {
     await tester.pumpWidget(
       appWith(
         {
-          'currentUserId': 6,
-          'currentUserName': 'Ama Cashier',
+          'currentUserId': 1,
+          'currentUserName': 'Stock holder',
           'isAdmin': false,
           'canBuy': false,
-          'canConsign': false,
-          'canSell': false,
-          'canTakePayment': true,
-          'canRelease': false,
-          'canHoldStock': false,
-          'canManageRoles': false,
-          'roles': ['CASHIER'],
+          'canSellAnyStock': false,
+          'roles': ['STOCK_HOLDER'],
+          'canTakePayment': false,
+          'canRelease': true,
+          'canReceiveStock': true,
+          'canHoldStock': true,
+          'returnApprovers': [
+            {'id': 2, 'name': 'Kofi Reviewer'},
+          ],
           'staff': [],
         },
         receipts: [
           {
             'id': 20,
-            'reference': 'SHOP-20260901-000020',
-            'pickupToken': '642519',
-            'status': 'PENDING_COLLECTION',
-            'cashierName': 'Ama Cashier',
-            'issuedAt': '2026-09-04T14:41:00',
-            'version': 0,
+            'reference': 'SHOP-20260903-000030',
+            'status': 'COLLECTED',
+            'cashierId': 6,
+            'custodianId': 1,
+            'redeemedBy': 1,
             'sale': {
               'id': 30,
-              'buyerType': 'STAFF',
-              'buyerName': 'Yaw Teacher',
+              'receiptReference': 'SHOP-20260903-000030',
+              'buyerName': 'Ama Customer',
+              'studentName': 'Ama Customer',
+              'modelType': 'STORE_COLLECTION',
+              'processedByName': 'Ama Cashier',
+              'processedBy': 6,
               'paymentMethod': 'CASH',
-              'totalAmount': 16,
+              'status': 'COLLECTED',
+              'totalAmount': 8,
+              'profit': 2,
+              'createdAt': [2026, 9, 3, 9, 0, 0],
               'lines': [
                 {
+                  'id': 31,
                   'itemId': 1,
                   'itemName': 'Exercise Book',
-                  'quantity': 2,
+                  'quantity': 1,
+                  'returnableQuantity': 1,
                   'unitPrice': 8,
-                  'lineTotal': 16,
+                  'lineTotal': 8,
                 },
               ],
             },
@@ -2748,104 +4653,16 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'seller');
+    expect(find.byKey(const ValueKey('shop-tab-sales')), findsNothing);
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
-        .onSelected!(true);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(ChoiceChip, 'Take payment'), findsNothing);
-    expect(find.text('Sales history'), findsOneWidget);
-    expect(find.byKey(const ValueKey('shop-receive-payment')), findsOneWidget);
-    final paymentTable = tester.widget<DataTable>(
-      find.byKey(const ValueKey('shop-sales-table')),
-    );
-    expect(paymentTable.sortColumnIndex, 0);
-    expect(paymentTable.sortAscending, isFalse);
-    expect(find.text('04 Sep 2026'), findsOneWidget);
-    expect(find.text('2:41 PM'), findsOneWidget);
-    expect(find.text('Cash'), findsOneWidget);
-    expect(find.text('SHOP-20260901-000020'), findsOneWidget);
-
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('shop-sales-table-sort-date')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('shop-sales-table-sort-date')));
-    await tester.pump();
-    expect(
-      tester
-          .widget<DataTable>(find.byKey(const ValueKey('shop-sales-table')))
-          .sortAscending,
-      isTrue,
-    );
-
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('shop-view-sale-receipt-30')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('shop-view-sale-receipt-30')));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const ValueKey('shop-receipt-preview')), findsOneWidget);
-    expect(find.text('Yaw Teacher'), findsWidgets);
-    expect(find.text('Paid · Awaiting collection'), findsOneWidget);
-    expect(find.text('642519'), findsOneWidget);
-    expect(find.byKey(const ValueKey('shop-receipt-token')), findsOneWidget);
-    expect(find.byKey(const ValueKey('shop-print-receipt')), findsOneWidget);
-    expect(find.byKey(const ValueKey('shop-download-receipt')), findsOneWidget);
-    expect(find.byKey(const ValueKey('shop-share-receipt')), findsOneWidget);
-  });
-
-  testWidgets('customer return is requested from the original sale', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      appWith(
-        {
-          'currentUserId': 1,
-          'currentUserName': 'Ama Cashier',
-          'isAdmin': true,
-          'canBuy': true,
-          'canTakePayment': true,
-          'canIssueRefunds': true,
-          'returnApprovers': [
-            {'id': 2, 'name': 'Kofi Reviewer'},
-          ],
-          'staff': [],
-        },
-        sales: [
-          {
-            'id': 30,
-            'receiptReference': 'SHOP-20260903-000030',
-            'buyerName': 'Ama Customer',
-            'studentName': 'Ama Customer',
-            'modelType': 'IMMEDIATE_RELEASE',
-            'processedByName': 'Ama Cashier',
-            'paymentMethod': 'CASH',
-            'status': 'COLLECTED',
-            'totalAmount': 8,
-            'profit': 2,
-            'createdAt': [2026, 9, 3, 9, 0, 0],
-            'lines': [
-              {
-                'id': 31,
-                'itemId': 1,
-                'itemName': 'Exercise Book',
-                'quantity': 1,
-                'returnableQuantity': 1,
-                'lineTotal': 8,
-              },
-            ],
-          },
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-    tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-release')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     tester
-        .widget<TextButton>(find.byKey(const ValueKey('shop-open-sale-30')))
+        .widget<TextButton>(
+          find.byKey(const ValueKey('shop-released-details-receipt-20')),
+        )
         .onPressed!();
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('shop-start-return-30')));
@@ -2855,16 +4672,268 @@ void main() {
       find.byKey(const ValueKey('customer-return-reason')),
       'Wrong exercise book',
     );
-    await tester.tap(find.byKey(const ValueKey('customer-return-submit')));
+    expect(
+      find.text(
+        'Replacement stock is unavailable for this quantity. Choose Refund or Return only.',
+      ),
+      findsOneWidget,
+    );
+    tester
+        .widget<CheckboxListTile>(
+          find.byKey(const ValueKey('customer-return-received')),
+        )
+        .onChanged!(true);
     await tester.pumpAndSettle();
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Returns'))
+        .widget<FilledButton>(
+          find.byKey(const ValueKey('customer-return-submit')),
+        )
+        .onPressed!();
+    await tester.pumpAndSettle();
+    tester
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     expect(find.text('Ama Customer'), findsOneWidget);
     expect(find.text('Pending Approval'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'My returns (1)'), findsOneWidget);
     expect(find.text('GHS 8.00'), findsOneWidget);
+    tester
+        .widget<DataTable>(
+          find.byKey(const ValueKey('shop-customer-returns-table')),
+        )
+        .rows
+        .single
+        .cells
+        .first
+        .onTap!();
+    await tester.pumpAndSettle();
+    expect(find.text('Requested refund: GHS 8.00'), findsOneWidget);
+    expect(find.text('Approved refund: GHS 8.00'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    tester
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-release')))
+        .onSelected!(true);
+    await tester.pumpAndSettle();
+    tester
+        .widget<TextButton>(
+          find.byKey(const ValueKey('shop-released-details-receipt-20')),
+        )
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('0 available to return'), findsOneWidget);
+    expect(find.byKey(const ValueKey('shop-start-return-30')), findsNothing);
   });
+
+  for (final outcome in ['REPLACEMENT', 'RETURN_ONLY']) {
+    testWidgets('customer return supports $outcome', (tester) async {
+      Map<String, dynamic>? submitted;
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 6,
+            'currentUserName': 'Seller',
+            'isAdmin': false,
+            'canSellAnyStock': false,
+            'canTakePayment': outcome == 'RETURN_ONLY',
+            'canSell': outcome == 'RETURN_ONLY',
+            'canRelease': true,
+            'canReceiveStock': true,
+            'canHoldStock': true,
+            'roles': [outcome == 'RETURN_ONLY' ? 'SELLER' : 'STOCK_HOLDER'],
+            'returnApprovers': [
+              {'id': 2, 'name': 'Reviewer'},
+            ],
+            'staff': [],
+          },
+          receipts: [
+            {
+              'id': 20,
+              'reference': 'SHOP-RETURN-30',
+              'status': 'COLLECTED',
+              'cashierId': outcome == 'RETURN_ONLY' ? 6 : 1,
+              'custodianId': 6,
+              'redeemedBy': 6,
+              'sale': {
+                'id': 30,
+                'buyerName': 'Customer',
+                'processedBy': outcome == 'RETURN_ONLY' ? 6 : 1,
+                'paymentMethod': 'CASH',
+                'status': 'COLLECTED',
+                'modelType': outcome == 'RETURN_ONLY'
+                    ? 'IMMEDIATE_RELEASE'
+                    : 'STORE_COLLECTION',
+                'totalAmount': 8,
+                'createdAt': [2026, 9, 3, 9, 0, 0],
+                'lines': [
+                  {
+                    'id': 31,
+                    'itemId': 1,
+                    'itemName': 'Book',
+                    'quantity': 1,
+                    'returnableQuantity': 1,
+                    'unitPrice': 8,
+                    'lineTotal': 8,
+                  },
+                ],
+              },
+            },
+          ],
+          replacementStock: [
+            {
+              'holderId': 9,
+              'holderName': 'Stock holder',
+              'availableQuantity': 3,
+            },
+          ],
+          onReturnRequested: (body) => submitted = body,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-release')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      tester
+          .widget<TextButton>(
+            find.byKey(const ValueKey('shop-released-details-receipt-20')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-start-return-30')));
+      await tester.pumpAndSettle();
+      final outcomeField = find.byKey(
+        const ValueKey('customer-return-outcome'),
+      );
+      await tester.ensureVisible(outcomeField);
+      await tester.tap(outcomeField);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find
+            .text(outcome == 'REPLACEMENT' ? 'Replacement' : 'Return only')
+            .last,
+      );
+      await tester.pumpAndSettle();
+      if (outcome == 'REPLACEMENT') {
+        final holder = find.byKey(
+          const ValueKey('customer-return-replacement-holder'),
+        );
+        await tester.ensureVisible(holder);
+        await tester.tap(holder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Stock holder · 3 available').last);
+        await tester.pumpAndSettle();
+      }
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const ValueKey('customer-return-received')),
+          )
+          .onChanged!(true);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('customer-return-reason')),
+        'Returned item',
+      );
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('customer-return-submit')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(submitted?['outcome'], outcome);
+      expect(submitted?['itemsReceived'], true);
+      expect(
+        submitted?['replacementHolderId'],
+        outcome == 'REPLACEMENT' ? 9 : null,
+      );
+    });
+  }
+
+  testWidgets(
+    'stock holder releases an approved replacement using the customer token',
+    (tester) async {
+      Map<String, dynamic>? released;
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 9,
+            'currentUserName': 'Stock holder',
+            'canReceiveStock': true,
+            'canHoldStock': true,
+            'canRelease': true,
+            'canSell': false,
+            'roles': ['STOCK_HOLDER'],
+            'staff': [],
+          },
+          customerReturns: [
+            {
+              'id': 70,
+              'saleId': 30,
+              'receiptReference': 'SHOP-TEST-70',
+              'buyerName': 'Customer',
+              'requestType': 'CUSTOMER_RETURN',
+              'outcome': 'REPLACEMENT',
+              'status': 'REPLACEMENT_PENDING',
+              'requestedBy': 6,
+              'replacementHolderId': 9,
+              'replacementHolderName': 'Stock holder',
+              'version': 1,
+              'refundAmount': 0,
+              'lines': [
+                {'itemName': 'Book', 'quantity': 1},
+              ],
+            },
+          ],
+          onReplacementReleased: (body) => released = body,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
+      expect(
+        find.widgetWithText(ChoiceChip, 'Release goods (1)'),
+        findsOneWidget,
+      );
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-release')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('shop-open-release-goods')));
+      await tester.pumpAndSettle();
+      tester
+          .widget<FilledButton>(
+            find.byKey(const ValueKey('release-replacement-70')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      final submit = find.byKey(const ValueKey('confirm-replacement-release'));
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.enterText(
+        find.byKey(const ValueKey('replacement-token')),
+        'REPL-ABC123',
+      );
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const ValueKey('replacement-handed-over')),
+          )
+          .onChanged!(true);
+      await tester.pumpAndSettle();
+      tester.widget<FilledButton>(submit).onPressed!();
+      await tester.pumpAndSettle();
+      expect(released, {
+        'version': 1,
+        'token': 'REPL-ABC123',
+        'itemsHandedOver': true,
+      });
+      expect(find.widgetWithText(ChoiceChip, 'Release goods'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-released-goods-table')),
+        findsOneWidget,
+      );
+      expect(find.text('Replacement'), findsOneWidget);
+    },
+  );
 
   testWidgets('paid uncollected order can request cancellation approval', (
     tester,
@@ -2874,8 +4943,10 @@ void main() {
         {
           'currentUserId': 6,
           'currentUserName': 'Ama Cashier',
-          'isAdmin': true,
-          'canBuy': true,
+          'isAdmin': false,
+          'canBuy': false,
+          'canSellAnyStock': true,
+          'roles': ['CASHIER'],
           'canTakePayment': true,
           'canRequestReturns': true,
           'returnApprovers': [
@@ -2890,6 +4961,7 @@ void main() {
             'pickupToken': '642519',
             'status': 'PENDING_COLLECTION',
             'cashierName': 'Ama Cashier',
+            'cashierId': 6,
             'version': 0,
             'sale': {
               'id': 30,
@@ -2909,8 +4981,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     await tester.ensureVisible(
@@ -2930,16 +5003,15 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, 1000));
     await tester.pumpAndSettle();
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Returns'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     expect(find.text('Cancel uncollected order'), findsOneWidget);
     expect(find.text('Pending Approval'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'My returns (1)'), findsOneWidget);
   });
 
-  testWidgets('approver approves and cashier records the refund', (
-    tester,
-  ) async {
+  testWidgets('approved shop refund awaits Accounting payment', (tester) async {
     await tester.pumpWidget(
       appWith(
         {
@@ -2965,14 +5037,14 @@ void main() {
             'approverId': 2,
             'approverName': 'Kofi Reviewer',
             'requestedAt': [2026, 9, 3, 10, 0, 0],
-            'refundAmount': 8,
+            'refundAmount': 80,
             'version': 0,
             'lines': [
               {
                 'itemName': 'Exercise Book',
-                'quantity': 1,
+                'quantity': 10,
                 'condition': 'GOOD',
-                'lineTotal': 8,
+                'lineTotal': 80,
               },
             ],
           },
@@ -2980,16 +5052,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
+    expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsOneWidget);
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Returns'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
         .onSelected!(true);
     await tester.pumpAndSettle();
-    tester
+    final approve = tester
         .widget<FilledButton>(
           find.byKey(const ValueKey('shop-approve-return-70')),
         )
-        .onPressed!();
+        .onPressed!;
+    approve();
+    approve();
     await tester.pumpAndSettle();
+    expect(find.text('Approve return?'), findsOneWidget);
     await tester.tap(
       find.descendant(
         of: find.byType(AlertDialog),
@@ -2997,22 +5074,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('shop-issue-refund-70')), findsOneWidget);
-    tester
-        .widget<FilledButton>(
-          find.byKey(const ValueKey('shop-issue-refund-70')),
-        )
-        .onPressed!();
-    await tester.pumpAndSettle();
-    expect(find.text('Issue customer refund'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('refund-submit')));
-    await tester.pumpAndSettle();
-    expect(find.text('Completed'), findsOneWidget);
+    expect(find.byKey(const ValueKey('shop-issue-refund-70')), findsNothing);
+    expect(find.text('Awaiting Accounting payment'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsOneWidget);
   });
 
   testWidgets('store person counts a staff hand-back before stock returns', (
     tester,
   ) async {
+    final received = <Map<String, dynamic>>[];
     await tester.pumpWidget(
       appWith(
         {
@@ -3035,25 +5105,146 @@ void main() {
             'version': 0,
           },
         ],
+        onStaffReturnReceived: received.add,
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
+    expect(find.widgetWithText(ChoiceChip, 'Returns (1)'), findsOneWidget);
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Returns'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
         .onSelected!(true);
     await tester.pumpAndSettle();
-    tester
-        .widget<FilledButton>(
-          find.byKey(const ValueKey('shop-receive-staff-return-60')),
-        )
-        .onPressed!();
+    expect(find.text('Customer returns and refunds'), findsOneWidget);
+    expect(find.text('Staff stock hand-backs'), findsNothing);
+    await tester.tap(find.text('Stock hand-backs (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Customer returns and refunds'), findsNothing);
+    final problemAction = find.byKey(
+      const ValueKey('shop-staff-return-problem-60'),
+    );
+    final receiptAction = find.byKey(
+      const ValueKey('shop-receive-staff-return-60'),
+    );
+    expect(find.widgetWithText(OutlinedButton, 'Problem'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, 'Confirm receipt'),
+      findsOneWidget,
+    );
+    expect(
+      tester.getRect(problemAction).right,
+      lessThan(tester.getRect(receiptAction).left),
+    );
+    expect(
+      tester.getCenter(problemAction).dy,
+      closeTo(tester.getCenter(receiptAction).dy, 1),
+    );
+    tester.widget<FilledButton>(receiptAction).onPressed!();
     await tester.pumpAndSettle();
     expect(find.text('Quantity physically received'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('staff-return-receive-submit')));
+    expect(find.text('Expected quantity: 2'), findsOneWidget);
+    final quantity = find.byKey(
+      const ValueKey('staff-return-received-quantity'),
+    );
+    final submit = find.byKey(const ValueKey('staff-return-receive-submit'));
+    expect(tester.widget<TextFormField>(quantity).controller?.text, isEmpty);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+
+    for (final count in ['1', '3']) {
+      await tester.enterText(quantity, count);
+      await tester.pumpAndSettle();
+      expect(find.text('Received quantity must be exactly 2'), findsOneWidget);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      expect(received, isEmpty);
+    }
+
+    await tester.enterText(quantity, '2');
     await tester.pumpAndSettle();
+    expect(find.text('Received quantity must be exactly 2'), findsNothing);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    tester
+        .widget<CheckboxListTile>(
+          find.byKey(const ValueKey('stock-receipt-possession')),
+        )
+        .onChanged!(true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(received.single['receivedQuantity'], 2);
+    expect(received.single['itemsInRecipientPossession'], isTrue);
     expect(find.text('Completed'), findsOneWidget);
+    expect(find.text('Receipt confirmed'), findsOneWidget);
+    expect(problemAction, findsNothing);
+    expect(receiptAction, findsNothing);
+    expect(find.widgetWithText(ChoiceChip, 'Returns'), findsOneWidget);
     expect(find.text('2'), findsWidgets);
   });
+
+  testWidgets(
+    'a seller cannot receive their own hand-back but the store can receive another seller’s return',
+    (tester) async {
+      await tester.pumpWidget(
+        appWith(
+          {
+            'currentUserId': 4,
+            'currentUserName': 'Store Officer',
+            'isAdmin': true,
+            'canBuy': true,
+            'canReceiveStaffReturns': true,
+            'canHoldStock': true,
+          },
+          staffReturns: [
+            for (final holder in [4, 5])
+              {
+                'id': holder,
+                'holderId': holder,
+                'holderName': 'Seller $holder',
+                'itemName': 'Exercise Book',
+                'requestedQuantity': 2,
+                'status': 'PENDING_RECEIPT',
+                'version': 0,
+              },
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'seller');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stock hand-backs (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Awaiting another receiver'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-receive-staff-return-4')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('shop-switch-workspace')));
+      await tester.pumpAndSettle();
+      await openWorkspace(tester, 'manager');
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-returns')))
+          .onSelected!(true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Stock hand-backs (2)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Awaiting another receiver'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('shop-receive-staff-return-4')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('shop-staff-return-problem-5')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('shop-receive-staff-return-5')),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('manager searches for staff and manages seller access', (
     tester,
@@ -3103,6 +5294,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sellers'))
@@ -3224,6 +5416,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await openWorkspace(tester, 'manager');
 
     tester
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sellers'))
@@ -3240,7 +5433,7 @@ void main() {
     await tester.pumpAndSettle();
 
     tester
-        .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Sales'))
+        .widget<ChoiceChip>(find.byKey(const ValueKey('shop-tab-sales')))
         .onSelected!(true);
     await tester.pumpAndSettle();
     expect(find.textContaining('Showing only Kofi Nketia'), findsOneWidget);

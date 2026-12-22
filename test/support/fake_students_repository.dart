@@ -1,8 +1,42 @@
 import 'package:school_management_app/src/students/domain/student_models.dart';
 import 'package:school_management_app/src/fees/domain/fee_models.dart';
+import 'package:school_management_app/src/fees/domain/class_requirement_models.dart';
 
 class FakeStudentsRepository implements StudentsRepository {
   const FakeStudentsRepository();
+
+  static final _soapAdjustmentHistory = [
+    StudentRequirementAdjustment(
+      type: RequirementAdjustmentType.increasedQuantity,
+      previousQuantity: 2,
+      adjustedQuantity: 4,
+      reason: 'Additional supplies proposed',
+      notes: 'Additional supplies proposed',
+      workflowStatus: StudentSpecificRequirementStatus.pendingApproval,
+      createdAt: DateTime(2026, 7, 17),
+    ),
+    StudentRequirementAdjustment(
+      type: RequirementAdjustmentType.reducedQuantity,
+      previousQuantity: 3,
+      adjustedQuantity: 2,
+      reason: 'Revised classroom supply requirement',
+      notes: 'Revised classroom supply requirement',
+      workflowStatus: StudentSpecificRequirementStatus.active,
+      requesterName: 'Ama Owusu',
+      reviewerName: 'Efua Nyarko',
+      createdAt: DateTime(2026, 7, 15),
+      reviewedAt: DateTime(2026, 7, 16),
+    ),
+    StudentRequirementAdjustment(
+      type: RequirementAdjustmentType.reducedQuantity,
+      previousQuantity: 5,
+      adjustedQuantity: 3,
+      reason: 'Initial supply allowance reduced',
+      notes: 'Initial supply allowance reduced',
+      workflowStatus: StudentSpecificRequirementStatus.active,
+      createdAt: DateTime(2026, 7, 10),
+    ),
+  ];
 
   static final List<EnrolledStudent> _students = [
     _student(
@@ -19,6 +53,7 @@ class FakeStudentsRepository implements StudentsRepository {
       completed: 2,
       total: 3,
       newThisTerm: false,
+      soapAdjustment: _soapAdjustmentHistory.first,
       medicalAlerts: const ['Peanut allergy'],
       medicalConditions: const [
         StudentMedicalCondition(
@@ -248,6 +283,9 @@ class FakeStudentsRepository implements StudentsRepository {
   }
 
   @override
+  Future<List<int>> downloadFeePaymentReceipt(int paymentId) async => const [];
+
+  @override
   Future<List<int>> downloadStudentItemReceipt({
     required String studentId,
     required int receiptId,
@@ -324,9 +362,61 @@ class FakeStudentsRepository implements StudentsRepository {
   ];
 
   @override
+  Future<List<StudentRequirementAdjustment>> getItemAdjustmentHistory({
+    required String studentId,
+    required String requirementId,
+  }) async => studentId == 'STU-FA1BC0-9043' && requirementId == 'REQ-BOOKS'
+      ? List.unmodifiable(_soapAdjustmentHistory)
+      : const [];
+
+  @override
+  Future<void> saveStudentRequirement({
+    required StudentCustomRequirement requirement,
+    required int academicTermId,
+    required bool editing,
+  }) async {}
+
+  @override
+  Future<List<FeeApprover>> getStudentRequirementApprovers() async => const [
+    FeeApprover(id: 12, name: 'Efua Nyarko', role: 'Administrator'),
+  ];
+
+  @override
+  Future<void> submitStudentRequirement(
+    String requirementId,
+    int approverId, {
+    String note = '',
+  }) async {}
+
+  @override
+  Future<void> withdrawStudentRequirement(String requirementId) async {}
+
+  @override
+  Future<void> approveStudentRequirement(String requirementId) async {}
+
+  @override
+  Future<void> rejectStudentRequirement(
+    String requirementId,
+    String reason,
+  ) async {}
+
+  @override
+  Future<void> deleteStudentRequirement(String requirementId) async {}
+
+  @override
   Future<void> exemptStudentFromItem({
     required String studentId,
     required String requirementId,
+    required String reason,
+    int? approverId,
+    required bool submit,
+  }) async {}
+
+  @override
+  Future<void> adjustStudentItemQuantity({
+    required String studentId,
+    required String requirementId,
+    required int adjustedQuantity,
     required String reason,
     int? approverId,
     required bool submit,
@@ -341,6 +431,33 @@ class FakeStudentsRepository implements StudentsRepository {
           role: 'ADMINISTRATOR',
         ),
       ];
+
+  @override
+  Future<PaymentReversal> createPaymentReversal({
+    required int paymentId,
+    required String reason,
+    int? approverId,
+    required bool submitForApproval,
+  }) async => PaymentReversal(
+    id: 92,
+    paymentId: paymentId,
+    paymentReference: 'REC-0070',
+    customStudentId: 'STU-FA1BC0-9043',
+    studentName: 'Kwame Yaw Asante',
+    termId: 44,
+    amount: 450,
+    status: submitForApproval ? 'PENDING_APPROVAL' : 'DRAFT',
+    reason: reason,
+    requestedBy: '1',
+    requesterName: 'School cashier',
+    approverId: approverId ?? 0,
+    approverName: approverId == null ? '' : 'Efua Nyarko',
+    decisionReason: '',
+    decidedByName: '',
+    reversalReference: '',
+    createdAt: DateTime(2026, 7, 17),
+    decidedAt: null,
+  );
 
   @override
   Future<StudentFeeAdjustment> createFeeAdjustment({
@@ -515,6 +632,7 @@ EnrolledStudent _student({
   List<StudentHouseholdMember> relatedStudents = const [],
   List<StudentHouseholdMember> additionalGuardians = const [],
   List<StudentFeeAdjustment> feeAdjustments = const [],
+  StudentRequirementAdjustment? soapAdjustment,
 }) {
   final paid = (600 - feeBalance).clamp(0, 600).toDouble();
   final tuitionPaid = paid.clamp(0, 450).toDouble();
@@ -602,11 +720,11 @@ EnrolledStudent _student({
       ...relatedStudents,
     ],
     attendance: [
-      StudentAttendanceEntry(date: DateTime(2026, 7, 16), status: 'Present'),
-      StudentAttendanceEntry(date: DateTime(2026, 7, 15), status: 'Present'),
+      StudentAttendanceEntry(date: DateTime(2026, 7, 16), status: 'PRESENT'),
+      StudentAttendanceEntry(date: DateTime(2026, 7, 15), status: 'LATE'),
       StudentAttendanceEntry(
         date: DateTime(2026, 7, 14),
-        status: attendanceRate < 90 ? 'Absent' : 'Present',
+        status: attendanceRate < 90 ? 'ABSENT' : 'Present',
         note: attendanceRate < 90 ? 'Guardian notified' : '',
       ),
       StudentAttendanceEntry(date: DateTime(2026, 7, 13), status: 'Present'),
@@ -637,6 +755,9 @@ EnrolledStudent _student({
         receiptNumber: 'REC-0070',
         receivedBy: 'School cashier',
         status: 'COMPLETED',
+        allocations: [
+          FeePaymentAllocation(assessmentId: 501, amount: tuitionPaid, appliedAmount: tuitionPaid),
+        ],
       ),
       StudentPayment(
         id: 71,
@@ -669,13 +790,16 @@ EnrolledStudent _student({
       ),
     ],
     requirements: [
-      const StudentRequirement(
+      StudentRequirement(
         id: 'REQ-BOOKS',
         name: 'Liquid soap',
         requiredQuantity: 2,
         receivedQuantity: 2,
         unit: 'bottles',
         status: StudentRequirementStatus.complete,
+        adjustment: soapAdjustment,
+        quantityAdjusted: soapAdjustment != null,
+        note: soapAdjustment?.reason ?? '',
       ),
       StudentRequirement(
         id: 'REQ-UNIFORM',

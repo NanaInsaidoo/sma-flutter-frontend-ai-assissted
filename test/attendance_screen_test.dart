@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:school_management_app/src/attendance/domain/attendance_change_history.dart';
 import 'package:school_management_app/src/attendance/domain/attendance_models.dart';
 import 'package:school_management_app/src/attendance/presentation/attendance_screen.dart';
 import 'package:school_management_app/src/theme/app_theme.dart';
@@ -387,6 +388,46 @@ void main() {
       expect(repository.saveCount, 1);
       expect(repository.lastUpdateExisting, isTrue);
       expect(repository.lastCorrectionReason, contains('Guardian confirmed'));
+      expect(repository.lastSavedStudentIds, ['STU-001']);
+
+      repository.history = [
+        AttendanceChangeHistoryEntry(
+          action: 'BULK_CORRECTION',
+          changedBy: 'Ama Mensah',
+          changedAt: DateTime(2026, 12, 18, 13, 47),
+          reason: 'Guardian confirmed the learner was absent',
+          recordCount: 1,
+          detailsRecorded: true,
+          changes: const [
+            AttendancePersonChange(
+              personId: 'STU-001',
+              personName: 'Kofi Agyemang',
+              fields: [
+                AttendanceFieldChange(
+                  field: 'Attendance',
+                  before: 'Present',
+                  after: 'Absent',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ];
+      await tester.tap(find.text('Change history'));
+      await tester.pumpAndSettle();
+      expect(find.text('By Ama Mensah'), findsOneWidget);
+      expect(
+        find.text('Guardian confirmed the learner was absent'),
+        findsOneWidget,
+      );
+      expect(find.text('Present → Absent'), findsOneWidget);
+      expect(find.textContaining('18 Dec 2026 ·'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('edit-submitted-attendance')),
+        findsOneWidget,
+      );
     },
   );
 
@@ -529,6 +570,15 @@ class _FakeAttendanceRepository implements AttendanceRepository {
   String? lastAuthorizationStatement;
   String? lastCorrectionReason;
   String? lastEscalationNote;
+  List<String> lastSavedStudentIds = [];
+  List<AttendanceChangeHistoryEntry> history = [];
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  }) async => history;
 
   @override
   Future<AttendanceDashboardOverview> getOverview(String customSchoolId) async {
@@ -727,5 +777,8 @@ class _FakeAttendanceRepository implements AttendanceRepository {
     lastPermissionAffirmed = permissionAffirmed;
     lastAuthorizationStatement = authorizationStatement;
     lastCorrectionReason = correctionReason;
+    lastSavedStudentIds = entries
+        .map((entry) => entry.student.customStudentId)
+        .toList();
   }
 }

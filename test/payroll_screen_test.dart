@@ -90,6 +90,68 @@ void main() {
     expect(find.byKey(const ValueKey('payroll-save-draft')), findsNothing);
     expect(find.byKey(const ValueKey('payroll-activate')), findsNothing);
   });
+
+  testWidgets('profile validation opens the first incomplete payroll area', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1500, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api = _FakePayrollApi();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PayrollScreen(
+            schoolId: 'SCH-1',
+            accessToken: 'token',
+            api: api,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sena Owusu'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('payroll-basic-pay')),
+      '5000',
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey('payroll-validate')));
+    await tester.tap(find.byKey(const ValueKey('payroll-validate')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Tax identity and approved relief'.toUpperCase()),
+      findsOneWidget,
+    );
+    expect(find.textContaining('readiness items'), findsOneWidget);
+  });
+
+  testWidgets('staff profile can open its payroll profile directly', (
+    tester,
+  ) async {
+    final api = _FakePayrollApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PayrollScreen(
+            schoolId: 'SCH-1',
+            accessToken: 'token',
+            api: api,
+            initialStaffId: 'STAFF-1',
+            embedded: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sena Owusu'), findsOneWidget);
+    expect(find.byKey(const ValueKey('payroll-basic-pay')), findsOneWidget);
+    expect(find.byKey(const ValueKey('payroll-staff-search')), findsNothing);
+  });
 }
 
 class _FakePayrollApi extends PayrollApiClient {

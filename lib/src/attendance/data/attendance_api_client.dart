@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../config/api_config.dart';
+import '../domain/attendance_change_history.dart';
 import '../domain/attendance_models.dart';
 
 class AttendanceApiClient
@@ -327,6 +328,25 @@ class AttendanceApiClient
       acknowledgedBy: _string(json['acknowledgedBy']),
       acknowledgmentNote: _string(json['acknowledgmentNote']),
     );
+  }
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  }) async {
+    final response = await _send(
+      'GET',
+      _withQuery(
+        '/api/schools/$customSchoolId/attendance/streams/$streamId/change-history',
+        {'date': _date(date)},
+      ),
+    );
+    return _list(_decode(response))
+        .whereType<Map<String, dynamic>>()
+        .map(AttendanceChangeHistoryEntry.fromJson)
+        .toList();
   }
 
   @override

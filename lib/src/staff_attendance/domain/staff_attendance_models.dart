@@ -1,3 +1,5 @@
+import '../../attendance/domain/attendance_change_history.dart';
+
 enum StaffAttendanceMark { unmarked, present, late, absent }
 
 class StaffAttendancePerson {
@@ -23,6 +25,7 @@ class StaffAttendanceEntry {
     required this.person,
     this.mark = StaffAttendanceMark.unmarked,
     this.timeIn,
+    this.minutesLate,
     this.excused,
     this.absenceReason,
     this.note = '',
@@ -34,6 +37,7 @@ class StaffAttendanceEntry {
   final StaffAttendancePerson person;
   final StaffAttendanceMark mark;
   final String? timeIn;
+  final int? minutesLate;
   final bool? excused;
   final String? absenceReason;
   final String note;
@@ -44,25 +48,32 @@ class StaffAttendanceEntry {
     StaffAttendanceMark? mark,
     String? timeIn,
     bool clearTimeIn = false,
+    int? minutesLate,
     bool? excused,
     bool clearExcused = false,
     String? absenceReason,
     bool clearAbsenceReason = false,
     String? note,
     String? registerStatus,
-  }) => StaffAttendanceEntry(
-    id: id,
-    person: person,
-    mark: mark ?? this.mark,
-    timeIn: clearTimeIn ? null : (timeIn ?? this.timeIn),
-    excused: clearExcused ? null : (excused ?? this.excused),
-    absenceReason: clearAbsenceReason
-        ? null
-        : (absenceReason ?? this.absenceReason),
-    note: note ?? this.note,
-    registerStatus: registerStatus ?? this.registerStatus,
-    approvedLeaveEndDate: approvedLeaveEndDate,
-  );
+  }) {
+    final nextMark = mark ?? this.mark;
+    return StaffAttendanceEntry(
+      id: id,
+      person: person,
+      mark: nextMark,
+      timeIn: clearTimeIn ? null : (timeIn ?? this.timeIn),
+      minutesLate: nextMark == StaffAttendanceMark.late
+          ? (minutesLate ?? this.minutesLate)
+          : null,
+      excused: clearExcused ? null : (excused ?? this.excused),
+      absenceReason: clearAbsenceReason
+          ? null
+          : (absenceReason ?? this.absenceReason),
+      note: note ?? this.note,
+      registerStatus: registerStatus ?? this.registerStatus,
+      approvedLeaveEndDate: approvedLeaveEndDate,
+    );
+  }
 }
 
 class StaffAttendanceContext {
@@ -155,6 +166,10 @@ abstract class StaffAttendanceRepository {
     required DateTime date,
     required List<StaffAttendancePerson> people,
   });
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String schoolId,
+    required DateTime date,
+  });
   Future<List<StaffAttendanceEntry>> saveDailyRegister({
     required String schoolId,
     required int termId,
@@ -162,5 +177,6 @@ abstract class StaffAttendanceRepository {
     required List<StaffAttendanceEntry> entries,
     required bool submit,
     String? correctionReason,
+    Set<String>? staffIdsToSave,
   });
 }

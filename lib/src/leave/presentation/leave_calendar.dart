@@ -80,6 +80,14 @@ class _LeaveCalendarState extends State<LeaveCalendar> {
     super.dispose();
   }
 
+  String _statusSummary(LeaveJson row) {
+    final period = leavePeriodLabel(row['periodStatus']);
+    return [
+      widget.statusLabel(row['status']),
+      if (period != null) period,
+    ].join(' · ');
+  }
+
   void _openDay(DateTime date, List<LeaveJson> rows) {
     showDialog<void>(
       context: context,
@@ -96,7 +104,7 @@ class _LeaveCalendarState extends State<LeaveCalendar> {
                     key: ValueKey('calendar-day-request-${row['id']}'),
                     title: Text('${row['staffName']} · ${row['typeName']}'),
                     subtitle: Text(
-                      '${formatLeaveDateRange(row['startDate'], row['actualEndDate'] ?? row['endDate'])}\n${widget.statusLabel(row['status'])}',
+                      '${formatLeaveDateRange(row['startDate'], row['actualEndDate'] ?? row['endDate'])}\n${_statusSummary(row)}',
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {

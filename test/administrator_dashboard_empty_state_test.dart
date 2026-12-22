@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/dashboard/data/dashboard_repository.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_dashboard_summary.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_workspace_api_client.dart';
@@ -28,6 +31,100 @@ ApprovalItem _pendingCorrection({required bool approver}) => ApprovalItem(
 );
 
 void main() {
+  testWidgets(
+    'submission refreshes the badge and the approvals inbox on entry',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var submitted = false;
+      var inboxLoads = 0;
+      final request = ApprovalItem.fromJson({
+        'key': 'STUDENT_ADMISSION:27',
+        'type': 'STUDENT_ADMISSION',
+        'entityId': 27,
+        'title': 'Student review · Test Student',
+        'category': 'Admissions',
+        'status': 'PENDING_REVIEW',
+        'sourcePage': 'admissions',
+      });
+      final admissions = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((httpRequest) async {
+          expect(
+            httpRequest.url.path,
+            endsWith('/students/STU-27/review/complete'),
+          );
+          submitted = true;
+          return http.Response(
+            '{"customStudentId":"STU-27","status":"PENDING_APPROVAL"}',
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: AdministratorDashboard(
+            repository: _EmptyDashboardRepository(),
+            schoolId: 'SCH-001',
+            role: 'ADMINISTRATOR',
+            approvalInboxLoader: () async {
+              inboxLoads++;
+              return ApprovalInbox(
+                pendingMyApproval: 0,
+                pendingMyRequests: submitted ? 1 : 0,
+                myApprovals: const [],
+                myRequests: submitted ? [request] : const [],
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final badge = find.byKey(
+        const ValueKey('requests-approvals-navigation-badge'),
+      );
+      expect(badge, findsNothing);
+      expect(inboxLoads, 1);
+
+      await admissions.completeStudentReview(
+        customSchoolId: 'SCH-001',
+        customStudentId: 'STU-27',
+        financeDraftVersion: 'v1',
+        approverIds: [2],
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: badge, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(inboxLoads, 2);
+
+      await tester.tap(find.text('Requests & Approvals'));
+      await tester.pumpAndSettle();
+      final requests = find.widgetWithText(InkWell, 'My requests');
+      expect(
+        find.descendant(of: requests, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(inboxLoads, 3);
+      await tester.tap(requests);
+      await tester.pumpAndSettle();
+      expect(find.text(request.title), findsOneWidget);
+
+      // A different administrator decides the request while this view is open.
+      submitted = false;
+      await tester.tap(find.text('My approvals'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My requests'));
+      await tester.pumpAndSettle();
+      expect(find.text(request.title), findsNothing);
+      expect(badge, findsNothing);
+    },
+  );
+
   testWidgets('assigned score correction appears in administrator attention', (
     tester,
   ) async {

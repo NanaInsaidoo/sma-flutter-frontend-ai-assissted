@@ -7,6 +7,9 @@ abstract final class AppColors {
   static const greenSoft = Color(0xFFE6F4F1);
   static const background = Color(0xFFF3F6F5);
   static const border = Color(0xFFE4E9E8);
+  static const inputBorder = Color(0xFF788A90);
+  static const inputFill = Color(0xFFF9FBFA);
+  static const disabledInputFill = Color(0xFFF1F3F3);
   static const text = Color(0xFF1D2939);
   static const muted = Color(0xFF7A8699);
   static const red = Color(0xFFE45454);
@@ -21,6 +24,20 @@ abstract final class AppTheme {
       seedColor: AppColors.green,
       brightness: Brightness.light,
       surface: Colors.white,
+    );
+    final inputLabelStyle = WidgetStateTextStyle.resolveWith((states) {
+      final color = states.contains(WidgetState.error)
+          ? colorScheme.error
+          : states.contains(WidgetState.disabled)
+          ? AppColors.muted
+          : states.contains(WidgetState.focused)
+          ? colorScheme.primary
+          : AppColors.text;
+      return TextStyle(color: color, fontWeight: FontWeight.w600);
+    });
+    const inputOutline = OutlineInputBorder(
+      borderRadius: BorderRadius.all(Radius.circular(9)),
+      borderSide: BorderSide(color: AppColors.inputBorder, width: 1.2),
     );
 
     return ThemeData(
@@ -108,23 +125,36 @@ abstract final class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
+        fillColor: WidgetStateColor.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? AppColors.disabledInputFill
+              : AppColors.inputFill,
+        ),
+        labelStyle: inputLabelStyle,
+        floatingLabelStyle: inputLabelStyle,
+        hintStyle: const TextStyle(color: Color(0xFF657581)),
         constraints: const BoxConstraints(minHeight: 48),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 14,
           vertical: 14,
         ),
-        border: OutlineInputBorder(
+        border: inputOutline,
+        enabledBorder: inputOutline,
+        disabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(9),
-          borderSide: const BorderSide(color: AppColors.border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
-          borderSide: const BorderSide(color: AppColors.border),
+          borderSide: const BorderSide(color: Color(0xFFBAC4C5)),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(9),
-          borderSide: const BorderSide(color: AppColors.green, width: 1.5),
+          borderSide: BorderSide(color: colorScheme.primary, width: 2),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: BorderSide(color: colorScheme.error, width: 1.4),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(9),
+          borderSide: BorderSide(color: colorScheme.error, width: 2),
         ),
       ),
     );

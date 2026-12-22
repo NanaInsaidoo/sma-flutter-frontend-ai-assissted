@@ -26,6 +26,18 @@ class AccountAccessApiClient {
     await _post('/api/account-access/invitations/$token/not-me', {});
   }
 
+  Future<StaffCodeVerified> verifyStaffCode({
+    required String contact,
+    required String code,
+    required String dateOfBirth,
+  }) async => StaffCodeVerified.fromJson(
+    await _post('/api/account-access/invitations/staff/verify-code', {
+      'contact': contact.trim(),
+      'code': code.trim(),
+      'dateOfBirth': dateOfBirth.trim(),
+    }),
+  );
+
   Future<VerifiedInvitation> verifyInvitation({
     required String token,
     required String code,
@@ -224,6 +236,22 @@ class CandidateAccount {
   final String maskedUsername;
   final String schoolLabel;
   final String explanation;
+}
+
+class StaffCodeVerified {
+  const StaffCodeVerified({
+    required this.invitationToken,
+    required this.verification,
+  });
+  factory StaffCodeVerified.fromJson(Map<String, dynamic> json) =>
+      StaffCodeVerified(
+        invitationToken: json['invitationToken']?.toString() ?? '',
+        verification: VerifiedInvitation.fromJson(
+          Map<String, dynamic>.from(json['verification'] as Map? ?? const {}),
+        ),
+      );
+  final String invitationToken;
+  final VerifiedInvitation verification;
 }
 
 class VerifiedInvitation {

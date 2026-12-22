@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 // ignore_for_file: unused_field, unused_element_parameter
 
+import '../../common/approver_picker.dart';
 import '../../approvals/data/approval_api_client.dart';
 import '../../approvals/domain/approval_models.dart';
 import '../../approvals/presentation/approvals_screen.dart';
@@ -15,6 +16,7 @@ import '../../theme/app_theme.dart';
 import '../data/finance_api_client.dart';
 import 'finance_audit_pack_pdf.dart';
 import 'finance_report_export.dart';
+import 'shop_refund_register.dart';
 
 typedef FinancePdfDownloader =
     Future<bool> Function(String fileName, List<int> bytes);
@@ -109,6 +111,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   String _refundQuery = '';
   String _refundPeriodFilter = 'All dates';
   bool _isLoadingRefundRegister = false;
+  int _shopRefundPendingCount = 0;
+  Timer? _shopRefundTimer;
+  bool _loadingShopRefundCount = false;
   String? _refundRegisterError;
 
   static const _expensePageSize = 8;
@@ -142,11 +147,20 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           onRefreshAccessToken: widget.onRefreshAccessToken,
         );
     unawaited(_loadFinanceWorkspace());
+    if (_canViewAllFinance) {
+      unawaited(_loadShopRefundCount());
+      _shopRefundTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (mounted && _tab != _ExpenseTab.shopRefunds) {
+          unawaited(_loadShopRefundCount());
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _receiptReminderTimer?.cancel();
+    _shopRefundTimer?.cancel();
     super.dispose();
   }
 
@@ -1387,6 +1401,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }) => TextFormField(
     controller: controller,
     keyboardType: keyboardType,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
     validator: validator,
     decoration: InputDecoration(labelText: label, hintText: hint),
   );
@@ -1906,8 +1921,69 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  Future<void> _loadShopRefundCount() async {
+    if (_loadingShopRefundCount) return;
+    _loadingShopRefundCount = true;
+    try {
+      final rows = await ShopRefundRegister.load(
+        _financeApi,
+        widget.customSchoolId,
+      );
+      if (mounted) {
+        setState(
+          () => _shopRefundPendingCount = rows
+              .where((row) => row['status'] == 'REFUND_PENDING')
+              .length,
+        );
+      }
+    } catch (_) {
+      // The dedicated register reports errors without preventing expense access.
+    } finally {
+      _loadingShopRefundCount = false;
+    }
+  }
+
+  Widget _shopRefundsShortcut() => Align(
+    alignment: Alignment.centerRight,
+    child: TextButton.icon(
+      key: const ValueKey('open-shop-refund-register'),
+      onPressed: () => setState(() => _tab = _ExpenseTab.shopRefunds),
+      icon: const Icon(Icons.assignment_return_outlined),
+      label: Text(
+        _shopRefundPendingCount > 0
+            ? 'Shop refunds ($_shopRefundPendingCount)'
+            : 'Shop refunds',
+      ),
+    ),
+  );
+
+  Widget _shopRefundRegister() => ShopRefundRegister(
+    api: _financeApi,
+    schoolId: widget.customSchoolId,
+    onPendingCountChanged: (count) {
+      if (mounted) setState(() => _shopRefundPendingCount = count);
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (_canViewAllFinance && _tab == _ExpenseTab.shopRefunds) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextButton.icon(
+              onPressed: () => setState(() => _tab = _ExpenseTab.overview),
+              icon: const Icon(Icons.arrow_back),
+              label: const Text('Back to Expenses & Petty Cash'),
+            ),
+            const SizedBox(height: 16),
+            _shopRefundRegister(),
+          ],
+        ),
+      );
+    }
     if (_isLoadingFinance) {
       return const Center(
         child: Padding(
@@ -1917,7 +1993,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       );
     }
     if (_requiresCycleSetup && _academicTermId != null) {
-      return _buildCycleSetupState();
+      return _canViewAllFinance
+          ? Column(
+              children: [
+                _shopRefundsShortcut(),
+                Expanded(child: _buildCycleSetupState()),
+              ],
+            )
+          : _buildCycleSetupState();
     }
     if (_financeLoadError != null) {
       return Center(
@@ -1953,6 +2036,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       style: const TextStyle(color: AppColors.muted),
                     ),
                     const SizedBox(height: 20),
+                    if (_canViewAllFinance) _shopRefundsShortcut(),
                     FilledButton.icon(
                       onPressed: _loadFinanceWorkspace,
                       icon: const Icon(Icons.refresh_rounded),
@@ -2198,6 +2282,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               active: _tab == tab,
               badgeCount: tab == _ExpenseTab.approvals
                   ? _pendingApprovalCount
+                  : tab == _ExpenseTab.shopRefunds
+                  ? _shopRefundPendingCount
                   : tab == _ExpenseTab.pettyCash
                   ? _pettyCashPendingCount
                   : 0,
@@ -2239,6 +2325,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         return _buildApprovalsTab();
       case _ExpenseTab.reports:
         return _buildReportsTab();
+      case _ExpenseTab.shopRefunds:
+        return _shopRefundRegister();
     }
   }
 
@@ -2693,67 +2781,78 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Total pocket balance',
-                            style: TextStyle(
-                              color: AppColors.muted,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
+                LayoutBuilder(
+                  builder: (context, constraints) => Wrap(
+                    spacing: 16,
+                    runSpacing: 12,
+                    children: [
+                      SizedBox(
+                        width: constraints.maxWidth < 720
+                            ? constraints.maxWidth
+                            : (constraints.maxWidth - 16) * 0.4,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Total pocket balance',
+                              style: TextStyle(
+                                color: AppColors.muted,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _money(_totalFloatBalance),
-                            style: TextStyle(
-                              color: balanceColor,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 28,
+                            const SizedBox(height: 6),
+                            Text(
+                              _money(_totalFloatBalance),
+                              style: TextStyle(
+                                color: balanceColor,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 28,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'of ${_money(approvedAmount)} approved float · $remainingPercent% remaining',
-                            style: const TextStyle(color: AppColors.muted),
-                          ),
-                        ],
+                            const SizedBox(height: 4),
+                            Text(
+                              'of ${_money(approvedAmount)} approved float · $remainingPercent% remaining',
+                              style: const TextStyle(color: AppColors.muted),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _requestTopUp,
-                          icon: const Icon(Icons.add_card_outlined),
-                          label: const Text('Request top-up'),
-                          style: _primaryButtonStyle(),
+                      SizedBox(
+                        width: constraints.maxWidth < 720
+                            ? constraints.maxWidth
+                            : (constraints.maxWidth - 16) * 0.6,
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _requestTopUp,
+                              icon: const Icon(Icons.add_card_outlined),
+                              label: const Text('Request top-up'),
+                              style: _primaryButtonStyle(),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _openPocketTransferDialog,
+                              icon: const Icon(Icons.swap_horiz),
+                              label: const Text('Transfer pocket'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _openReconciliationRequestDialog,
+                              icon: const Icon(Icons.fact_check_outlined),
+                              label: const Text('Request reconciliation'),
+                            ),
+                            if (_canApproveFinance)
+                              OutlinedButton.icon(
+                                onPressed: _openCycleSetupDialog,
+                                icon: const Icon(Icons.settings_outlined),
+                                label: const Text('Settings'),
+                              ),
+                          ],
                         ),
-                        OutlinedButton.icon(
-                          onPressed: _openPocketTransferDialog,
-                          icon: const Icon(Icons.swap_horiz),
-                          label: const Text('Transfer pocket'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _openReconciliationRequestDialog,
-                          icon: const Icon(Icons.fact_check_outlined),
-                          label: const Text('Request reconciliation'),
-                        ),
-                        if (_canApproveFinance)
-                          OutlinedButton.icon(
-                            onPressed: _openCycleSetupDialog,
-                            icon: const Icon(Icons.settings_outlined),
-                            label: const Text('Settings'),
-                          ),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 12),
                 ClipRRect(
@@ -5590,6 +5689,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   child: Column(
                     children: [
                       DropdownButtonFormField<int>(
+                        isExpanded: true,
                         key: const ValueKey('top-up-approval-disburser'),
                         value: disburserId,
                         decoration: const InputDecoration(
@@ -5601,10 +5701,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 value: actor.id,
                                 child: Text(
                                   '${actor.name} · ${displayRoleName(actor.role)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             )
                             .toList(),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) => value == null
                             ? 'Select the person who will disburse the funds.'
                             : null,
@@ -5617,6 +5720,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         minLines: 2,
                         maxLines: 3,
                         onChanged: (value) => approvalNote = value,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) =>
                             value == null || value.trim().isEmpty
                             ? 'Add an approval note.'
@@ -6255,6 +6359,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               controller: amount,
                               keyboardType: TextInputType.number,
                               onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (text) {
                                 final actual = _strictAmount(text ?? '');
                                 if (actual == null || actual <= 0) {
@@ -6367,6 +6473,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 controller: momoCharge,
                                 keyboardType: TextInputType.number,
                                 onChanged: (_) => setDialogState(() {}),
+                                autovalidateMode:
+                                    AutovalidateMode.onUserInteraction,
                                 validator: (value) {
                                   if (!hasMomoCharge) return null;
                                   final fee = _strictAmount(value ?? '');
@@ -6758,6 +6866,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     title: 'Funding source',
                     child: FormField<_FundingSource>(
                       initialValue: fundingSource,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: (_) {
                         if (fundingSource == null) {
                           return 'Select how this purchase will be funded.';
@@ -6848,6 +6957,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       children: [
                         TextFormField(
                           controller: title,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) =>
                               value == null || value.trim().isEmpty
                               ? 'Enter a description.'
@@ -6863,6 +6973,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             controller: amount,
                             keyboardType: TextInputType.number,
                             onChanged: (_) => setDialogState(() {}),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (text) {
                               final amountValue = _strictAmount(text ?? '');
                               if (amountValue == null || amountValue <= 0) {
@@ -6894,6 +7006,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             labelText: 'Category',
                           ),
                           hint: const Text('Select category'),
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) => value == null || value.isEmpty
                               ? 'Select a category.'
                               : null,
@@ -6918,6 +7031,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       controller: reason,
                       minLines: 3,
                       maxLines: 5,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: (value) =>
                           value == null || value.trim().isEmpty
                           ? 'Explain why this request is needed.'
@@ -6954,32 +7068,28 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        DropdownButtonFormField<int>(
+                        ApproverFormField<int>(
                           value: approverId,
-                          isExpanded: true,
                           decoration: InputDecoration(
                             labelText: emergencyApproval
                                 ? 'Select ratifying approver'
                                 : 'Select approver',
-                          ),
-                          hint: const Text(
-                            'Choose who will decide this request',
+                            hintText: 'Choose who will decide this request',
                           ),
                           validator: (value) => value == null
                               ? emergencyApproval
                                     ? 'Select the ratifying approver.'
                                     : 'Select an approver.'
                               : null,
-                          items: _topUpApprovers
+                          options: _topUpApprovers
                               .where(
                                 (actor) => actor.id != widget.currentUserId,
                               )
                               .map(
-                                (actor) => DropdownMenuItem<int>(
+                                (actor) => ApproverOption<int>(
                                   value: actor.id,
-                                  child: Text(
-                                    '${actor.name} · ${displayRoleName(actor.role)}',
-                                  ),
+                                  name: actor.name,
+                                  role: actor.role,
                                 ),
                               )
                               .toList(),
@@ -6997,6 +7107,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           const SizedBox(height: 12),
                           TextFormField(
                             controller: verbalApprover,
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
                                 ? 'Enter who gave verbal approval.'
@@ -7597,6 +7709,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 minLines: 2,
                 maxLines: 4,
                 onChanged: (value) => approvalNote = value,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'Add an approval note.'
                     : null,
@@ -7680,6 +7793,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 minLines: 3,
                 maxLines: 5,
                 onChanged: (value) => note = value,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'A cancellation note is required.'
                     : null,
@@ -7761,6 +7875,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Request petty-cash top-up'),
+          scrollable: true,
           content: SizedBox(
             width: 480,
             child: Form(
@@ -7779,6 +7894,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     initialValue: amountText,
                     keyboardType: TextInputType.number,
                     onChanged: (v) => amountText = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final amount = _strictAmount(text ?? '');
                       if (amount == null || amount <= 0) {
@@ -7794,20 +7910,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
+                  ApproverFormField<int>(
                     key: const ValueKey('top-up-request-approver'),
                     value: approverId,
                     decoration: const InputDecoration(
                       labelText: 'Approver',
                       helperText: 'Choose someone other than yourself.',
                     ),
-                    items: eligibleApprovers
+                    options: eligibleApprovers
                         .map(
-                          (a) => DropdownMenuItem(
+                          (a) => ApproverOption(
                             value: a.id,
-                            child: Text(
-                              '${a.name} · ${displayRoleName(a.role)}',
-                            ),
+                            name: a.name,
+                            role: a.role,
                           ),
                         )
                         .toList(),
@@ -7827,6 +7942,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     minLines: 2,
                     maxLines: 3,
                     onChanged: (v) => note = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add a request note.'
                         : null,
@@ -7945,6 +8061,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     _money(item.requestedAmount),
                   ),
                   DropdownButtonFormField<int>(
+                    isExpanded: true,
                     key: const ValueKey('top-up-approval-disburser'),
                     value: disburserId,
                     decoration: const InputDecoration(labelText: 'Disburser'),
@@ -7954,10 +8071,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             value: a.id,
                             child: Text(
                               '${a.name} · ${displayRoleName(a.role)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         )
                         .toList(),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null
                         ? 'Select the person who will disburse the funds.'
                         : null,
@@ -7969,6 +8089,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     minLines: 2,
                     maxLines: 3,
                     onChanged: (v) => note = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add an approval note.'
                         : null,
@@ -8041,7 +8162,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 TextField(
                   minLines: 3,
                   maxLines: 4,
-                  onChanged: (value) => reason = value,
+                  onChanged: (value) {
+                    reason = value;
+                    if (errorMessage != null && reason.trim().isNotEmpty) {
+                      setDialogState(() => errorMessage = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Reason for declining',
                     hintText: 'Explain why this top-up cannot be approved',
@@ -8112,14 +8238,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ),
                       )
                       .toList(),
-                  onChanged: (value) =>
-                      setDialogState(() => disburserId = value),
+                  onChanged: (value) => setDialogState(() {
+                    disburserId = value;
+                    if (disburserId != null && note.trim().isNotEmpty) {
+                      error = null;
+                    }
+                  }),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   minLines: 3,
                   maxLines: 4,
-                  onChanged: (value) => note = value,
+                  onChanged: (value) {
+                    note = value;
+                    if (error != null &&
+                        disburserId != null &&
+                        note.trim().isNotEmpty) {
+                      setDialogState(() => error = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Reason for reassignment',
                     errorText: error,
@@ -8249,6 +8386,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                   ),
                                 ),
                               ],
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) => value != item.requesterUserId
                             ? 'Confirm the requester as the receiver of funds.'
                             : null,
@@ -8284,6 +8422,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           controller: cashController,
                           keyboardType: TextInputType.number,
                           onChanged: (_) => setDialogState(() {}),
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (text) {
                             final value = _strictAmount(text ?? '');
                             return value == null || value < 0
@@ -8300,6 +8439,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           controller: momoController,
                           keyboardType: TextInputType.number,
                           onChanged: (_) => setDialogState(() {}),
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (text) {
                             final momo = _strictAmount(text ?? '');
                             final cash = _strictAmount(cashController.text);
@@ -8324,6 +8464,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           key: const ValueKey('disbursement-momo-wallet'),
                           initialValue: wallet,
                           onChanged: (v) => wallet = v,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) =>
                               value == null || value.trim().isEmpty
                               ? 'Enter the MoMo wallet number.'
@@ -8347,6 +8488,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         onChanged: (value) => notes = value,
                         minLines: 2,
                         maxLines: 3,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) =>
                             value == null || value.trim().isEmpty
                             ? 'Add a disbursement note.'
@@ -8445,7 +8587,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       TextField(
                         minLines: 2,
                         maxLines: 3,
-                        onChanged: (value) => note = value,
+                        onChanged: (value) {
+                          note = value;
+                          if (error != null && note.trim().isNotEmpty) {
+                            setDialogState(() => error = null);
+                          }
+                        },
                         decoration: InputDecoration(
                           labelText: 'Confirmation note',
                           errorText: error,
@@ -8481,7 +8628,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             child: TextField(
               minLines: 3,
               maxLines: 5,
-              onChanged: (v) => note = v,
+              onChanged: (v) {
+                note = v;
+                if (error != null && note.trim().isNotEmpty) {
+                  setDialogState(() => error = null);
+                }
+              },
               decoration: InputDecoration(
                 labelText: 'Required note',
                 hintText: prompt,
@@ -8751,6 +8903,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       decimal: true,
                     ),
                     onChanged: (_) => setDialogState(() {}),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final moved = _strictAmount(text ?? '');
                       final charge = _strictAmount(fee.text);
@@ -8786,6 +8939,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       decimal: true,
                     ),
                     onChanged: (_) => setDialogState(() {}),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final charge = _strictAmount(text ?? '');
                       if (charge == null || charge < 0) {
@@ -8915,6 +9069,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (text) {
                     final value = _strictAmount(text ?? '');
                     if (value == null || value <= 0) {
@@ -8973,6 +9128,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: reference,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? 'Enter the bank, deposit, cheque, or MoMo reference.'
                       : null,
@@ -8986,6 +9142,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   controller: reason,
                   minLines: 2,
                   maxLines: 3,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? 'Enter the reason for the refund.'
                       : null,
@@ -8994,6 +9151,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 const SizedBox(height: 12),
                 FormField<bool>(
                   initialValue: affirmed,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == true
                       ? null
                       : 'Confirm that the money has been received.',
@@ -9110,6 +9268,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       minLines: 3,
                       maxLines: 5,
                       onChanged: (value) => reason = value,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: (value) => (value?.trim().length ?? 0) < 10
                           ? 'Explain the error in at least 10 characters.'
                           : null,
@@ -9120,21 +9279,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
+                    ApproverFormField<int>(
                       key: const ValueKey('expense-reversal-approver'),
                       value: approverId,
-                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Independent approver *',
+                        hintText: 'Choose who will decide this reversal',
                       ),
-                      hint: const Text('Choose who will decide this reversal'),
-                      items: approvers
+                      options: approvers
                           .map(
-                            (actor) => DropdownMenuItem(
+                            (actor) => ApproverOption(
                               value: actor.id,
-                              child: Text(
-                                '${actor.name} · ${displayRoleName(actor.role)}',
-                              ),
+                              name: actor.name,
+                              role: actor.role,
                             ),
                           )
                           .toList(),
@@ -9249,6 +9406,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     controller: note,
                     minLines: 2,
                     maxLines: 4,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Enter a decision note.'
                         : null,
@@ -9715,6 +9873,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     children: [
                       FormField<int>(
                         key: const ValueKey('reconciliation-assignee-field'),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (_) {
                           final assignee = selectedAssignee;
                           if (assignee == null) {
@@ -9778,6 +9937,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       TextFormField(
                         controller: reason,
                         maxLines: 2,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) =>
                             value == null || value.trim().isEmpty
                             ? 'Enter the reason for this reconciliation.'
@@ -9906,6 +10066,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             controller: cash,
                             keyboardType: TextInputType.number,
                             onChanged: (_) => setDialogState(() {}),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (text) {
                               final value = _strictAmount(text ?? '');
                               return value == null || value < 0
@@ -9924,6 +10086,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             controller: momo,
                             keyboardType: TextInputType.number,
                             onChanged: (_) => setDialogState(() {}),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (text) {
                               final value = _strictAmount(text ?? '');
                               return value == null || value < 0
@@ -10141,6 +10305,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 TextFormField(
                   controller: resolution,
                   maxLines: 4,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? followUpType == _FollowUpType.otherFinancialIssue
                             ? 'Describe the financial issue.'
@@ -10301,6 +10466,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         TextFormField(
                           controller: note,
                           maxLines: 3,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) =>
                               value == null || value.trim().isEmpty
                               ? 'Add a note before saving.'
@@ -10443,6 +10609,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     decimal: true,
                                   ),
                               onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) {
                                 final raw = value?.trim() ?? '';
                                 final amount = raw.isEmpty
@@ -10470,6 +10638,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     decimal: true,
                                   ),
                               onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) {
                                 final raw = value?.trim() ?? '';
                                 final amount = raw.isEmpty
@@ -10497,6 +10667,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           TextFormField(
                             key: const ValueKey('overage-return-reference'),
                             controller: reference,
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
                                 ? 'Enter the bank deposit or transfer reference.'
@@ -10530,6 +10702,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   TextFormField(
                     controller: resolution,
                     maxLines: 4,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add a resolution note before closing this follow-up.'
                         : null,
@@ -10650,6 +10823,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               FormField<bool>(
                 key: const ValueKey('ratification-affirmation'),
                 initialValue: false,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == true
                     ? null
                     : 'Confirm the approval statement before ratifying.',
@@ -10684,6 +10858,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 controller: note,
                 minLines: 2,
                 maxLines: 4,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'Add a ratification note before continuing.'
                     : null,
@@ -10818,6 +10993,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   controller: reviewNotes,
                   minLines: 3,
                   maxLines: 5,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? 'Add a review note to keep the decision auditable.'
                       : null,
@@ -11859,9 +12035,10 @@ class _ActionTile extends StatelessWidget {
         decoration: const BoxDecoration(
           border: Border(bottom: BorderSide(color: AppColors.border)),
         ),
-        child: Row(
-          children: [
-            Container(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 520;
+            final leading = Container(
               width: 46,
               height: 46,
               decoration: BoxDecoration(
@@ -11869,31 +12046,45 @@ class _ActionTile extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(icon, color: iconColor),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style:
-                        titleStyle ??
-                        const TextStyle(
-                          color: AppColors.text,
-                          fontWeight: FontWeight.w800,
-                        ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
+            );
+            final details = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style:
+                      titleStyle ??
+                      const TextStyle(
+                        color: AppColors.text,
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 4),
+                Text(subtitle, style: const TextStyle(color: AppColors.muted)),
+              ],
+            );
+            final content = Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                leading,
+                const SizedBox(width: 12),
+                Expanded(child: details),
+                if (!compact && trailing != null) ...[
+                  const SizedBox(width: 12),
+                  trailing!,
                 ],
-              ),
-            ),
-            if (trailing != null) trailing!,
-          ],
+              ],
+            );
+            if (!compact || trailing == null) return content;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                content,
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerRight, child: trailing!),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -12762,24 +12953,17 @@ class _ExpenseDialogShell extends StatelessWidget {
             const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 14, 24, 16),
-              child: Row(
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 10,
+                runSpacing: 10,
                 children: [
-                  for (
-                    var index = 0;
-                    index < persistentActions.length;
-                    index++
-                  ) ...[
-                    if (index > 0) const SizedBox(width: 8),
-                    persistentActions[index],
-                  ],
-                  const Spacer(),
-                  if (showSecondaryAction) ...[
+                  ...persistentActions,
+                  if (showSecondaryAction)
                     OutlinedButton(
                       onPressed: () => Navigator.pop(context),
                       child: Text(secondaryLabel),
                     ),
-                    const SizedBox(width: 10),
-                  ],
                   FilledButton(
                     onPressed: onPrimary,
                     style: FilledButton.styleFrom(
@@ -13726,6 +13910,7 @@ enum _ExpenseTab {
   schoolExpenses('School Expenses'),
   pettyCash('Petty Cash'),
   approvals('Approvals'),
+  shopRefunds('Shop refunds'),
   reports('Reports');
 
   const _ExpenseTab(this.label);

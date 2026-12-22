@@ -274,6 +274,76 @@ void main() {
     expect(childScroll.position.pixels, 0);
   });
 
+  testWidgets('an open parent portal refreshes its unread fee updates', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final api = _FeeNoticeGuardianApi()..hasNotice = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuardianPortalScreen(api: api, onLogout: () {}),
+      ),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('1 new fee update'), findsNothing);
+    api.hasNotice = true;
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(api.notificationReads, greaterThan(0));
+    expect(
+      api.dashboardReads,
+      greaterThan(1),
+      reason: 'Notification reads: ${api.notificationReads}',
+    );
+    expect(
+      find.text('1 new fee update'),
+      findsOneWidget,
+      reason: 'Dashboard reads: ${api.dashboardReads}',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final surcharge in [false, true]) {
+    testWidgets(
+      'parent sees approved ${surcharge ? 'surcharge' : 'discount'} update and opens the child fee history',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1440, 1000));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final api = _FeeNoticeGuardianApi(surcharge: surcharge);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: GuardianPortalScreen(api: api, onLogout: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('1 new fee update'), findsOneWidget);
+        expect(find.byKey(const Key('guardian-message-count')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('guardian-nav-messages')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.text(
+            'School fee ${surcharge ? 'surcharge' : 'discount'} updated',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(api.read, isTrue);
+        expect(find.byKey(const Key('guardian-message-count')), findsNothing);
+        expect(find.textContaining('Sibling support'), findsOneWidget);
+        expect(find.text(surcharge ? 'Surcharge' : 'Discount'), findsOneWidget);
+        await tester.ensureVisible(find.text('View fees'));
+        await tester.tap(find.text('View fees'));
+        await tester.pumpAndSettle();
+        expect(find.text('Fees & payments'), findsOneWidget);
+        expect(find.text('Total payable'), findsOneWidget);
+        expect(find.text('Fee change history'), findsOneWidget);
+      },
+    );
+  }
+
   testWidgets('expanded parent portal exposes each major desktop section', (
     tester,
   ) async {
@@ -292,7 +362,7 @@ void main() {
     await tester.tap(find.byKey(const Key('guardian-nav-fees')));
     await tester.pumpAndSettle();
     expect(find.text('Fees & payments'), findsOneWidget);
-    expect(find.text('Balance'), findsWidgets);
+    expect(find.text('Balance due'), findsWidgets);
 
     await tester.tap(find.byKey(const Key('guardian-nav-home')));
     await tester.pumpAndSettle();
@@ -785,4 +855,93 @@ class _FakeGuardianApi extends GuardianPortalApiClient {
       'available': true,
     }),
   ];
+}
+
+class _FeeNoticeGuardianApi extends _FakeGuardianApi {
+  _FeeNoticeGuardianApi({this.surcharge = false});
+  final bool surcharge;
+  bool read = false;
+  bool hasNotice = true;
+  int notificationReads = 0;
+  int dashboardReads = 0;
+  Map<String, dynamic> get notice => {
+    'id': 7,
+    'title': 'School fee ${surcharge ? 'surcharge' : 'discount'} updated',
+    'createdAt': [2026, 12, 19],
+    'readAt': read ? [2026, 12, 19] : null,
+    'changes': [
+      {
+        'studentId': 'STU-1',
+        'studentName': 'Kofi Mensah',
+        'discountName': 'Sibling support',
+        'adjustmentType': surcharge ? 'SURCHARGE' : 'DISCOUNT',
+        'academicTermId': 8,
+        'termLabel': 'First Term',
+        'previousDiscount': 10,
+        'currentDiscount': 20,
+        'previousPayable': surcharge ? 1010 : 990,
+        'currentPayable': surcharge ? 1020 : 980,
+        'paid': 650,
+        'previousBalance': surcharge ? 360 : 340,
+        'currentBalance': surcharge ? 370 : 330,
+      },
+    ],
+  };
+  @override
+  Future<GuardianPortalSnapshot> dashboard() async {
+    dashboardReads++;
+    final base = await super.dashboard();
+    return GuardianPortalSnapshot(
+      guardianName: base.guardianName,
+      email: base.email,
+      phoneNumber: base.phoneNumber,
+      schoolName: base.schoolName,
+      academicYear: base.academicYear,
+      termName: base.termName,
+      termId: base.termId,
+      academicYearId: base.academicYearId,
+      totalBalance: 330,
+      children: base.children,
+      calendarEvents: base.calendarEvents,
+      feeNotifications: [
+        if (hasNotice) GuardianFeeNotification.fromJson(notice),
+      ],
+    );
+  }
+
+  @override
+  Future<List<GuardianFeeNotification>> feeNotifications() async {
+    notificationReads++;
+    return [if (hasNotice) GuardianFeeNotification.fromJson(notice)];
+  }
+
+  @override
+  Future<GuardianFeeNotification> markFeeNotificationRead(int id) async {
+    expect(id, 7);
+    read = true;
+    return GuardianFeeNotification.fromJson(notice);
+  }
+
+  @override
+  Future<GuardianFeeDetail> fees(String studentId) async =>
+      GuardianFeeDetail.fromJson({
+        'studentName': 'Kofi Mensah',
+        'feeItems': [
+          {'feeName': 'Tuition', 'amount': 1000},
+        ],
+        'adjustments': [
+          {
+            'adjustmentType': 'DISCOUNT',
+            'description': 'Sibling support',
+            'status': 'APPROVED',
+            'amount': -20,
+          },
+        ],
+        'summary': {
+          'totalFees': 1000,
+          'totalDiscounts': 20,
+          'totalPayments': 650,
+          'outstandingBalance': 330,
+        },
+      });
 }

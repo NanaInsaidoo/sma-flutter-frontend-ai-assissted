@@ -1,5 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../common/active_view_refresh.dart';
+import '../../common/approver_picker.dart';
+import '../../admissions/data/admissions_api_client.dart';
+import '../../admissions/presentation/admissions_screen.dart';
+import '../../admissions/presentation/admission_approver_dialog.dart';
+import '../../admissions/presentation/student_record_changes.dart'
+    show RecordChangeValue, StudentRecordChangeDetails;
+import '../../fees/data/fee_api_client.dart';
+import '../../fees/domain/fee_models.dart';
+import '../../fees/presentation/fee_adjustments_content.dart';
+import '../../fees/presentation/waiver_applications_content.dart';
 import '../../theme/app_theme.dart';
 import '../data/approval_api_client.dart';
 import '../domain/approval_models.dart';
@@ -7,41 +20,160 @@ import '../../leave/data/leave_api_client.dart';
 import '../../leave/presentation/leave_management_screen.dart';
 import '../../leave/presentation/leave_date_format.dart';
 import '../../platform/presentation/document_opener.dart';
+import '../../shop/presentation/stock_receipt_confirmation.dart';
 
 Future<bool> showApprovalItemPanel({
   required BuildContext context,
   required ApprovalItem item,
   required Future<void> Function(String action, String reason) onAction,
+  Future<void> Function(int receivedQuantity)? onConfirmStockReceipt,
   VoidCallback? onOpenSource,
   VoidCallback? onReload,
   ApprovalApiClient? correctionRepository,
   String? schoolId,
+  AdmissionsApiClient? admissionsApi,
   bool canManageCorrection = false,
+  bool fromHistory = false,
 }) async {
-  final result = await showModalBottomSheet<_ApprovalPanelResult>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (panelContext) => Align(
-      alignment: Alignment.centerRight,
-      child: _ApprovalPanel(
-        item: item,
-        onOpenSource: onOpenSource == null
-            ? null
-            : () {
-                Navigator.pop(
-                  panelContext,
-                  const _ApprovalPanelResult(openSource: true),
-                );
-              },
-        onAction: onAction,
-        onReload: onReload,
-        correctionRepository: correctionRepository,
-        schoolId: schoolId,
-        canManageCorrection: canManageCorrection,
-      ),
-    ),
+  if (item.isAdmissionReview && !fromHistory) {
+    final guardian =
+        item.type.trim().toUpperCase() == 'GUARDIAN_ADMISSION' ||
+        item.customGuardianId.isNotEmpty;
+    final personId = guardian ? item.customGuardianId : item.customStudentId;
+    try {
+      if (schoolId == null || personId.isEmpty) {
+        throw const AdmissionsApiException(
+          'This request has no linked admission profile. Refresh the approvals list and try again.',
+        );
+      }
+      final api =
+          admissionsApi ??
+          AdmissionsApiClient(
+            accessToken: correctionRepository?.accessToken,
+            onRefreshAccessToken: correctionRepository?.onRefreshAccessToken,
+          );
+      if (guardian) {
+        await openGuardianProfile(
+          context: context,
+          api: api,
+          school: schoolId,
+          guardianId: personId,
+        );
+      } else {
+        await openStudentAdmissionProfile(
+          context: context,
+          api: api,
+          school: schoolId,
+          studentId: personId,
+          appliedAt: item.createdAt,
+          submittedAt: item.submittedAt,
+        );
+      }
+    } on AdmissionsApiException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    }
+    if (!context.mounted) return false;
+    onReload?.call();
+    return true;
+  }
+
+  Widget panelContent(BuildContext panelContext) => _ApprovalPanel(
+    item: item,
+    onOpenSource: fromHistory && item.isAdmissionReview
+        ? () {
+            Navigator.pop(panelContext);
+            showApprovalItemPanel(
+              context: context,
+              item: item,
+              onAction: onAction,
+              onConfirmStockReceipt: onConfirmStockReceipt,
+              schoolId: schoolId,
+              correctionRepository: correctionRepository,
+              admissionsApi: admissionsApi,
+            );
+          }
+        : onOpenSource == null
+        ? null
+        : () {
+            Navigator.pop(
+              panelContext,
+              const _ApprovalPanelResult(openSource: true),
+            );
+          },
+    onAction: onAction,
+    onConfirmStockReceipt: onConfirmStockReceipt,
+    onReload: onReload,
+    correctionRepository: correctionRepository,
+    schoolId: schoolId,
+    canManageCorrection: canManageCorrection,
+    fromHistory: fromHistory,
   );
+  final _ApprovalPanelResult? result;
+  if (item.type == 'WAIVER_APPLICATION') {
+    if (correctionRepository == null || schoolId == null || schoolId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Unable to load this application. Refresh the approvals list and try again.',
+          ),
+        ),
+      );
+      return false;
+    }
+    String? conflictMessage;
+    final canDecide =
+        !fromHistory && (item.canApprove || item.canReject || item.canWithdraw);
+    final changed = await showWaiverApplicationDetails(
+      context,
+      schoolId: schoolId,
+      termLabel: item.academicPeriod,
+      loadApplication: () =>
+          correctionRepository.getWaiverApplication(schoolId, item.entityId),
+      approvalView: true,
+      onDecision: canDecide
+          ? (_, action, reason) async {
+              try {
+                await onAction(action, reason);
+              } on ApprovalApiException catch (error) {
+                if (!error.isConflict) rethrow;
+                conflictMessage = error.message;
+              }
+            }
+          : null,
+    );
+    result = _ApprovalPanelResult(
+      reload: changed,
+      conflictMessage: conflictMessage,
+    );
+  } else {
+    result =
+        item.type == 'STUDENT_TRANSFER' ||
+            item.type == 'STUDENT_ITEM_QUANTITY_ADJUSTMENT'
+        ? await showDialog<_ApprovalPanelResult>(
+            context: context,
+            builder: (panelContext) => Dialog(
+              insetPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 24,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: panelContent(panelContext),
+            ),
+          )
+        : await showModalBottomSheet<_ApprovalPanelResult>(
+            context: context,
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            builder: (panelContext) => Align(
+              alignment: Alignment.centerRight,
+              child: panelContent(panelContext),
+            ),
+          );
+  }
   if (!context.mounted) return result?.reload == true;
   if (result?.openSource == true) {
     onOpenSource?.call();
@@ -73,16 +205,22 @@ class ApprovalsScreen extends StatefulWidget {
     super.key,
     required this.schoolId,
     required this.repository,
+    this.sharedInbox,
+    this.loadInbox,
     this.onOpenSource,
     this.onInboxChanged,
     this.leaveApi,
+    this.admissionsApi,
   });
 
   final String schoolId;
   final ApprovalApiClient repository;
+  final Future<ApprovalInbox?>? sharedInbox;
+  final Future<ApprovalInbox?> Function()? loadInbox;
   final ValueChanged<ApprovalItem>? onOpenSource;
   final ValueChanged<ApprovalInbox>? onInboxChanged;
   final LeaveApiClient? leaveApi;
+  final AdmissionsApiClient? admissionsApi;
 
   @override
   State<ApprovalsScreen> createState() => _ApprovalsScreenState();
@@ -92,264 +230,657 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
   static const _pageSize = 8;
 
   late Future<ApprovalInbox> _future;
+  int _inboxLoad = 0;
   bool _myApprovals = true;
+  bool _showHistory = false;
+  String _historyTerm = 'current';
+  Future<ApprovalHistory>? _historyFuture;
   String _category = 'All';
   String _status = 'All';
   String _query = '';
   _ApprovalSortField _sortField = _ApprovalSortField.date;
   bool _sortAscending = false;
   int _page = 0;
+  Timer? _recentRefresh;
+  bool _openingItem = false;
+  bool _checkingItem = false;
 
   @override
   void initState() {
     super.initState();
-    _future = _load();
+    _future = _load(sharedInbox: widget.sharedInbox);
   }
 
-  Future<ApprovalInbox> _load() async {
-    final value = await widget.repository.getInbox(widget.schoolId);
-    widget.onInboxChanged?.call(value);
+  @override
+  void didUpdateWidget(covariant ApprovalsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sharedInbox != widget.sharedInbox ||
+        oldWidget.schoolId != widget.schoolId) {
+      _future = _load(sharedInbox: widget.sharedInbox);
+      if (_showHistory && oldWidget.schoolId != widget.schoolId) {
+        _historyFuture = widget.repository.getHistory(
+          widget.schoolId,
+          term: _historyTerm,
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _recentRefresh?.cancel();
+    super.dispose();
+  }
+
+  Future<ApprovalInbox> _load({Future<ApprovalInbox?>? sharedInbox}) async {
+    final load = ++_inboxLoad;
+    final school = widget.schoolId;
+    final repository = widget.repository;
+    final shared = await sharedInbox;
+    if (shared != null) return shared;
+    final value =
+        await widget.loadInbox?.call() ?? await repository.getInbox(school);
+    if (mounted && load == _inboxLoad) widget.onInboxChanged?.call(value);
     return value;
   }
 
-  void _refresh() {
+  void _markRefreshStarted() {
+    _recentRefresh?.cancel();
+    _recentRefresh = Timer(const Duration(milliseconds: 500), () {});
+  }
+
+  Future<void> _refresh({bool background = false}) async {
+    if (background && (_openingItem || _recentRefresh?.isActive == true)) {
+      return;
+    }
+    _markRefreshStarted();
     final next = _load();
+    final history = _showHistory
+        ? widget.repository.getHistory(widget.schoolId, term: _historyTerm)
+        : null;
     setState(() {
       _future = next;
+      _historyFuture = history;
+    });
+    try {
+      await Future.wait([next, if (history != null) history]);
+    } catch (_) {
+      // The FutureBuilders display request failures and allow a retry.
+    }
+  }
+
+  void _switchView(bool showHistory) {
+    if (showHistory != _showHistory) {
+      setState(() {
+        _showHistory = showHistory;
+        _category = 'All';
+        _status = 'All';
+        _query = '';
+        _page = 0;
+      });
+    }
+    _refresh();
+  }
+
+  void _changeHistoryTerm(String term) {
+    _markRefreshStarted();
+    setState(() {
+      _historyTerm = term;
+      _category = 'All';
+      _status = 'All';
+      _page = 0;
+      _historyFuture = widget.repository.getHistory(
+        widget.schoolId,
+        term: term,
+      );
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<ApprovalInbox>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (!snapshot.hasData && !snapshot.hasError) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) {
-          return _ErrorState(
-            message: snapshot.error.toString(),
-            onRetry: _refresh,
-          );
-        }
-        final inbox = snapshot.data!;
-        final source = _myApprovals ? inbox.myApprovals : inbox.myRequests;
-        final categories = {'All', ...source.map((item) => item.category)};
-        final items = source.where((item) {
-          final categoryMatches =
-              _category == 'All' || item.category == _category;
-          final statusMatches = _status == 'All' || item.status == _status;
-          final q = _query.toLowerCase();
-          final queryMatches =
-              q.isEmpty ||
-              item.title.toLowerCase().contains(q) ||
-              item.subtitle.toLowerCase().contains(q) ||
-              item.requesterName.toLowerCase().contains(q);
-          return categoryMatches && statusMatches && queryMatches;
-        }).toList();
-        items.sort((left, right) {
-          int result;
-          switch (_sortField) {
-            case _ApprovalSortField.request:
-              result = left.title.toLowerCase().compareTo(
-                right.title.toLowerCase(),
-              );
-              break;
-            case _ApprovalSortField.details:
-              result = left.subtitle.toLowerCase().compareTo(
-                right.subtitle.toLowerCase(),
-              );
-              break;
-            case _ApprovalSortField.category:
-              result = left.category.toLowerCase().compareTo(
-                right.category.toLowerCase(),
-              );
-              break;
-            case _ApprovalSortField.person:
-              final leftPerson = _myApprovals
-                  ? left.requesterName
-                  : left.approverName;
-              final rightPerson = _myApprovals
-                  ? right.requesterName
-                  : right.approverName;
-              result = leftPerson.toLowerCase().compareTo(
-                rightPerson.toLowerCase(),
-              );
-              break;
-            case _ApprovalSortField.date:
-              result = _approvalItemDate(
-                left,
-              ).compareTo(_approvalItemDate(right));
-              break;
-            case _ApprovalSortField.status:
-              result = _statusText(
-                left.status,
-              ).compareTo(_statusText(right.status));
-              break;
+    return ActiveViewRefresh(
+      enabled: !_openingItem,
+      onRefresh: () => _refresh(background: true),
+      child: FutureBuilder<ApprovalInbox>(
+        future: _future,
+        builder: (context, snapshot) {
+          if (!snapshot.hasData && !snapshot.hasError) {
+            return const Center(child: CircularProgressIndicator());
           }
-          if (result == 0) result = left.key.compareTo(right.key);
-          return _sortAscending ? result : -result;
-        });
-        final lastPage = items.isEmpty ? 0 : (items.length - 1) ~/ _pageSize;
-        final page = _page > lastPage ? lastPage : _page;
-        final firstItem = page * _pageSize;
-        final pageItems = items.skip(firstItem).take(_pageSize).toList();
-        return RefreshIndicator(
-          onRefresh: () async => _refresh(),
-          child: LayoutBuilder(
-            builder: (context, constraints) => ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.all(constraints.maxWidth < 700 ? 16 : 28),
+          if (snapshot.hasError) {
+            return _ErrorState(
+              message: snapshot.error.toString(),
+              onRetry: _refresh,
+            );
+          }
+          final inbox = snapshot.data!;
+          return FutureBuilder<ApprovalHistory>(
+            future: _showHistory ? _historyFuture : null,
+            builder: (context, history) => _buildList(
+              context,
+              inbox,
+              _showHistory ? history : const AsyncSnapshot.nothing(),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildList(
+    BuildContext context,
+    ApprovalInbox inbox,
+    AsyncSnapshot<ApprovalHistory> snapshot,
+  ) {
+    final history = snapshot.data;
+    final myApprovals = !_showHistory && _myApprovals;
+    final loadingHistory = _showHistory && !snapshot.hasData;
+    final source = _showHistory
+        ? history?.items ?? const <ApprovalItem>[]
+        : (myApprovals ? inbox.myApprovals : inbox.myRequests)
+              .where(
+                (item) =>
+                    item.pending ||
+                    (!myApprovals &&
+                        const {
+                          'DRAFT',
+                          'CHANGES_REQUESTED',
+                          'NEEDS_REVISION',
+                        }.contains(item.status)),
+              )
+              .toList();
+    final terms = <String, String>{
+      'current': 'Current term',
+      'all': 'All terms',
+      ...?history?.terms,
+    };
+    final categories = {
+      'All',
+      _category,
+      ...source.map((item) => item.category),
+    };
+    final statuses = {
+      if (_status != 'All') _status,
+      ...source.map((item) => item.status),
+    }.toList()..sort();
+    final items = source.where((item) {
+      final categoryMatches = _category == 'All' || item.category == _category;
+      final statusMatches = _status == 'All' || item.status == _status;
+      final q = _query.toLowerCase();
+      final queryMatches =
+          q.isEmpty ||
+          item.title.toLowerCase().contains(q) ||
+          item.subtitle.toLowerCase().contains(q) ||
+          item.requesterName.toLowerCase().contains(q) ||
+          item.approverName.toLowerCase().contains(q) ||
+          item.academicPeriod.toLowerCase().contains(q) ||
+          item.category.toLowerCase().contains(q) ||
+          item.customStudentId.toLowerCase().contains(q) ||
+          item.customGuardianId.toLowerCase().contains(q) ||
+          item.entityId.toString() == q;
+      return categoryMatches && statusMatches && queryMatches;
+    }).toList();
+    items.sort((left, right) {
+      int result;
+      switch (_sortField) {
+        case _ApprovalSortField.request:
+          result = left.title.toLowerCase().compareTo(
+            right.title.toLowerCase(),
+          );
+          break;
+        case _ApprovalSortField.details:
+          result = left.subtitle.toLowerCase().compareTo(
+            right.subtitle.toLowerCase(),
+          );
+          break;
+        case _ApprovalSortField.category:
+          result = left.category.toLowerCase().compareTo(
+            right.category.toLowerCase(),
+          );
+          break;
+        case _ApprovalSortField.person:
+          final leftPerson = myApprovals
+              ? left.requesterName
+              : left.approverName;
+          final rightPerson = myApprovals
+              ? right.requesterName
+              : right.approverName;
+          result = leftPerson.toLowerCase().compareTo(
+            rightPerson.toLowerCase(),
+          );
+          break;
+        case _ApprovalSortField.date:
+          result = _approvalItemDate(left).compareTo(_approvalItemDate(right));
+          if (_showHistory) {
+            result =
+                (left.decidedAt ?? left.updatedAt ?? _approvalItemDate(left))
+                    .compareTo(
+                      right.decidedAt ??
+                          right.updatedAt ??
+                          _approvalItemDate(right),
+                    );
+          }
+          break;
+        case _ApprovalSortField.status:
+          result = _statusText(
+            left.status,
+          ).compareTo(_statusText(right.status));
+          break;
+      }
+      if (result == 0) result = left.key.compareTo(right.key);
+      return _sortAscending ? result : -result;
+    });
+    final lastPage = items.isEmpty ? 0 : (items.length - 1) ~/ _pageSize;
+    final page = _page > lastPage ? lastPage : _page;
+    final firstItem = page * _pageSize;
+    final pageItems = items.skip(firstItem).take(_pageSize).toList();
+    return RefreshIndicator(
+      onRefresh: () async => _refresh(),
+      child: LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: EdgeInsets.all(constraints.maxWidth < 700 ? 16 : 28),
+          children: [
+            _Header(onRefresh: _refresh),
+            const SizedBox(height: 20),
+            Wrap(
+              spacing: 8,
               children: [
-                _Header(onRefresh: _refresh),
-                const SizedBox(height: 20),
-                _Summary(
-                  inbox: inbox,
-                  myApprovals: _myApprovals,
-                  onChanged: (value) => setState(() {
+                ChoiceChip(
+                  label: const Text('To do'),
+                  selected: !_showHistory,
+                  onSelected: (_) => _switchView(false),
+                ),
+                ChoiceChip(
+                  label: const Text('History'),
+                  selected: _showHistory,
+                  onSelected: (_) => _switchView(true),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (!_showHistory)
+              _Summary(
+                inbox: inbox,
+                myApprovals: _myApprovals,
+                onChanged: (value) {
+                  setState(() {
                     _myApprovals = value;
                     _category = 'All';
                     _status = 'All';
                     _page = 0;
-                  }),
-                ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    SizedBox(
-                      width: constraints.maxWidth < 700
-                          ? constraints.maxWidth
-                          : 300,
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search approvals',
-                          prefixIcon: Icon(Icons.search_rounded),
-                        ),
-                        onChanged: (value) => setState(() {
-                          _query = value.trim();
-                          _page = 0;
-                        }),
-                      ),
+                  });
+                  _refresh();
+                },
+              ),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                SizedBox(
+                  width: constraints.maxWidth < 700
+                      ? constraints.maxWidth
+                      : 300,
+                  child: TextFormField(
+                    key: ValueKey(_showHistory),
+                    initialValue: _query,
+                    decoration: InputDecoration(
+                      hintText: _showHistory
+                          ? 'Search history'
+                          : 'Search approvals',
+                      prefixIcon: Icon(Icons.search_rounded),
                     ),
-                    _Filter(
-                      label: 'Category',
-                      value: categories.contains(_category) ? _category : 'All',
-                      values: categories.toList(),
-                      onChanged: (value) => setState(() {
-                        _category = value;
-                        _page = 0;
-                      }),
-                    ),
-                    _Filter(
-                      label: 'Status',
-                      value: _status,
-                      values: const [
-                        'All',
-                        'PENDING_APPROVAL',
-                        'PENDING_ACCEPTANCE',
-                        'APPROVED_REGENERATION_REQUIRED',
-                        'REGENERATED_AWAITING_PUBLICATION',
-                        'REPUBLISHED',
-                        'CHANGES_REQUESTED',
-                        'NEEDS_REVISION',
-                        'APPROVED',
-                        'ACCEPTED',
-                        'DRAFT',
-                        'REJECTED',
-                        'CANCELLED',
-                        'PUBLISHED',
-                      ],
-                      onChanged: (value) => setState(() {
-                        _status = value;
-                        _page = 0;
-                      }),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                if (items.isEmpty)
-                  _EmptyState(myApprovals: _myApprovals)
-                else
-                  _ApprovalTable(
-                    items: pageItems,
-                    totalItems: items.length,
-                    firstItem: firstItem,
-                    page: page,
-                    pageSize: _pageSize,
-                    myApprovals: _myApprovals,
-                    sortField: _sortField,
-                    sortAscending: _sortAscending,
-                    onSort: (field) => setState(() {
-                      if (_sortField == field) {
-                        _sortAscending = !_sortAscending;
-                      } else {
-                        _sortField = field;
-                        _sortAscending = true;
-                      }
+                    onChanged: (value) => setState(() {
+                      _query = value.trim();
                       _page = 0;
                     }),
-                    onPrevious: page == 0
-                        ? null
-                        : () => setState(() => _page = page - 1),
-                    onNext: page >= lastPage
-                        ? null
-                        : () => setState(() => _page = page + 1),
-                    onOpen: (item) => _openItem(context, item),
                   ),
+                ),
+                if (_showHistory)
+                  _Filter(
+                    key: ValueKey('approval-term-$_historyTerm'),
+                    label: 'Academic term',
+                    value: terms.containsKey(_historyTerm)
+                        ? _historyTerm
+                        : 'current',
+                    values: terms.keys.toList(),
+                    labels: terms,
+                    onChanged: _changeHistoryTerm,
+                  ),
+                _Filter(
+                  key: ValueKey('approval-category-$_category'),
+                  label: 'Category',
+                  value: _category,
+                  values: categories.toList(),
+                  onChanged: (value) => setState(() {
+                    _category = value;
+                    _page = 0;
+                  }),
+                ),
+                _Filter(
+                  key: ValueKey('approval-status-$_status'),
+                  label: 'Status',
+                  value: _status,
+                  values: ['All', ...statuses],
+                  onChanged: (value) => setState(() {
+                    _status = value;
+                    _page = 0;
+                  }),
+                ),
               ],
             ),
-          ),
-        );
-      },
+            const SizedBox(height: 18),
+            if (_checkingItem)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text('Opening request…'),
+              ),
+            if (_showHistory && snapshot.hasError)
+              _ErrorState(message: snapshot.error.toString(), onRetry: _refresh)
+            else if (loadingHistory)
+              const Center(child: CircularProgressIndicator())
+            else if (items.isEmpty)
+              _EmptyState(myApprovals: myApprovals, history: _showHistory)
+            else
+              _ApprovalTable(
+                items: pageItems,
+                totalItems: items.length,
+                firstItem: firstItem,
+                page: page,
+                pageSize: _pageSize,
+                myApprovals: myApprovals,
+                history: _showHistory,
+                sortField: _sortField,
+                sortAscending: _sortAscending,
+                onSort: (field) => setState(() {
+                  if (_sortField == field) {
+                    _sortAscending = !_sortAscending;
+                  } else {
+                    _sortField = field;
+                    _sortAscending = true;
+                  }
+                  _page = 0;
+                }),
+                onPrevious: page == 0
+                    ? null
+                    : () => setState(() => _page = page - 1),
+                onNext: page >= lastPage
+                    ? null
+                    : () => setState(() => _page = page + 1),
+                onOpen: (item) => _openItem(context, item),
+                onRequestAction: (item, action) => action == _RequestAction.view
+                    ? _openItem(context, item)
+                    : item.isAdmissionReview
+                    ? _runAdmissionRequestAction(context, item, action)
+                    : _runFinanceRequestAction(item, action),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
   Future<void> _openItem(BuildContext context, ApprovalItem item) async {
-    if (item.type == 'STAFF_LEAVE') {
-      await showLeaveRequestDetails(
+    if (_openingItem) return;
+    final fromHistory = _showHistory;
+    final schoolId = widget.schoolId;
+    // The inbox supplies the full read-only return details and the versioned
+    // handover details. The handover action validates its version on the server.
+    final hasHandoverDetails =
+        item.type == 'SHOP_STOCK_HANDOVER' &&
+        item.stateToken.isNotEmpty &&
+        (item.stockHandoverQuantity ?? 0) > 0;
+    final hasReturnDetails =
+        const {
+          'SHOP_CUSTOMER_RETURN',
+          'SHOP_STAFF_RETURN',
+        }.contains(item.type) &&
+        item.detailSections.any((section) => section.entries.isNotEmpty) &&
+        (item.stateToken.isNotEmpty ||
+            (!item.canApprove && !item.canReject && !item.canWithdraw));
+    final canOpenImmediately = hasHandoverDetails || hasReturnDetails;
+    setState(() {
+      _openingItem = true;
+      _checkingItem = !canOpenImmediately;
+    });
+    try {
+      if (!canOpenImmediately) {
+        await _refresh();
+        if (!mounted ||
+            !context.mounted ||
+            fromHistory != _showHistory ||
+            schoolId != widget.schoolId) {
+          return;
+        }
+        try {
+          final items = _showHistory
+              ? (await _historyFuture!).items
+              : [...(await _future).myApprovals, ...(await _future).myRequests];
+          final current = items
+              .where((entry) => entry.key == item.key)
+              .firstOrNull;
+          if (current == null) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'This request has been updated. Check History for its latest status.',
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+          item = current;
+        } catch (_) {
+          return;
+        }
+        if (!mounted || !context.mounted) return;
+        setState(() => _checkingItem = false);
+      }
+      if (item.type == 'STAFF_LEAVE') {
+        await showLeaveRequestDetails(
+          context: context,
+          requestId: item.entityId,
+          api:
+              widget.leaveApi ??
+              LeaveApiClient(
+                schoolId: widget.schoolId,
+                accessToken: widget.repository.accessToken,
+                onRefreshAccessToken: widget.repository.onRefreshAccessToken,
+              ),
+          readOnly: _showHistory,
+          onChanged: () {
+            if (mounted) _refresh();
+          },
+        );
+        if (mounted && !_showHistory) _refresh();
+        return;
+      }
+      await showApprovalItemPanel(
         context: context,
-        requestId: item.entityId,
-        api:
-            widget.leaveApi ??
-            LeaveApiClient(
-              schoolId: widget.schoolId,
-              accessToken: widget.repository.accessToken,
-              onRefreshAccessToken: widget.repository.onRefreshAccessToken,
-            ),
-        onChanged: () {
-          if (mounted) _refresh();
-        },
+        item: item,
+        onOpenSource: _showHistory && item.type == 'FEE_ADJUSTMENT'
+            ? () => showFeeAdjustmentRecord(
+                context,
+                FeeApiClient(
+                  accessToken: widget.repository.accessToken,
+                  onRefreshAccessToken: widget.repository.onRefreshAccessToken,
+                ),
+                widget.schoolId,
+                item.entityId,
+              )
+            : widget.onOpenSource == null
+            ? null
+            : () => widget.onOpenSource!.call(item),
+        onAction: (action, reason) => _act(item, action, reason),
+        onConfirmStockReceipt: (quantity) => _act(
+          item,
+          'ACCEPT',
+          '',
+          receivedQuantity: quantity,
+          itemsInRecipientPossession: true,
+        ),
+        onReload: _refresh,
+        correctionRepository: widget.repository,
+        schoolId: widget.schoolId,
+        admissionsApi: widget.admissionsApi,
+        canManageCorrection: !_showHistory && _myApprovals,
+        fromHistory: _showHistory,
       );
-      if (mounted) _refresh();
-      return;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _openingItem = false;
+          _checkingItem = false;
+        });
+      }
     }
-    await showApprovalItemPanel(
-      context: context,
-      item: item,
-      onOpenSource: widget.onOpenSource == null
-          ? null
-          : () => widget.onOpenSource!.call(item),
-      onAction: (action, reason) => _act(item, action, reason),
-      onReload: _refresh,
-      correctionRepository: widget.repository,
-      schoolId: widget.schoolId,
-      canManageCorrection: _myApprovals,
-    );
-    if (!mounted || !context.mounted) return;
   }
 
-  Future<void> _act(ApprovalItem item, String action, String reason) async {
+  Future<void> _runAdmissionRequestAction(
+    BuildContext context,
+    ApprovalItem item,
+    _RequestAction action,
+  ) async {
+    final api =
+        widget.admissionsApi ??
+        AdmissionsApiClient(
+          accessToken: widget.repository.accessToken,
+          onRefreshAccessToken: widget.repository.onRefreshAccessToken,
+        );
+    final school = widget.schoolId;
+    final student = item.customStudentId;
+    try {
+      switch (action) {
+        case _RequestAction.changeApprovers:
+          final options = await api.getStudentAdmissionApprovers(
+            school,
+            student,
+          );
+          if (!context.mounted) return;
+          final selected = await showAdmissionApproverPicker(
+            context: context,
+            options: options,
+            changing: true,
+          );
+          if (selected == null || !context.mounted) return;
+          await api.changeStudentAdmissionApprovers(
+            school: school,
+            studentId: student,
+            approverIds: selected,
+            reviewVersion: options.reviewVersion,
+          );
+          if (context.mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('Approvers updated.')));
+          }
+        case _RequestAction.withdraw:
+          await showStudentRecordEditor(
+            context: context,
+            api: api,
+            school: school,
+            studentId: student,
+            editApplication: true,
+          );
+        case _RequestAction.cancel:
+        case _RequestAction.view:
+          return;
+      }
+    } on AdmissionsApiException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) _refresh();
+    }
+  }
+
+  Future<void> _runFinanceRequestAction(
+    ApprovalItem item,
+    _RequestAction action,
+  ) async {
+    try {
+      final changing = action == _RequestAction.changeApprovers;
+      List<FeeAdjustmentApprover>? approvers;
+      if (changing) {
+        final api = FeeApiClient(
+          accessToken: widget.repository.accessToken,
+          onRefreshAccessToken: widget.repository.onRefreshAccessToken,
+        );
+        final options = await api.getFeeAdjustmentApprovers(widget.schoolId);
+        approvers = options
+            .where((option) => option.id != item.assignedApproverId)
+            .toList();
+        if (approvers.isEmpty) {
+          throw const FeeApiException(
+            'No other eligible approvers are available.',
+          );
+        }
+      }
+      if (!mounted) return;
+      final result = await showDialog<({String reason, int? approverId})>(
+        context: context,
+        builder: (context) =>
+            _FinanceRequestDialog(title: item.title, approvers: approvers),
+      );
+      if (result == null || !mounted) return;
+      await _act(
+        item,
+        changing ? 'REASSIGN' : 'CANCEL',
+        result.reason,
+        approverId: result.approverId,
+      );
+      if (!mounted) return;
+      _refresh();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(changing ? 'Approver changed.' : 'Request cancelled.'),
+        ),
+      );
+    } on FeeApiException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } on ApprovalApiException catch (error) {
+      if (!mounted) return;
+      if (error.isConflict) _refresh();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  Future<void> _act(
+    ApprovalItem item,
+    String action,
+    String reason, {
+    int? approverId,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
+  }) async {
     final inbox = await widget.repository.performAction(
       schoolId: widget.schoolId,
       item: item,
       action: action,
       reason: reason,
+      approverId: approverId,
       itemsStillInIssuerCustody:
           item.type == 'SHOP_STOCK_HANDOVER' && action == 'CANCEL',
+      receivedQuantity: receivedQuantity,
+      itemsInRecipientPossession: itemsInRecipientPossession,
     );
+    if (!mounted) return;
+    ++_inboxLoad;
+    setState(() {
+      _future = Future.value(inbox);
+    });
     widget.onInboxChanged?.call(inbox);
   }
 }
@@ -365,17 +896,12 @@ class _Header extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Approvals',
+              'Requests & Approvals',
               style: TextStyle(
                 fontSize: 28,
                 fontWeight: FontWeight.w800,
                 color: AppColors.navy,
               ),
-            ),
-            SizedBox(height: 5),
-            Text(
-              'Review requests available to you and follow the requests you submitted.',
-              style: TextStyle(color: AppColors.muted),
             ),
           ],
         ),
@@ -499,12 +1025,15 @@ class _SummaryCard extends StatelessWidget {
 
 class _Filter extends StatelessWidget {
   const _Filter({
+    super.key,
     required this.label,
+    this.labels = const {},
     required this.value,
     required this.values,
     required this.onChanged,
   });
   final String label;
+  final Map<String, String> labels;
   final String value;
   final List<String> values;
   final ValueChanged<String> onChanged;
@@ -520,9 +1049,12 @@ class _Filter extends StatelessWidget {
             (item) => DropdownMenuItem(
               value: item,
               child: Text(
-                item == 'All' && label == 'Category'
-                    ? 'All categories'
-                    : _statusText(item),
+                labels[item] ??
+                    (label == 'Category'
+                        ? item == 'All'
+                              ? 'All categories'
+                              : item
+                        : _statusText(item)),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -537,6 +1069,81 @@ class _Filter extends StatelessWidget {
 
 enum _ApprovalSortField { request, details, category, person, date, status }
 
+enum _RequestAction { view, changeApprovers, withdraw, cancel }
+
+bool _isFinanceRequest(ApprovalItem item) =>
+    item.type == 'FEE_ADJUSTMENT' || item.type == 'PAYMENT_REVERSAL';
+
+bool _hasRequestActions(ApprovalItem item, bool myApprovals, bool history) {
+  if (history || myApprovals) return false;
+  if (_isFinanceRequest(item)) {
+    return item.canChangeApprover || item.canWithdraw;
+  }
+  return item.type == 'STUDENT_ADMISSION' &&
+      item.customStudentId.isNotEmpty &&
+      item.pending &&
+      item.canWithdraw;
+}
+
+class _RequestMenu extends StatelessWidget {
+  const _RequestMenu({required this.item, required this.onSelected});
+
+  final ApprovalItem item;
+  final ValueChanged<_RequestAction> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final admission = item.isAdmissionReview;
+    return PopupMenuButton<_RequestAction>(
+      tooltip: 'More request actions',
+      icon: const Icon(Icons.more_vert_rounded, color: AppColors.green),
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: _RequestAction.view,
+          child: Text(admission ? 'View application' : 'View request'),
+        ),
+        if (admission)
+          const PopupMenuItem(
+            value: _RequestAction.withdraw,
+            child: Text('Withdraw and edit'),
+          )
+        else ...[
+          if (item.canChangeApprover)
+            const PopupMenuItem(
+              value: _RequestAction.changeApprovers,
+              child: Text('Change approver'),
+            ),
+          if (item.canWithdraw)
+            const PopupMenuItem(
+              value: _RequestAction.cancel,
+              child: Text('Cancel request'),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ChangeApproverButton extends StatelessWidget {
+  const _ChangeApproverButton({required this.item, required this.onPressed});
+
+  final ApprovalItem item;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    key: item.isAdmissionReview
+        ? const Key('change-admission-approvers')
+        : null,
+    tooltip: item.isAdmissionReview ? 'Change approvers' : 'Change approver',
+    iconSize: 17,
+    color: AppColors.green,
+    onPressed: onPressed,
+    icon: const Icon(Icons.edit_outlined),
+  );
+}
+
 class _ApprovalTable extends StatelessWidget {
   const _ApprovalTable({
     required this.items,
@@ -545,12 +1152,14 @@ class _ApprovalTable extends StatelessWidget {
     required this.page,
     required this.pageSize,
     required this.myApprovals,
+    required this.history,
     required this.sortField,
     required this.sortAscending,
     required this.onSort,
     required this.onPrevious,
     required this.onNext,
     required this.onOpen,
+    required this.onRequestAction,
   });
 
   final List<ApprovalItem> items;
@@ -559,12 +1168,19 @@ class _ApprovalTable extends StatelessWidget {
   final int page;
   final int pageSize;
   final bool myApprovals;
+  final bool history;
   final _ApprovalSortField sortField;
   final bool sortAscending;
   final ValueChanged<_ApprovalSortField> onSort;
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final ValueChanged<ApprovalItem> onOpen;
+  final void Function(ApprovalItem, _RequestAction) onRequestAction;
+
+  ValueChanged<_RequestAction>? _actionsFor(ApprovalItem item) =>
+      _hasRequestActions(item, myApprovals, history)
+      ? (action) => onRequestAction(item, action)
+      : null;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -595,7 +1211,9 @@ class _ApprovalTable extends StatelessWidget {
                 _ApprovalMobileCard(
                   item: item,
                   myApprovals: myApprovals,
+                  history: history,
                   onTap: () => onOpen(item),
+                  onRequestAction: _actionsFor(item),
                 ),
             ] else
               SingleChildScrollView(
@@ -608,6 +1226,7 @@ class _ApprovalTable extends StatelessWidget {
                     children: [
                       _ApprovalTableHeader(
                         myApprovals: myApprovals,
+                        history: history,
                         sortField: sortField,
                         sortAscending: sortAscending,
                         onSort: onSort,
@@ -616,7 +1235,9 @@ class _ApprovalTable extends StatelessWidget {
                         _ApprovalTableRow(
                           item: items[i],
                           myApprovals: myApprovals,
+                          history: history,
                           onTap: () => onOpen(items[i]),
+                          onRequestAction: _actionsFor(items[i]),
                           shaded: i.isOdd,
                         ),
                     ],
@@ -714,12 +1335,16 @@ class _ApprovalMobileCard extends StatelessWidget {
   const _ApprovalMobileCard({
     required this.item,
     required this.myApprovals,
+    required this.history,
     required this.onTap,
+    this.onRequestAction,
   });
 
   final ApprovalItem item;
   final bool myApprovals;
+  final bool history;
   final VoidCallback onTap;
+  final ValueChanged<_RequestAction>? onRequestAction;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -786,13 +1411,35 @@ class _ApprovalMobileCard extends StatelessWidget {
                         icon: Icons.category_outlined,
                         label: item.category.isEmpty ? 'Other' : item.category,
                       ),
-                      _ApprovalMobileMeta(
-                        icon: Icons.person_outline_rounded,
-                        label: _approvalPerson(item, myApprovals),
-                      ),
+                      if (onRequestAction != null &&
+                          (item.isAdmissionReview || item.canChangeApprover))
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: _ApprovalMobileMeta(
+                                icon: Icons.person_outline_rounded,
+                                label: _approvalPerson(item, myApprovals),
+                              ),
+                            ),
+                            _ChangeApproverButton(
+                              item: item,
+                              onPressed: () => onRequestAction!(
+                                _RequestAction.changeApprovers,
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        _ApprovalMobileMeta(
+                          icon: Icons.person_outline_rounded,
+                          label: _approvalPerson(item, myApprovals),
+                        ),
                       _ApprovalMobileMeta(
                         icon: Icons.schedule_rounded,
-                        label: _dateText(_approvalItemDateOrNull(item)),
+                        label: _dateText(
+                          _approvalItemDateOrNull(item, history: history),
+                        ),
                       ),
                     ],
                   ),
@@ -800,10 +1447,16 @@ class _ApprovalMobileCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Icon(Icons.chevron_right_rounded, color: AppColors.green),
-            ),
+            if (onRequestAction case final onAction?)
+              _RequestMenu(item: item, onSelected: onAction)
+            else
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.green,
+                ),
+              ),
           ],
         ),
       ),
@@ -829,17 +1482,19 @@ class _ApprovalMobileMeta extends StatelessWidget {
       children: [
         Icon(icon, size: 15, color: AppColors.muted),
         const SizedBox(width: 5),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 220),
-          child: RichText(
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              text: label,
-              style: DefaultTextStyle.of(context).style.copyWith(
-                color: AppColors.muted,
-                fontSize: 14,
-                height: 1.3,
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: RichText(
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              text: TextSpan(
+                text: label,
+                style: DefaultTextStyle.of(context).style.copyWith(
+                  color: AppColors.muted,
+                  fontSize: 14,
+                  height: 1.3,
+                ),
               ),
             ),
           ),
@@ -861,12 +1516,14 @@ String _approvalSortLabel(_ApprovalSortField field) => switch (field) {
 class _ApprovalTableHeader extends StatelessWidget {
   const _ApprovalTableHeader({
     required this.myApprovals,
+    required this.history,
     required this.sortField,
     required this.sortAscending,
     required this.onSort,
   });
 
   final bool myApprovals;
+  final bool history;
   final _ApprovalSortField sortField;
   final bool sortAscending;
   final ValueChanged<_ApprovalSortField> onSort;
@@ -910,7 +1567,11 @@ class _ApprovalTableHeader extends StatelessWidget {
         Expanded(
           flex: 2,
           child: _ApprovalSortHeader(
-            label: myApprovals ? 'Requester' : 'Approver',
+            label: history
+                ? 'Decided by'
+                : myApprovals
+                ? 'Requester'
+                : 'Approver',
             field: _ApprovalSortField.person,
             activeField: sortField,
             ascending: sortAscending,
@@ -920,7 +1581,7 @@ class _ApprovalTableHeader extends StatelessWidget {
         Expanded(
           flex: 2,
           child: _ApprovalSortHeader(
-            label: 'Date',
+            label: history ? 'Decision date' : 'Date',
             field: _ApprovalSortField.date,
             activeField: sortField,
             ascending: sortAscending,
@@ -1002,14 +1663,18 @@ class _ApprovalTableRow extends StatelessWidget {
   const _ApprovalTableRow({
     required this.item,
     required this.myApprovals,
+    required this.history,
     required this.onTap,
     required this.shaded,
+    this.onRequestAction,
   });
 
   final ApprovalItem item;
   final bool myApprovals;
+  final bool history;
   final VoidCallback onTap;
   final bool shaded;
+  final ValueChanged<_RequestAction>? onRequestAction;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -1069,8 +1734,12 @@ class _ApprovalTableRow extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Text(
-                  item.category.isEmpty ? 'Other' : item.category,
-                  maxLines: 1,
+                  history && item.academicPeriod.isNotEmpty
+                      ? '${item.category}\n${item.academicPeriod}'
+                      : item.category.isEmpty
+                      ? 'Other'
+                      : item.category,
+                  maxLines: history ? 2 : 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12),
                 ),
@@ -1080,18 +1749,31 @@ class _ApprovalTableRow extends StatelessWidget {
               flex: 2,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: SelectionArea(
-                  child: RichText(
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    text: TextSpan(
-                      text: _approvalPerson(item, myApprovals),
-                      style: DefaultTextStyle.of(context).style.copyWith(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: SelectionArea(
+                        child: RichText(
+                          maxLines: onRequestAction == null ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          text: TextSpan(
+                            text: _approvalPerson(item, myApprovals),
+                            style: DefaultTextStyle.of(context).style.copyWith(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    if (onRequestAction != null &&
+                        (item.isAdmissionReview || item.canChangeApprover))
+                      _ChangeApproverButton(
+                        item: item,
+                        onPressed: () =>
+                            onRequestAction!(_RequestAction.changeApprovers),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -1104,7 +1786,9 @@ class _ApprovalTableRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     text: TextSpan(
-                      text: _dateText(_approvalItemDateOrNull(item)),
+                      text: _dateText(
+                        _approvalItemDateOrNull(item, history: history),
+                      ),
                       style: DefaultTextStyle.of(
                         context,
                       ).style.copyWith(color: AppColors.muted, fontSize: 12),
@@ -1122,14 +1806,16 @@ class _ApprovalTableRow extends StatelessWidget {
             ),
             SizedBox(
               width: 42,
-              child: IconButton(
-                tooltip: 'Open ${item.title}',
-                onPressed: onTap,
-                icon: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: AppColors.green,
-                ),
-              ),
+              child: onRequestAction != null
+                  ? _RequestMenu(item: item, onSelected: onRequestAction!)
+                  : IconButton(
+                      tooltip: 'Open ${item.title}',
+                      onPressed: onTap,
+                      icon: const Icon(
+                        Icons.chevron_right_rounded,
+                        color: AppColors.green,
+                      ),
+                    ),
             ),
           ],
         ),
@@ -1232,25 +1918,30 @@ class _ApprovalPanel extends StatefulWidget {
   const _ApprovalPanel({
     required this.item,
     required this.onAction,
+    this.onConfirmStockReceipt,
     this.onOpenSource,
     this.onReload,
     this.correctionRepository,
     this.schoolId,
     this.canManageCorrection = false,
+    this.fromHistory = false,
   });
   final ApprovalItem item;
   final Future<void> Function(String action, String reason) onAction;
+  final Future<void> Function(int receivedQuantity)? onConfirmStockReceipt;
   final VoidCallback? onOpenSource;
   final VoidCallback? onReload;
   final ApprovalApiClient? correctionRepository;
   final String? schoolId;
   final bool canManageCorrection;
+  final bool fromHistory;
   @override
   State<_ApprovalPanel> createState() => _ApprovalPanelState();
 }
 
 class _ApprovalPanelState extends State<_ApprovalPanel> {
   bool _busy = false;
+  bool _decisionInProgress = false;
   late ApprovalItem _item;
 
   @override
@@ -1285,92 +1976,100 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
     bool reasonRequired = false,
     String? reasonPrompt,
   }) async {
-    if (_busy) return;
-    var reason = '';
-    if (action == 'APPROVE' && _item.type == 'SHOP_RECONCILIATION') {
-      final sellerAcknowledgement = _item.status == 'AWAITING_SELLER_ACK';
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: Text(
-            sellerAcknowledgement
-                ? 'Acknowledge this count?'
-                : 'Confirm differences and close reconciliation?',
-          ),
-          content: Text(
-            sellerAcknowledgement
-                ? 'Confirm that you have reviewed the stock and money counted for you. If there are differences, an independent administrator will resolve them.'
-                : 'This will update the recorded balances using the confirmed differences and permanently close this reconciliation. Continue only after checking the count. This action cannot be undone.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c, false),
-              child: const Text('Back'),
+    if (_busy || _decisionInProgress) return;
+    _decisionInProgress = true;
+    try {
+      var reason = '';
+      int? receivedQuantity;
+      if (action == 'APPROVE' && _item.type == 'SHOP_RECONCILIATION') {
+        final sellerAcknowledgement = _item.status == 'AWAITING_SELLER_ACK';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: Text(
+              sellerAcknowledgement
+                  ? 'Acknowledge this count?'
+                  : 'Confirm differences and close reconciliation?',
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: Text(
-                sellerAcknowledgement
-                    ? 'Acknowledge as correct'
-                    : 'Confirm and continue',
+            content: Text(
+              sellerAcknowledgement
+                  ? 'Confirm that you have reviewed the stock and money counted for you. If there are differences, an independent administrator will resolve them.'
+                  : 'This will update the recorded balances using the confirmed differences and permanently close this reconciliation. Continue only after checking the count. This action cannot be undone.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Back'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: Text(
+                  sellerAcknowledgement
+                      ? 'Acknowledge as correct'
+                      : 'Confirm and continue',
+                ),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true || !mounted) return;
+      }
+      if (action == 'ACCEPT' && _item.type == 'SHOP_STOCK_HANDOVER') {
+        final entries = _primarySection(_item)?.entries;
+        final entry = entries == null || entries.isEmpty ? null : entries.first;
+        final expectedQuantity = _item.stockHandoverQuantity;
+        if (expectedQuantity == null ||
+            expectedQuantity <= 0 ||
+            widget.onConfirmStockReceipt == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Refresh the approvals list or open the stock handover in Shop to confirm receipt.',
               ),
             ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-    if (action == 'ACCEPT' && _item.type == 'SHOP_STOCK_HANDOVER') {
-      final entries = _primarySection(_item)?.entries;
-      final entry = entries == null || entries.isEmpty ? null : entries.first;
-      final quantity = entry == null ? null : _fieldValue(entry, 'Quantity');
-      final stockDescription = entry == null
-          ? 'this stock'
-          : quantity == null || quantity.isEmpty
-          ? entry.title
-          : '$quantity of ${entry.title}';
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Confirm stock received?'),
-          content: Text(
-            'Confirm only after you have physically received and counted $stockDescription. You will become responsible for it after confirmation.',
+          );
+          return;
+        }
+        receivedQuantity = await showDialog<int>(
+          context: context,
+          builder: (context) => StockReceiptConfirmationDialog(
+            description: entry?.title ?? _item.title,
+            expectedQuantity: expectedQuantity,
+            confirmKey: const ValueKey('approval-confirm-stock-received'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Back'),
-            ),
-            FilledButton(
-              key: const ValueKey('approval-confirm-stock-received'),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Yes, confirm receipt'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-    if (action == 'CANCEL' && _item.type == 'SHOP_STOCK_HANDOVER') {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) =>
-            _CancelStockIssueConfirmation(recipientName: _item.approverName),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-    if (reasonRequired) {
-      final value = await showDialog<String>(
-        context: context,
-        builder: (context) =>
-            _DecisionReasonDialog(action: reasonPrompt ?? action),
-      );
-      if (value == null || !mounted) return;
-      reason = value;
-    }
-    setState(() => _busy = true);
-    try {
-      await widget.onAction(action, reason);
+        );
+        if (receivedQuantity == null || !mounted) return;
+      }
+      if (action == 'CANCEL' && _item.type == 'SHOP_STOCK_HANDOVER') {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) =>
+              _CancelStockIssueConfirmation(recipientName: _item.approverName),
+        );
+        if (confirmed != true || !mounted) return;
+      }
+      if (action == 'CANCEL' && _isFinanceRequest(_item)) {
+        final result = await showDialog<({String reason, int? approverId})>(
+          context: context,
+          builder: (context) => _FinanceRequestDialog(title: _item.title),
+        );
+        if (result == null || !mounted) return;
+        reason = result.reason;
+      } else if (reasonRequired) {
+        final value = await showDialog<String>(
+          context: context,
+          builder: (context) =>
+              _DecisionReasonDialog(action: reasonPrompt ?? action),
+        );
+        if (value == null || !mounted) return;
+        reason = value;
+      }
+      setState(() => _busy = true);
+      if (receivedQuantity != null) {
+        await widget.onConfirmStockReceipt!(receivedQuantity);
+      } else {
+        await widget.onAction(action, reason);
+      }
       if (mounted) {
         if (_isReportCorrection(_item) && widget.correctionRepository != null) {
           await _reloadCorrection();
@@ -1397,13 +2096,24 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
         ).showSnackBar(SnackBar(content: Text(error.toString())));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _decisionInProgress = false;
+      if (mounted && _busy) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final item = _item;
+    final isStudentRecordChange = item.type == 'STUDENT_RECORD_CHANGE';
+    final isStudentTransfer = item.type == 'STUDENT_TRANSFER';
+    final isQuantityChange = item.type == 'STUDENT_ITEM_QUANTITY_ADJUSTMENT';
+    final compactDialog = isStudentTransfer || isQuantityChange;
+    final compactDecision = isStudentRecordChange || compactDialog;
+    final decisionSections = item.detailSections.where(
+      (section) =>
+          section.title == 'Decision history' ||
+          section.title == 'Request history',
+    );
     final correctionCompletion =
         _canContinueCorrection &&
         (item.status == 'APPROVED_REGENERATION_REQUIRED' ||
@@ -1419,8 +2129,9 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
           width: MediaQuery.sizeOf(context).width < 680
               ? MediaQuery.sizeOf(context).width
               : 620,
-          height: MediaQuery.sizeOf(context).height,
+          height: compactDialog ? null : MediaQuery.sizeOf(context).height,
           child: Column(
+            mainAxisSize: compactDialog ? MainAxisSize.min : MainAxisSize.max,
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 20, 14, 14),
@@ -1430,8 +2141,12 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                       child: Text(
                         item.type == 'STUDENT_ITEM_EXEMPTION'
                             ? 'Item exemption'
-                            : item.type == 'STUDENT_RECORD_CHANGE'
+                            : isQuantityChange
+                            ? 'Item quantity adjustment'
+                            : isStudentRecordChange
                             ? 'Student record change'
+                            : isStudentTransfer
+                            ? 'Grade change request'
                             : item.type == 'SHOP_STOCK_HANDOVER'
                             ? 'Stock handover'
                             : item.type == 'SHOP_RECONCILIATION'
@@ -1455,16 +2170,22 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                 ),
               ),
               const Divider(height: 1),
-              Expanded(
+              Flexible(
+                fit: compactDecision ? FlexFit.loose : FlexFit.tight,
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
+                  padding: compactDecision
+                      ? const EdgeInsets.fromLTRB(24, 24, 24, 12)
+                      : const EdgeInsets.all(24),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (item.type == 'STUDENT_ITEM_EXEMPTION')
-                        _ItemExemptionRequest(item: item)
-                      else if (item.type == 'STUDENT_RECORD_CHANGE')
+                      if (item.type == 'STUDENT_ITEM_EXEMPTION' ||
+                          isQuantityChange)
+                        _StudentItemChangeRequest(item: item)
+                      else if (isStudentRecordChange)
                         _StudentRecordChangeRequest(item: item)
+                      else if (isStudentTransfer)
+                        _StudentTransferRequest(item: item)
                       else if (item.type == 'SHOP_STOCK_HANDOVER')
                         _StockHandoverRequest(
                           item: item,
@@ -1494,8 +2215,11 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                         if (item.detailSections.isEmpty) ...[
                           const SizedBox(height: 16),
                           _RequestPeopleAndDates(item: item),
-                          const SizedBox(height: 16),
-                          _LegacyRequestDetails(item: item),
+                          if (!widget.fromHistory ||
+                              !item.isAdmissionReview) ...[
+                            const SizedBox(height: 16),
+                            _LegacyRequestDetails(item: item),
+                          ],
                         ],
                       ],
                       if (widget.onOpenSource != null &&
@@ -1508,6 +2232,76 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                           label: Text(_sourceActionLabel(item)),
                         ),
                       ],
+                      if (widget.fromHistory && !isStudentTransfer) ...[
+                        const SizedBox(height: 16),
+                        _PanelCard(
+                          title: 'Decision',
+                          icon: Icons.history_rounded,
+                          child: Wrap(
+                            spacing: 14,
+                            runSpacing: 14,
+                            children: [
+                              _PanelField(
+                                label: 'Outcome',
+                                value: _statusText(item.status),
+                              ),
+                              if (item.approverName.isNotEmpty)
+                                _PanelField(
+                                  label: 'Decided by',
+                                  value: item.approverName,
+                                ),
+                              if (item.decidedAt != null)
+                                _PanelField(
+                                  label: 'Decided on',
+                                  value: _dateText(item.decidedAt),
+                                ),
+                              if (item.requesterName.isNotEmpty)
+                                _PanelField(
+                                  label: 'Requested by',
+                                  value: item.requesterName,
+                                ),
+                              if (item.academicPeriod.isNotEmpty)
+                                _PanelField(
+                                  label: 'Academic term',
+                                  value: item.academicPeriod,
+                                ),
+                              if (item.reason.isNotEmpty &&
+                                  item.reason != item.requesterNote)
+                                _PanelField(
+                                  label: 'Decision reason',
+                                  value: item.reason,
+                                ),
+                            ],
+                          ),
+                        ),
+                        for (final section in decisionSections) ...[
+                          const SizedBox(height: 12),
+                          ExpansionTile(
+                            title: Text(section.title),
+                            children: [
+                              for (final entry in section.entries)
+                                ListTile(
+                                  title: Text(_statusText(entry.title)),
+                                  subtitle: Text(
+                                    [
+                                      if (entry.subtitle.isNotEmpty)
+                                        entry.subtitle,
+                                      for (final field in entry.fields)
+                                        if (field.value.isNotEmpty)
+                                          field.label == 'Date'
+                                              ? _dateText(
+                                                  DateTime.tryParse(
+                                                    field.value,
+                                                  ),
+                                                )
+                                              : field.value,
+                                    ].join('\n'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
                     ],
                   ),
                 ),
@@ -1517,7 +2311,9 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                   item.canWithdraw ||
                   correctionCompletion)
                 Container(
-                  padding: const EdgeInsets.all(18),
+                  padding: compactDecision
+                      ? const EdgeInsets.fromLTRB(24, 12, 24, 18)
+                      : const EdgeInsets.all(18),
                   decoration: const BoxDecoration(
                     border: Border(top: BorderSide(color: AppColors.border)),
                   ),
@@ -1537,14 +2333,18 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                           reasonPrompt:
                                               'REPORT_CORRECTION_CANCEL',
                                         )
-                                      : item.type == 'SHOP_STOCK_HANDOVER'
+                                      : item.type == 'SHOP_STOCK_HANDOVER' ||
+                                            _isFinanceRequest(item)
                                       ? _run('CANCEL')
                                       : _run('WITHDRAW', reasonRequired: true),
                                   child: Text(
-                                    _isReportCorrection(item)
+                                    _isReportCorrection(item) ||
+                                            _isFinanceRequest(item)
                                         ? 'Cancel request'
                                         : item.type == 'SHOP_STOCK_HANDOVER'
                                         ? 'Cancel issuance'
+                                        : isStudentTransfer
+                                        ? 'Withdraw request'
                                         : 'Withdraw approval request',
                                   ),
                                 ),
@@ -1584,6 +2384,8 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                         ? 'Decline'
                                         : _isReportCorrection(item)
                                         ? 'Reject correction'
+                                        : isStudentTransfer
+                                        ? 'Reject transfer'
                                         : 'Reject',
                                   ),
                                 ),
@@ -1618,6 +2420,10 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                               : 'Resolve differences'
                                         : _isReportCorrection(item)
                                         ? 'Approve correction'
+                                        : isStudentTransfer
+                                        ? 'Approve transfer'
+                                        : isQuantityChange
+                                        ? 'Approve adjustment'
                                         : 'Approve',
                                   ),
                                 ),
@@ -1838,6 +2644,100 @@ class _CancelStockIssueConfirmationState
       ),
     ],
   );
+}
+
+class _FinanceRequestDialog extends StatefulWidget {
+  const _FinanceRequestDialog({required this.title, this.approvers});
+
+  final String title;
+  final List<FeeAdjustmentApprover>? approvers;
+
+  @override
+  State<_FinanceRequestDialog> createState() => _FinanceRequestDialogState();
+}
+
+class _FinanceRequestDialogState extends State<_FinanceRequestDialog> {
+  final _formKey = GlobalKey<FormState>();
+  String _reason = '';
+  int? _approverId;
+
+  @override
+  Widget build(BuildContext context) {
+    final approvers = widget.approvers;
+    final changing = approvers != null;
+    return AlertDialog(
+      title: Text(changing ? 'Change approver' : 'Cancel request?'),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(widget.title, style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 16),
+              if (changing) ...[
+                ApproverFormField<int>(
+                  decoration: const InputDecoration(labelText: 'New approver'),
+                  options: approvers
+                      .map(
+                        (person) => ApproverOption(
+                          value: person.id,
+                          name: person.name,
+                          role: person.role,
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) => _approverId = value,
+                  validator: (value) =>
+                      value == null ? 'Select an approver.' : null,
+                ),
+                const SizedBox(height: 12),
+              ] else ...[
+                const Text(
+                  'The request will be marked as cancelled and kept in History.',
+                ),
+                const SizedBox(height: 12),
+              ],
+              TextFormField(
+                minLines: 2,
+                maxLines: 3,
+                maxLength: 500,
+                decoration: const InputDecoration(labelText: 'Reason'),
+                onSaved: (value) => _reason = (value ?? '').trim(),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                validator: (value) => (value ?? '').trim().length < 5
+                    ? 'Enter at least 5 characters.'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Back'),
+        ),
+        FilledButton(
+          style: changing
+              ? null
+              : FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                ),
+          onPressed: () {
+            final form = _formKey.currentState!;
+            if (!form.validate()) return;
+            form.save();
+            Navigator.pop(context, (reason: _reason, approverId: _approverId));
+          },
+          child: Text(changing ? 'Save approver' : 'Cancel request'),
+        ),
+      ],
+    );
+  }
 }
 
 class _DecisionReasonDialog extends StatefulWidget {
@@ -2777,7 +3677,6 @@ class _StudentRecordChangeRequest extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reason = item.requesterNote.trim();
-    final entries = item.detailSections.expand((section) => section.entries);
     return Container(
       key: const Key('student-record-change-summary'),
       padding: const EdgeInsets.all(18),
@@ -2799,48 +3698,7 @@ class _StudentRecordChangeRequest extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          if (entries.isEmpty)
-            const Text('No changed fields were recorded for this request.')
-          else
-            for (final entry in entries)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      entry.title.isEmpty ? 'Requested change' : entry.title,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: _RecordChangeValue(
-                            label: 'Before',
-                            value:
-                                _fieldValue(entry, 'Before') ?? 'Not recorded',
-                          ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(8, 19, 8, 0),
-                          child: Icon(Icons.arrow_forward_rounded, size: 16),
-                        ),
-                        Expanded(
-                          child: _RecordChangeValue(
-                            label: 'Proposed',
-                            value:
-                                _fieldValue(entry, 'Proposed') ??
-                                'Not recorded',
-                            proposed: true,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+          StudentRecordChangeDetails(sections: item.detailSections),
           const Text(
             'Reason',
             style: TextStyle(fontSize: 12, color: AppColors.muted),
@@ -2912,31 +3770,203 @@ class _StudentRecordChangeRequest extends StatelessWidget {
   }
 }
 
-class _RecordChangeValue extends StatelessWidget {
-  const _RecordChangeValue({
-    required this.label,
-    required this.value,
-    this.proposed = false,
-  });
-  final String label;
-  final String value;
-  final bool proposed;
+class _StudentTransferRequest extends StatelessWidget {
+  const _StudentTransferRequest({required this.item});
+  final ApprovalItem item;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(label, style: const TextStyle(fontSize: 11, color: AppColors.muted)),
-      const SizedBox(height: 4),
-      Text(
-        value,
-        style: TextStyle(
-          color: proposed ? AppColors.green : AppColors.navy,
-          fontWeight: proposed ? FontWeight.w700 : FontWeight.w400,
-        ),
+  Widget build(BuildContext context) {
+    final entry = _primarySection(item)?.entries.firstOrNull;
+    final route = item.subtitle.split(RegExp(r'\s*→\s*'));
+    String value(String label, [String fallback = '']) {
+      final text = entry?.fieldValue(label)?.trim() ?? '';
+      return text.isEmpty ? fallback : text;
+    }
+
+    final student = value(
+      'Student',
+      item.title.replaceFirst(RegExp(r'^Grade change\s*·\s*'), ''),
+    );
+    final studentId = item.linkedStudentId;
+    final previousClass = value('From', route.length == 2 ? route.first : '');
+    final destinationClass = value('To', route.length == 2 ? route.last : '');
+    final reason = value(
+      'Reason',
+      item.requesterNote.isNotEmpty || !item.pending
+          ? item.requesterNote.trim()
+          : item.reason.trim(),
+    );
+    final effectiveDate = formatLeaveDate(value('Effective date'));
+    final requestedAt = item.submittedAt ?? item.createdAt;
+
+    Widget placement(String label, String name, {bool destination = false}) =>
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: destination ? AppColors.greenSoft : AppColors.background,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: RecordChangeValue(
+            label: label,
+            value: name.isEmpty ? 'Not recorded' : name,
+            proposed: destination,
+          ),
+        );
+
+    return Container(
+      key: const ValueKey('student-transfer-approval-details'),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(16),
       ),
-    ],
-  );
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _StatusPill(status: item.status),
+          const SizedBox(height: 10),
+          Text(
+            student,
+            style: const TextStyle(
+              color: AppColors.navy,
+              fontSize: 21,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (studentId.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(studentId, style: const TextStyle(color: AppColors.muted)),
+          ],
+          const SizedBox(height: 18),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final from = placement(
+                item.pending ? 'Current class' : 'Original class',
+                previousClass,
+              );
+              final to = placement(
+                'New class',
+                destinationClass,
+                destination: true,
+              );
+              if (constraints.maxWidth < 360) {
+                return Column(
+                  children: [
+                    from,
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 4),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        color: AppColors.green,
+                        size: 20,
+                      ),
+                    ),
+                    to,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: from),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      color: AppColors.green,
+                    ),
+                  ),
+                  Expanded(child: to),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.calendar_today_outlined,
+                size: 19,
+                color: AppColors.green,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: RecordChangeValue(
+                  label: 'Effective date',
+                  value: effectiveDate,
+                ),
+              ),
+            ],
+          ),
+          if (item.academicPeriod.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Padding(
+              padding: const EdgeInsets.only(left: 29),
+              child: Text(
+                item.academicPeriod,
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          const Text(
+            'Reason for change',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 5),
+          Text(reason.isEmpty ? 'Not provided' : reason),
+          if (item.pending) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'Attendance follows the new class from the effective date. Approval recalculates term fees, and existing discounts and surcharges must be reapplied.',
+              style: TextStyle(
+                color: AppColors.muted,
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+          ],
+          const Divider(height: 28, color: AppColors.border),
+          Wrap(
+            spacing: 22,
+            runSpacing: 12,
+            children: [
+              RecordChangeValue(
+                label: 'Requested by',
+                value: item.requesterName.isEmpty
+                    ? 'Not recorded'
+                    : item.requesterName,
+              ),
+              RecordChangeValue(
+                label: item.pending ? 'Assigned approver' : 'Approver',
+                value: item.approverName.isEmpty
+                    ? 'Not assigned'
+                    : item.approverName,
+              ),
+              if (requestedAt != null)
+                RecordChangeValue(
+                  label: 'Requested on',
+                  value: formatLeaveDateTime(requestedAt),
+                ),
+              if (item.decidedAt != null)
+                RecordChangeValue(
+                  label: 'Decided on',
+                  value: formatLeaveDateTime(item.decidedAt),
+                ),
+            ],
+          ),
+          if (!item.pending &&
+              item.reason.isNotEmpty &&
+              item.reason.trim() != reason) ...[
+            const SizedBox(height: 12),
+            RecordChangeValue(label: 'Decision reason', value: item.reason),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _ReportCorrectionRequest extends StatelessWidget {
@@ -3009,7 +4039,7 @@ class _ReportCorrectionRequest extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: _RecordChangeValue(
+                child: RecordChangeValue(
                   label: 'Current score',
                   value: current,
                 ),
@@ -3022,7 +4052,7 @@ class _ReportCorrectionRequest extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: _RecordChangeValue(
+                child: RecordChangeValue(
                   label: 'Proposed score',
                   value: proposed,
                   proposed: true,
@@ -3281,8 +4311,8 @@ class _CorrectionProgress extends StatelessWidget {
   }
 }
 
-class _ItemExemptionRequest extends StatelessWidget {
-  const _ItemExemptionRequest({required this.item});
+class _StudentItemChangeRequest extends StatelessWidget {
+  const _StudentItemChangeRequest({required this.item});
   final ApprovalItem item;
 
   @override
@@ -3294,6 +4324,7 @@ class _ItemExemptionRequest extends StatelessWidget {
         entry == null ? '' : (_fieldValue(entry, label) ?? '').trim();
     final student = field('Student');
     final itemName = field('Item');
+    final quantityChange = item.type == 'STUDENT_ITEM_QUANTITY_ADJUSTMENT';
     final reason = item.requesterNote.trim().isNotEmpty
         ? item.requesterNote.trim()
         : field('Reason').isNotEmpty
@@ -3321,7 +4352,11 @@ class _ItemExemptionRequest extends StatelessWidget {
         'Decision note': item.reason,
     };
     return Container(
-      key: const Key('item-exemption-summary'),
+      key: Key(
+        quantityChange
+            ? 'item-quantity-adjustment-summary'
+            : 'item-exemption-summary',
+      ),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         border: Border.all(color: AppColors.border),
@@ -3353,7 +4388,74 @@ class _ItemExemptionRequest extends StatelessWidget {
               color: AppColors.navy,
             ),
           ),
-          if (quantities.isNotEmpty) ...[
+          if (quantityChange) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.greenSoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Current quantity',
+                          style: TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          field('Current requirement'),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.arrow_forward_rounded,
+                    color: AppColors.green,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Proposed quantity',
+                          style: TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          field('Proposed quantity'),
+                          style: const TextStyle(
+                            color: AppColors.green,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (field('Already received').isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${field('Already received')} received',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            ],
+          ] else if (quantities.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(quantities, style: const TextStyle(color: AppColors.muted)),
           ],
@@ -3368,7 +4470,11 @@ class _ItemExemptionRequest extends StatelessWidget {
           Theme(
             data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
             child: ExpansionTile(
-              key: const Key('item-exemption-more-details'),
+              key: Key(
+                quantityChange
+                    ? 'item-quantity-adjustment-more-details'
+                    : 'item-exemption-more-details',
+              ),
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(top: 4),
               title: const Text(
@@ -3705,6 +4811,7 @@ ApprovalDetailSection? _primarySection(ApprovalItem item) {
     'CLASS_REQUIREMENT' => 'Required items',
     'STUDENT_REQUIREMENT' => 'Student-specific item',
     'STUDENT_ITEM_EXEMPTION' => 'Student item exemption',
+    'STUDENT_ITEM_QUANTITY_ADJUSTMENT' => 'Student item quantity adjustment',
     'FEE_ADJUSTMENT' => 'Adjustment request',
     'PAYMENT_REVERSAL' => 'Payment reversal request',
     'STUDENT_TRANSFER' => 'Transfer request',
@@ -3719,12 +4826,8 @@ ApprovalDetailSection? _primarySection(ApprovalItem item) {
   return item.detailSections.isEmpty ? null : item.detailSections.first;
 }
 
-String? _fieldValue(ApprovalDetailEntry entry, String label) {
-  for (final field in entry.fields) {
-    if (field.label.toLowerCase() == label.toLowerCase()) return field.value;
-  }
-  return null;
-}
+String? _fieldValue(ApprovalDetailEntry entry, String label) =>
+    entry.fieldValue(label);
 
 String? _labelledField(
   ApprovalDetailEntry entry,
@@ -3748,11 +4851,14 @@ String _decisionSectionTitle(String type) => switch (type) {
   'CLASS_REQUIREMENT' => 'Items in this request',
   'STUDENT_REQUIREMENT' => 'Student-specific item in this request',
   'STUDENT_ITEM_EXEMPTION' => 'Item being exempted',
+  'STUDENT_ITEM_QUANTITY_ADJUSTMENT' => 'Requested quantity adjustment',
   'FEE_ADJUSTMENT' => 'Requested fee adjustment',
   'PAYMENT_REVERSAL' => 'Requested payment reversal',
   'STUDENT_TRANSFER' => 'Requested grade change',
   'SHOP_INVENTORY_ADJUSTMENT' => 'Requested inventory change',
   'SHOP_STOCK_HANDOVER' => 'Stock awaiting confirmation',
+  'SHOP_CUSTOMER_RETURN' => 'Return details',
+  'SHOP_STAFF_RETURN' => 'Stock returned',
   'FINANCE_EXPENSE_REVERSAL' => 'Expense reversal request',
   _ => 'Request summary',
 };
@@ -3948,8 +5054,9 @@ class _StatusPill extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.myApprovals});
+  const _EmptyState({required this.myApprovals, this.history = false});
   final bool myApprovals;
+  final bool history;
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(vertical: 70, horizontal: 24),
@@ -3963,14 +5070,18 @@ class _EmptyState extends StatelessWidget {
         const Icon(Icons.task_alt_rounded, size: 44, color: AppColors.green),
         const SizedBox(height: 14),
         Text(
-          myApprovals
+          history
+              ? 'No decisions match this view'
+              : myApprovals
               ? 'Nothing is waiting for you'
               : 'No requests match this view',
           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 6),
         Text(
-          myApprovals
+          history
+              ? 'Try another term or change the filters.'
+              : myApprovals
               ? 'New requests assigned to you will appear here.'
               : 'Requests you create will appear here for tracking.',
           style: const TextStyle(color: AppColors.muted),
@@ -4008,6 +5119,7 @@ class _ErrorState extends StatelessWidget {
 }
 
 String _statusText(String value) => switch (value) {
+  'PENDING_REVIEW' => 'Pending review',
   'PENDING_APPROVAL' => 'Pending approval',
   'APPROVED_REGENERATION_REQUIRED' => 'Approved · regeneration required',
   'REGENERATION_IN_PROGRESS' => 'Regenerating report',
@@ -4050,8 +5162,10 @@ String _sourceActionLabel(ApprovalItem item) {
   };
 }
 
-DateTime? _approvalItemDateOrNull(ApprovalItem item) =>
-    item.submittedAt ?? item.updatedAt ?? item.createdAt ?? item.decidedAt;
+DateTime? _approvalItemDateOrNull(ApprovalItem item, {bool history = false}) =>
+    history
+    ? item.decidedAt ?? item.updatedAt ?? item.submittedAt ?? item.createdAt
+    : item.submittedAt ?? item.updatedAt ?? item.createdAt ?? item.decidedAt;
 
 DateTime _approvalItemDate(ApprovalItem item) =>
     _approvalItemDateOrNull(item) ?? DateTime.fromMillisecondsSinceEpoch(0);

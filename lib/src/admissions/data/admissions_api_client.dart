@@ -2,14 +2,25 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import '../../config/api_config.dart';
 import '../domain/guardian_directory.dart';
+import '../domain/admission_finances.dart';
+import '../domain/admission_approvers.dart';
 
 class AdmissionsApiClient {
   // School-scoped invalidation shared by admission and household screens.
-  static final _studentChanges = StreamController<String>.broadcast();
-  static Stream<String> get studentChanges => _studentChanges.stream;
+  static final _studentChanges =
+      StreamController<({String school, String path})>.broadcast();
+  static final _reviewChangePath = RegExp(
+    r'/(review/complete|decision|return-for-changes|withdraw|approvers)$',
+  );
+  static Stream<String> get studentChanges =>
+      _studentChanges.stream.map((change) => change.school);
+  static Stream<String> get reviewChanges => _studentChanges.stream
+      .where((change) => _reviewChangePath.hasMatch(change.path))
+      .map((change) => change.school);
   AdmissionsApiClient({
     required this.accessToken,
     this.onRefreshAccessToken,
@@ -17,6 +28,15 @@ class AdmissionsApiClient {
   }) : _client = client ?? http.Client();
 
   static const String baseUrl = ApiConfig.baseUrl;
+  static const studentDocumentMimeTypes = {
+    'pdf': 'application/pdf',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'png': 'image/png',
+    'doc': 'application/msword',
+    'docx':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  };
 
   String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
@@ -305,28 +325,113 @@ class AdmissionsApiClient {
     }
   }
 
-  Future<void> updateHouseholdStatus({
+  Future<void> decideAdmissionReview({
     required String customSchoolId,
-    required int householdId,
+    required String personId,
+    required bool guardian,
     required String status,
-    String? reason,
+    String? reviewVersion,
+    String? decisionNote,
   }) async {
-    final response = await _send(
-      'PUT',
-      '/api/v1/guardians/schools/$customSchoolId/households/$householdId/status',
+    await _send(
+      'POST',
+      '/api/admissions/schools/$customSchoolId/reviews/'
+          '${guardian ? 'GUARDIAN' : 'STUDENT'}/${Uri.encodeComponent(personId)}/decision',
       body: {
         'status': status,
-        if (reason?.trim().isNotEmpty == true) 'reason': reason!.trim(),
+        if (reviewVersion != null) 'reviewVersion': reviewVersion,
+        if (decisionNote != null && decisionNote.isNotEmpty)
+          'note': decisionNote,
       },
     );
-    final payload = _decodeMap(response);
-    final updated = _intValue(payload['totalMembersUpdated']);
-    if (updated != null && updated < 1) {
-      throw const AdmissionsApiException(
-        'No pending household members were updated.',
-      );
-    }
   }
+
+  Future<void> returnStudentApplicationForChanges({
+    required String school,
+    required String studentId,
+    required String? reviewVersion,
+    required String note,
+  }) async {
+    await _send(
+      'POST',
+      '/api/admissions/schools/$school/reviews/STUDENT/'
+          '${Uri.encodeComponent(studentId)}/return-for-changes',
+      body: {
+        if (reviewVersion != null) 'reviewVersion': reviewVersion,
+        'note': note,
+      },
+    );
+  }
+
+  Future<void> withdrawStudentApplication({
+    required String customSchoolId,
+    required String customStudentId,
+    String? reviewVersion,
+  }) async {
+    await _send(
+      'POST',
+      '/api/admissions/schools/$customSchoolId/reviews/'
+          'STUDENT/${Uri.encodeComponent(customStudentId)}/withdraw',
+      body: {if (reviewVersion != null) 'reviewVersion': reviewVersion},
+    );
+  }
+
+  String _studentApproversPath(String school, String studentId) =>
+      '/api/admissions/schools/$school/reviews/STUDENT/${Uri.encodeComponent(studentId)}/approvers';
+
+  Future<AdmissionApproverOptions> getStudentAdmissionApprovers(
+    String school,
+    String studentId,
+  ) async => AdmissionApproverOptions.fromJson(
+    _decodeMap(await _send('GET', _studentApproversPath(school, studentId))),
+  );
+
+  Future<void> changeStudentAdmissionApprovers({
+    required String school,
+    required String studentId,
+    required List<int> approverIds,
+    required String? reviewVersion,
+  }) async {
+    await _send(
+      'PUT',
+      _studentApproversPath(school, studentId),
+      body: {'approverIds': approverIds, 'reviewVersion': reviewVersion},
+    );
+  }
+
+  Future<AdmissionFinances> getAdmissionFinances(
+    String school,
+    String studentId,
+  ) async => AdmissionFinances.fromJson(
+    _decodeMap(await _send('GET', _admissionFinancePath(school, studentId))),
+  );
+
+  Future<AdmissionFinances> saveAdmissionFinances(
+    String school,
+    String studentId,
+    Map<String, dynamic> body,
+  ) async => AdmissionFinances.fromJson(
+    _decodeMap(
+      await _send('PUT', _admissionFinancePath(school, studentId), body: body),
+    ),
+  );
+
+  Future<AdmissionFinances> saveAdmissionReviewGroupExemptions(
+    String school,
+    String studentId,
+    Map<String, dynamic> body,
+  ) async => AdmissionFinances.fromJson(
+    _decodeMap(
+      await _send(
+        'PUT',
+        '${_admissionFinancePath(school, studentId)}/group-exemptions',
+        body: body,
+      ),
+    ),
+  );
+
+  String _admissionFinancePath(String school, String studentId) =>
+      '/api/admissions/schools/$school/reviews/STUDENT/${Uri.encodeComponent(studentId)}/finances';
 
   Future<void> deleteEmptyHousehold({
     required String customSchoolId,
@@ -505,8 +610,15 @@ class AdmissionsApiClient {
     },
   );
 
-  Future<List<AdmissionLookupOption>> getSkills() =>
-      _cachedLookup('skills', () => _loadLookup('/api/v1/skills'));
+  Future<List<AdmissionLookupOption>> getSkills({String? audience}) =>
+      _cachedLookup(
+        'skills:${audience ?? 'all'}',
+        () => _loadLookup(
+          _withQuery('/api/v1/skills', {
+            if (audience != null) 'audience': audience,
+          }),
+        ),
+      );
 
   Future<List<AdmissionLookupOption>> _cachedLookup(
     String key,
@@ -714,8 +826,15 @@ class AdmissionsApiClient {
       );
       request.headers['Authorization'] = 'Bearer $accessToken';
       if (changeReason != null) request.fields['changeReason'] = changeReason;
+      final mimeType =
+          studentDocumentMimeTypes[fileName.split('.').last.toLowerCase()];
       request.files.add(
-        http.MultipartFile.fromBytes('file', bytes, filename: fileName),
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: fileName,
+          contentType: mimeType == null ? null : MediaType.parse(mimeType),
+        ),
       );
       final streamed = await _client
           .send(request)
@@ -791,16 +910,29 @@ class AdmissionsApiClient {
     return downloadUrl;
   }
 
-  Future<AdmissionSavedPerson> completeStudentReview({
+  Future<List<int>> getLocalStudentDocumentBytes(String path) async {
+    if (!path.startsWith('/api/students/') || !path.endsWith('/content')) {
+      throw const AdmissionsApiException('The document link is invalid.');
+    }
+    final response = await _send('GET', path);
+    return response.bodyBytes;
+  }
+
+  Future<AdmissionStudent> completeStudentReview({
     required String customSchoolId,
     required String customStudentId,
+    required String financeDraftVersion,
+    required List<int> approverIds,
   }) async {
     final response = await _send(
       'POST',
       '/api/students/schools/$customSchoolId/students/$customStudentId/review/complete',
-      body: {},
+      body: {
+        'financeDraftVersion': financeDraftVersion,
+        'approverIds': approverIds,
+      },
     );
-    return AdmissionSavedPerson.fromJson(_decodeMap(response));
+    return AdmissionStudent.fromJson(_decodeMap(response));
   }
 
   Future<http.Response> _send(
@@ -844,7 +976,7 @@ class AdmissionsApiClient {
           final school = RegExp(
             r'/api/(?:students|admissions)/schools/([^/]+)',
           ).firstMatch(path)?.group(1);
-          if (school != null) _studentChanges.add(school);
+          if (school != null) _studentChanges.add((school: school, path: path));
         }
         return response;
       }
@@ -1004,7 +1136,7 @@ class AdmissionListItem {
       householdId: _intValue(json['householdId']),
       admissionId: _intValue(json['admissionId']),
       status: _text(json['status']),
-      createdAt: _text(json['createdAt']),
+      createdAt: json['createdAt'],
       gender: _text(json['gender']),
       customStudentId: _text(json['customStudentId']),
       gradeLevelName: _text(json['gradeLevelName']),
@@ -1019,7 +1151,7 @@ class AdmissionListItem {
   final int? householdId;
   final int? admissionId;
   final String status;
-  final String createdAt;
+  final Object? createdAt;
   final String gender;
   final String customStudentId;
   final String gradeLevelName;

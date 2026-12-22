@@ -68,13 +68,22 @@ class LeaveApiClient {
       return http.Response.fromStream(await _client.send(request));
     }
 
-    var response = await run().timeout(const Duration(seconds: 35));
-    if (response.statusCode == 401 && onRefreshAccessToken != null) {
-      final token = await onRefreshAccessToken!();
-      if (token != null) {
-        accessToken = token;
-        response = await run().timeout(const Duration(seconds: 35));
+    http.Response response;
+    try {
+      response = await run().timeout(const Duration(seconds: 35));
+      if (response.statusCode == 401 && onRefreshAccessToken != null) {
+        final token = await onRefreshAccessToken!();
+        if (token != null) {
+          accessToken = token;
+          response = await run().timeout(const Duration(seconds: 35));
+        }
       }
+    } on TimeoutException {
+      throw LeaveApiException('The leave service took too long to respond.');
+    } on http.ClientException {
+      throw LeaveApiException(
+        'Unable to connect to the leave service right now.',
+      );
     }
     dynamic decoded;
     try {
@@ -154,6 +163,7 @@ class LeaveApiClient {
   Future<LeaveJson> list({
     int? staffId,
     String? status,
+    String? periodStatus,
     String? from,
     String? to,
     int page = 0,
@@ -169,6 +179,7 @@ class LeaveApiClient {
         'direction': direction,
         if (staffId != null) 'staffUserId': '$staffId',
         if (status != null) 'status': status,
+        if (periodStatus != null) 'periodStatus': periodStatus,
         if (from != null) 'from': from,
         if (to != null) 'to': to,
       },
@@ -184,6 +195,7 @@ class LeaveApiClient {
     required DateTime month,
     int? staffId,
     String? status,
+    String? periodStatus,
   }) async {
     final first = DateTime(month.year, month.month, 1);
     final last = DateTime(month.year, month.month + 1, 0);
@@ -193,6 +205,7 @@ class LeaveApiClient {
       result = await list(
         staffId: staffId,
         status: status,
+        periodStatus: periodStatus,
         from: first.toIso8601String().split('T').first,
         to: last.toIso8601String().split('T').first,
         page: page,

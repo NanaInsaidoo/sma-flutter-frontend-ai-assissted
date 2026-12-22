@@ -1,12 +1,19 @@
 import 'package:flutter/material.dart';
 
-import '../../common/display_formatters.dart';
+import '../../common/active_view_refresh.dart';
+import '../../common/approver_picker.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../../theme/app_theme.dart';
 import '../domain/student_models.dart';
+import '../../fees/data/fee_api_client.dart';
 import '../../fees/domain/fee_models.dart';
+import '../../fees/domain/class_requirement_models.dart';
+import '../../fees/presentation/student_requirement_dialogs.dart';
+import '../../fees/presentation/payment_reversal_dialog.dart';
 import '../../assessments/presentation/report_pdf_download.dart';
+import '../../platform/presentation/document_opener.dart';
 import 'student_transfer_dialog.dart';
+import 'student_fee_adjustment_sheet.dart';
 import '../../admissions/data/admissions_api_client.dart';
 import '../../admissions/presentation/admissions_screen.dart'
     show
@@ -49,7 +56,7 @@ class StudentsScreen extends StatefulWidget {
   final String academicYear;
   final StudentsRepository repository;
   final VoidCallback? onOpenHousehold;
-  final ValueChanged<EnrolledStudent>? onCollectPayment;
+  final Future<bool?> Function(BuildContext, EnrolledStudent)? onCollectPayment;
   final bool focusSearchOnLoad;
   final String? initialStudentId;
   final VoidCallback? onApprovalChanged;
@@ -112,12 +119,37 @@ class _StudentsScreenState extends State<StudentsScreen> {
     });
   }
 
+  Future<bool?> _collectPaymentFromProfile(
+    BuildContext source,
+    EnrolledStudent student,
+  ) async {
+    final saved = await widget.onCollectPayment?.call(source, student);
+    if (saved == true && mounted) {
+      final refreshed = widget.repository.getEnrolledStudents();
+      setState(() {
+        _studentsFuture = refreshed;
+      });
+    }
+    return saved;
+  }
+
   void _closeStudent() {
     setState(() {
       _selectedStudent = null;
       _selectedStudentId = null;
       _selectedStudentFuture = null;
+      _studentsFuture = widget.repository.getEnrolledStudents();
     });
+  }
+
+  Future<void> _refreshRegister() async {
+    final previous = _studentsFuture;
+    final students = await widget.repository.getEnrolledStudents();
+    if (mounted && _selectedStudentId == null && _studentsFuture == previous) {
+      setState(() {
+        _studentsFuture = Future.value(students);
+      });
+    }
   }
 
   List<EnrolledStudent> _visibleStudents(List<EnrolledStudent> students) {
@@ -166,7 +198,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
             onOpenStudent: _openStudent,
             onStudentTransferred: _refreshAfterTransfer,
             onOpenHousehold: widget.onOpenHousehold,
-            onCollectPayment: widget.onCollectPayment,
+            onCollectPayment: widget.onCollectPayment == null
+                ? null
+                : _collectPaymentFromProfile,
             repository: widget.repository,
             onApprovalChanged: widget.onApprovalChanged,
             viewerRole: widget.viewerRole,
@@ -185,85 +219,94 @@ class _StudentsScreenState extends State<StudentsScreen> {
         onOpenStudent: _openStudent,
         onStudentTransferred: _refreshAfterTransfer,
         onOpenHousehold: widget.onOpenHousehold,
-        onCollectPayment: widget.onCollectPayment,
+        onCollectPayment: widget.onCollectPayment == null
+                ? null
+                : _collectPaymentFromProfile,
         repository: widget.repository,
         onApprovalChanged: widget.onApprovalChanged,
         viewerRole: widget.viewerRole,
       );
     }
 
-    return FutureBuilder<List<EnrolledStudent>>(
-      future: _studentsFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const _StudentsLoadingView();
-        }
-        if (snapshot.hasError) {
-          return _StudentsErrorView(onRetry: _retry);
-        }
+    return ActiveViewRefresh(
+      onRefresh: _refreshRegister,
+      // Loading the full register also loads student details and attendance.
+      // Refresh it on return to the view rather than for every table click.
+      onInteraction: false,
+      interval: null,
+      child: FutureBuilder<List<EnrolledStudent>>(
+        future: _studentsFuture,
+        builder: (context, snapshot) {
+          if (!snapshot.hasData && !snapshot.hasError) {
+            return const _StudentsLoadingView();
+          }
+          if (snapshot.hasError) {
+            return _StudentsErrorView(onRetry: _retry);
+          }
 
-        final students = snapshot.data ?? const <EnrolledStudent>[];
-        final classes = students.map((student) => student.className).toSet()
-          ..add(_allClasses);
-        final visible = _visibleStudents(students);
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 850;
-            final compactRegister = constraints.maxWidth < 1240;
-            return SingleChildScrollView(
-              padding: EdgeInsets.all(compact ? 16 : 28),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _StudentsHeader(teacherView: widget.teacherView),
-                  const SizedBox(height: 20),
-                  _StudentSummary(
-                    students: students,
-                    teacherView: widget.teacherView,
-                  ),
-                  const SizedBox(height: 20),
-                  _StudentFilters(
-                    teacherView: widget.teacherView,
-                    classes: classes.toList()..sort(),
-                    selectedClass: _selectedClass,
-                    selectedStatus: _selectedStatus,
-                    newThisTermOnly: _newThisTermOnly,
-                    autofocusSearch: widget.focusSearchOnLoad,
-                    onSearchChanged: (value) => setState(() => _query = value),
-                    onClassChanged: (value) =>
-                        setState(() => _selectedClass = value),
-                    onStatusChanged: (value) =>
-                        setState(() => _selectedStatus = value),
-                    onNewThisTermChanged: (value) =>
-                        setState(() => _newThisTermOnly = value),
-                    onClear: () => setState(() {
-                      _query = '';
-                      _selectedClass = _allClasses;
-                      _selectedStatus = _allStatuses;
-                      _newThisTermOnly = false;
-                    }),
-                  ),
-                  const SizedBox(height: 14),
-                  if (widget.teacherView)
-                    _TeacherStudentsRegister(
-                      students: visible,
-                      totalStudents: students.length,
-                      showGuardian: !widget.subjectTeacherView,
-                      onSelected: (student) => _openStudent(student.id),
-                    )
-                  else
-                    _StudentsRegister(
-                      students: visible,
-                      totalStudents: students.length,
-                      compact: compactRegister,
-                      onSelected: (student) => _openStudent(student.id),
+          final students = snapshot.data ?? const <EnrolledStudent>[];
+          final classes = students.map((student) => student.className).toSet()
+            ..add(_allClasses);
+          final visible = _visibleStudents(students);
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 850;
+              final compactRegister = constraints.maxWidth < 1240;
+              return SingleChildScrollView(
+                padding: EdgeInsets.all(compact ? 16 : 28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _StudentsHeader(teacherView: widget.teacherView),
+                    const SizedBox(height: 20),
+                    _StudentSummary(
+                      students: students,
+                      teacherView: widget.teacherView,
                     ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+                    const SizedBox(height: 20),
+                    _StudentFilters(
+                      teacherView: widget.teacherView,
+                      classes: classes.toList()..sort(),
+                      selectedClass: _selectedClass,
+                      selectedStatus: _selectedStatus,
+                      newThisTermOnly: _newThisTermOnly,
+                      autofocusSearch: widget.focusSearchOnLoad,
+                      onSearchChanged: (value) => setState(() => _query = value),
+                      onClassChanged: (value) =>
+                          setState(() => _selectedClass = value),
+                      onStatusChanged: (value) =>
+                          setState(() => _selectedStatus = value),
+                      onNewThisTermChanged: (value) =>
+                          setState(() => _newThisTermOnly = value),
+                      onClear: () => setState(() {
+                        _query = '';
+                        _selectedClass = _allClasses;
+                        _selectedStatus = _allStatuses;
+                        _newThisTermOnly = false;
+                      }),
+                    ),
+                    const SizedBox(height: 14),
+                    if (widget.teacherView)
+                      _TeacherStudentsRegister(
+                        students: visible,
+                        totalStudents: students.length,
+                        showGuardian: !widget.subjectTeacherView,
+                        onSelected: (student) => _openStudent(student.id),
+                      )
+                    else
+                      _StudentsRegister(
+                        students: visible,
+                        totalStudents: students.length,
+                        compact: compactRegister,
+                        onSelected: (student) => _openStudent(student.id),
+                      ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      ),
     );
   }
 }
@@ -1370,9 +1413,9 @@ int _compareStudentText(String left, String right, {bool emptyLast = false}) {
 }
 
 double _requirementProgress(EnrolledStudent student) =>
-    student.requirementsTotal == 0
+    student.activeRequirementsTotal == 0
     ? -1
-    : student.requirementsCompleted / student.requirementsTotal;
+    : student.requirementsCompleted / student.activeRequirementsTotal;
 
 String _studentSortLabel(_StudentSortColumn column) => switch (column) {
   _StudentSortColumn.student => 'Student',
@@ -1468,17 +1511,23 @@ class _RequirementValue extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final empty = student.requirementsTotal == 0;
-    final awaiting = student.requirementsAwaitingPublication;
+    final awaiting = student.requirementsPendingActivation;
+    final activeTotal = student.activeRequirementsTotal;
     final complete =
-        !empty && student.requirementsOutstanding == 0 && awaiting == 0;
+        activeTotal > 0 &&
+        student.requirementsOutstanding == 0 &&
+        awaiting == 0;
     return Text(
       empty
           ? 'Not configured'
-          : awaiting == student.requirementsTotal
-          ? '$awaiting awaiting publication'
+          : activeTotal == 0 && awaiting > 0
+          ? _pendingRequirementsLabel(student)
+          : activeTotal == 0
+          ? 'No active requirements'
           : complete
           ? 'Complete'
-          : '${student.requirementsCompleted}/${student.requirementsTotal} received',
+          : '${student.requirementsCompleted}/$activeTotal received'
+                '${awaiting > 0 ? ' · ${_pendingRequirementsLabel(student)}' : ''}',
       style: TextStyle(
         color: complete ? AppColors.green : AppColors.amber,
         fontWeight: FontWeight.w800,
@@ -1608,7 +1657,7 @@ class StudentProfileView extends StatefulWidget {
   final ValueChanged<String> onOpenStudent;
   final ValueChanged<String>? onStudentTransferred;
   final VoidCallback? onOpenHousehold;
-  final ValueChanged<EnrolledStudent>? onCollectPayment;
+  final Future<bool?> Function(BuildContext, EnrolledStudent)? onCollectPayment;
   final StudentsRepository? repository;
   final VoidCallback? onApprovalChanged;
   final AdmissionsApiClient? admissionsApi;
@@ -1631,8 +1680,16 @@ class _StudentProfileViewState extends State<StudentProfileView> {
   _StudentProfileTab _tab = _StudentProfileTab.overview;
   EnrolledStudent? _refreshedStudent;
   bool _collectingItems = false;
+  bool _updatingStudentRequirement = false;
   bool _editingRecord = false;
-  int _historyRevision = 0;
+  int _recordRefreshGeneration = 0;
+  bool _recordRefreshing = false;
+
+  Future<void> _collectPayment() async {
+    final saved = await widget.onCollectPayment?.call(context, _student);
+    if (saved == true && mounted) await _refreshRecord(refreshRegister: false);
+  }
+
   Future<void> _openHousehold() async {
     try {
       await openStudentHousehold(
@@ -1688,26 +1745,71 @@ class _StudentProfileViewState extends State<StudentProfileView> {
     }
   }
 
-  Future<void> _refreshRecord() async {
+  Future<void> _openRecordHistory() {
+    final api = widget.admissionsApi!;
+    final school = widget.customSchoolId!;
+    final student = _student.id;
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Change history'),
+        content: SizedBox(
+          width: 620,
+          child: SingleChildScrollView(
+            child: StudentRecordHistoryPanel(
+              api: api,
+              school: school,
+              student: student,
+              collapsible: false,
+              onChanged: () {
+                if (mounted) _refreshRecord();
+              },
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _refreshRecord({
+    bool refreshRegister = true,
+    bool notifyWorkflow = true,
+    bool background = false,
+  }) async {
+    if (background && _recordRefreshing) return;
+    final generation = ++_recordRefreshGeneration;
+    final studentId = widget.student.id;
+    _recordRefreshing = true;
     try {
-      final updated = await widget.repository?.getStudent(widget.student.id);
-      if (!mounted) return;
-      setState(() {
-        _refreshedStudent = updated;
-        _historyRevision++;
-      });
-      widget.onStudentTransferred?.call(widget.student.id);
-      widget.onApprovalChanged?.call();
+      final updated = await widget.repository?.getStudent(studentId);
+      if (!mounted || generation != _recordRefreshGeneration) return;
+      setState(() => _refreshedStudent = updated);
+      if (refreshRegister) widget.onStudentTransferred?.call(studentId);
+      if (notifyWorkflow) widget.onApprovalChanged?.call();
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _recordRefreshGeneration && !background) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Could not refresh the student record: $error'),
           ),
         );
       }
+    } finally {
+      if (generation == _recordRefreshGeneration) _recordRefreshing = false;
     }
   }
+
+  Future<void> _refreshVisibleRecord() => _refreshRecord(
+    refreshRegister: false,
+    notifyWorkflow: false,
+    background: true,
+  );
 
   EnrolledStudent get _student => _refreshedStudent ?? widget.student;
   late final Future<List<StudentPlacement>>? _placementHistory =
@@ -1725,8 +1827,11 @@ class _StudentProfileViewState extends State<StudentProfileView> {
   @override
   void didUpdateWidget(covariant StudentProfileView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.student.id != widget.student.id ||
-        oldWidget.repository != widget.repository) {
+    if (oldWidget.student != widget.student ||
+        oldWidget.customSchoolId != widget.customSchoolId ||
+        oldWidget.viewerRole != widget.viewerRole) {
+      ++_recordRefreshGeneration;
+      _recordRefreshing = false;
       _refreshedStudent = null;
       _refreshItemReceiptHistory(notify: false);
     }
@@ -1754,114 +1859,142 @@ class _StudentProfileViewState extends State<StudentProfileView> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 900;
-        return SingleChildScrollView(
-          padding: EdgeInsets.all(compact ? 16 : 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextButton.icon(
-                key: const Key('back-to-students'),
-                onPressed: widget.onBack,
-                icon: const Icon(Icons.arrow_back_rounded),
-                label: const Text('Back to students'),
-              ),
-              const SizedBox(height: 8),
-              _StudentProfileHeader(
-                student: _student,
-                teacherView: widget.teacherView,
-                onEdit:
-                    widget.teacherView ||
-                        widget.admissionsApi == null ||
-                        widget.customSchoolId == null ||
-                        _editingRecord
-                    ? null
-                    : _editRecord,
-                onCollectPayment: widget.onCollectPayment == null
-                    ? null
-                    : () => widget.onCollectPayment!(_student),
-                onTransfer: widget.teacherView || widget.repository == null
-                    ? null
-                    : _transfer,
-              ),
-              if (!widget.teacherView && _placementHistory != null) ...[
-                const SizedBox(height: 12),
-                _PlacementHistoryPanel(future: _placementHistory),
-              ],
-              const SizedBox(height: 16),
-              _ProfileTabs(
-                selected: _tab,
-                teacherView: widget.teacherView,
-                onSelected: (tab) => setState(() => _tab = tab),
-              ),
-              const SizedBox(height: 16),
-              if (!widget.teacherView &&
-                  widget.admissionsApi != null &&
-                  widget.customSchoolId != null) ...[
-                StudentRecordHistoryPanel(
-                  key: ValueKey('${_student.id}-$_historyRevision'),
-                  api: widget.admissionsApi!,
-                  school: widget.customSchoolId!,
-                  student: _student.id,
-                  onChanged: _refreshRecord,
+    return ActiveViewRefresh(
+      enabled: widget.repository != null &&
+          !widget.teacherView &&
+          (_tab == _StudentProfileTab.overview ||
+              _tab == _StudentProfileTab.fees),
+      onRefresh: _refreshVisibleRecord,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 900;
+          final canUseRecordActions =
+              !widget.teacherView &&
+              widget.admissionsApi != null &&
+              widget.customSchoolId != null;
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(compact ? 16 : 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextButton.icon(
+                  key: const Key('back-to-students'),
+                  onPressed: widget.onBack,
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  label: const Text('Back to students'),
+                ),
+                const SizedBox(height: 8),
+                _StudentProfileHeader(
+                  student: _student,
+                  teacherView: widget.teacherView,
+                  onEdit: canUseRecordActions && !_editingRecord
+                      ? _editRecord
+                      : null,
+                  onOpenHistory: canUseRecordActions ? _openRecordHistory : null,
+                  onCollectPayment: widget.onCollectPayment == null
+                      ? null
+                      : _collectPayment,
+                  onTransfer: widget.teacherView || widget.repository == null
+                      ? null
+                      : _transfer,
+                ),
+                if (!widget.teacherView && _placementHistory != null) ...[
+                  const SizedBox(height: 12),
+                  _PlacementHistoryPanel(future: _placementHistory),
+                ],
+                const SizedBox(height: 16),
+                _ProfileTabs(
+                  selected: _tab,
+                  teacherView: widget.teacherView,
+                  onSelected: (tab) {
+                    setState(() => _tab = tab);
+                    if (!widget.teacherView &&
+                        widget.repository != null &&
+                        (tab == _StudentProfileTab.overview ||
+                            tab == _StudentProfileTab.fees)) {
+                      _refreshVisibleRecord();
+                    }
+                  },
                 ),
                 const SizedBox(height: 16),
+                switch (_tab) {
+                  _StudentProfileTab.overview => _OverviewTab(
+                    student: _student,
+                    compact: compact,
+                    teacherView: widget.teacherView,
+                    subjectTeacherView: widget.subjectTeacherView,
+                    onOpenStudent: widget.onOpenStudent,
+                    onOpenHousehold:
+                        widget.admissionsApi != null &&
+                            widget.customSchoolId != null
+                        ? _openHousehold
+                        : widget.onOpenHousehold,
+                    onOpenGuardian:
+                        widget.admissionsApi != null &&
+                            widget.customSchoolId != null
+                        ? _openGuardian
+                        : null,
+                  ),
+                  _StudentProfileTab.medical => _MedicalTab(
+                    student: _student,
+                    api: widget.admissionsApi,
+                  ),
+                  _StudentProfileTab.attendance => _AttendanceTab(
+                    student: _student,
+                  ),
+                  _StudentProfileTab.fees => _FeesTab(
+                    student: _student,
+                    term: widget.term,
+                    academicYear: widget.academicYear,
+                    repository: widget.repository,
+                    onPaymentChanged: () =>
+                        _refreshRecord(refreshRegister: false),
+                  ),
+                  _StudentProfileTab.requirements => _RequirementsTab(
+                    student: _student,
+                    collecting: _collectingItems,
+                    receiptHistory: _itemReceiptHistory,
+                    updatingStudentRequirement: _updatingStudentRequirement,
+                    onAddStudentRequirement:
+                        widget.repository != null &&
+                            _student.status == EnrolledStudentStatus.active
+                        ? () => _showStudentRequirementForm()
+                        : null,
+                    onStudentRequirementAction: widget.repository == null
+                        ? null
+                        : _handleStudentRequirementAction,
+                    onCollect: widget.repository == null ? null : _collectItems,
+                    onExempt: widget.repository == null
+                        ? null
+                        : (item) =>
+                              _requestItemChange(item, quantityChange: false),
+                    onAdjustQuantity: widget.repository == null
+                        ? null
+                        : (item) =>
+                              _requestItemChange(item, quantityChange: true),
+                    onViewAdjustments: widget.repository == null
+                        ? null
+                        : _showItemAdjustmentHistory,
+                    onDownloadReceipt: widget.repository == null
+                        ? null
+                        : _downloadItemReceipt,
+                    onDownloadReceipts: widget.repository == null
+                        ? null
+                        : _downloadItemReceipts,
+                    onRefreshHistory: () => _refreshItemReceiptHistory(),
+                  ),
+                  _StudentProfileTab.documents => _DocumentsTab(
+                    student: _student,
+                    api: widget.admissionsApi,
+                    school: widget.customSchoolId,
+                    onChanged: _refreshRecord,
+                  ),
+                },
               ],
-              switch (_tab) {
-                _StudentProfileTab.overview => _OverviewTab(
-                  student: _student,
-                  compact: compact,
-                  teacherView: widget.teacherView,
-                  subjectTeacherView: widget.subjectTeacherView,
-                  onOpenStudent: widget.onOpenStudent,
-                  onOpenHousehold:
-                      widget.admissionsApi != null &&
-                          widget.customSchoolId != null
-                      ? _openHousehold
-                      : widget.onOpenHousehold,
-                  onOpenGuardian:
-                      widget.admissionsApi != null &&
-                          widget.customSchoolId != null
-                      ? _openGuardian
-                      : null,
-                ),
-                _StudentProfileTab.medical => _MedicalTab(student: _student),
-                _StudentProfileTab.attendance => _AttendanceTab(
-                  student: _student,
-                ),
-                _StudentProfileTab.fees => _FeesTab(
-                  student: _student,
-                  term: widget.term,
-                  academicYear: widget.academicYear,
-                  repository: widget.repository,
-                ),
-                _StudentProfileTab.requirements => _RequirementsTab(
-                  student: _student,
-                  collecting: _collectingItems,
-                  receiptHistory: _itemReceiptHistory,
-                  onCollect: widget.repository == null ? null : _collectItems,
-                  onExempt: widget.repository == null ? null : _exemptItem,
-                  onDownloadReceipt: widget.repository == null
-                      ? null
-                      : _downloadItemReceipt,
-                  onDownloadReceipts: widget.repository == null
-                      ? null
-                      : _downloadItemReceipts,
-                  onRefreshHistory: () => _refreshItemReceiptHistory(),
-                ),
-                _StudentProfileTab.documents => _DocumentsTab(
-                  student: _student,
-                  api: widget.admissionsApi,
-                  school: widget.customSchoolId,
-                  onChanged: _refreshRecord,
-                ),
-              },
-            ],
-          ),
-        );
-      },
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1974,48 +2107,220 @@ class _StudentProfileViewState extends State<StudentProfileView> {
     }
   }
 
-  Future<void> _exemptItem(StudentRequirement item) async {
+  Future<void> _requestItemChange(
+    StudentRequirement item, {
+    required bool quantityChange,
+  }) async {
     try {
       final approvers = await widget.repository!.getItemExemptionApprovers(
         studentId: _student.id,
       );
       if (!mounted) return;
-      final request = await showDialog<_StudentItemExemptionDraft>(
+      final request = await showDialog<_StudentItemChangeDraft>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => _ExemptStudentItemDialog(
+        builder: (_) => _StudentItemChangeDialog(
           studentName: _student.name,
-          itemName: item.name,
+          item: item,
           approvers: approvers,
-          initialReason: item.note,
+          quantityChange: quantityChange,
         ),
       );
       if (request == null || !mounted) return;
-      await widget.repository!.exemptStudentFromItem(
-        studentId: _student.id,
-        requirementId: item.id,
-        reason: request.reason,
-        approverId: request.approverId,
-        submit: request.submit,
-      );
+      if (quantityChange) {
+        await widget.repository!.adjustStudentItemQuantity(
+          studentId: _student.id,
+          requirementId: item.id,
+          adjustedQuantity: request.adjustedQuantity!,
+          reason: request.reason,
+          approverId: request.approverId,
+          submit: request.submit,
+        );
+      } else {
+        await widget.repository!.exemptStudentFromItem(
+          studentId: _student.id,
+          requirementId: item.id,
+          reason: request.reason,
+          approverId: request.approverId,
+          submit: request.submit,
+        );
+      }
       final refreshed = await widget.repository!.getStudent(_student.id);
       if (!mounted) return;
       setState(() => _refreshedStudent = refreshed);
       widget.onApprovalChanged?.call();
+      final change = quantityChange ? 'quantity adjustment' : 'exemption';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             request.submit
-                ? '${item.name} exemption submitted for approval.'
-                : '${item.name} exemption saved as Draft.',
+                ? '${item.name} $change submitted for approval.'
+                : '${item.name} $change saved as Draft.',
           ),
         ),
       );
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('The exemption could not be saved. $error')),
+        SnackBar(content: Text('The item change could not be saved. $error')),
       );
+    }
+  }
+
+  Future<void> _showItemAdjustmentHistory(StudentRequirement item) async {
+    final history = widget.repository!.getItemAdjustmentHistory(
+      studentId: _student.id,
+      requirementId: item.id,
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (_) =>
+          _ItemAdjustmentHistoryDialog(item: item, history: history),
+    );
+  }
+
+  Future<void> _showStudentRequirementForm([
+    StudentCustomRequirement? initial,
+  ]) async {
+    if (_updatingStudentRequirement) return;
+    final student = _student;
+    if (student.feeTermId <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Set up the current academic term before adding or editing an item.',
+          ),
+        ),
+      );
+      return;
+    }
+    final result = await showDialog<StudentRequirementFormResult>(
+      context: context,
+      builder: (_) => StudentCustomRequirementDialog(
+        lockedStudentId: student.id,
+        lockedStudentName: student.name,
+        lockedClassName: student.className,
+        initialRequirement: initial,
+      ),
+    );
+    if (result == null || !mounted) return;
+    await _updateStudentRequirement(
+      () => widget.repository!.saveStudentRequirement(
+        requirement: result.requirement,
+        academicTermId: student.feeTermId,
+        editing: initial != null,
+      ),
+      initial == null
+          ? 'Student-specific item saved as Draft.'
+          : 'Student-specific item updated.',
+    );
+  }
+
+  Future<void> _handleStudentRequirementAction(
+    StudentCustomRequirement requirement,
+    String action,
+  ) async {
+    final repository = widget.repository!;
+    try {
+      switch (action) {
+        case 'edit':
+          await _showStudentRequirementForm(requirement);
+        case 'submit':
+          final approvers = await repository.getStudentRequirementApprovers();
+          if (!mounted) return;
+          if (approvers.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Add another active Administrator or Headmaster before submitting.',
+                ),
+              ),
+            );
+            return;
+          }
+          final submission = await showDialog<StudentRequirementSubmission>(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => StudentRequirementSubmissionDialog(
+              requirement: requirement,
+              approvers: approvers,
+            ),
+          );
+          if (submission == null || !mounted) return;
+          await _updateStudentRequirement(
+            () => repository.submitStudentRequirement(
+              requirement.id,
+              submission.approverId,
+              note: submission.note,
+            ),
+            'Student-specific item submitted for approval.',
+          );
+        case 'withdraw':
+          await _updateStudentRequirement(
+            () => repository.withdrawStudentRequirement(requirement.id),
+            'Approval request withdrawn. The item is now Draft.',
+          );
+        case 'delete':
+          if (!await confirmRemoveStudentRequirement(context, requirement) ||
+              !mounted)
+            return;
+          await _updateStudentRequirement(
+            () => repository.deleteStudentRequirement(requirement.id),
+            'Student-specific item removed.',
+          );
+        case 'view':
+        case 'review':
+          final decision = await showDialog<String>(
+            context: context,
+            builder: (_) =>
+                StudentRequirementReviewDialog(requirement: requirement),
+          );
+          if (!mounted) return;
+          if (decision == 'approve') {
+            await _updateStudentRequirement(
+              () => repository.approveStudentRequirement(requirement.id),
+              'Student-specific item approved.',
+            );
+          } else if (decision == 'reject') {
+            final reason = await showRequirementRejectionReason(context);
+            if (reason == null || !mounted) return;
+            await _updateStudentRequirement(
+              () => repository.rejectStudentRequirement(requirement.id, reason),
+              'Student-specific item returned for changes.',
+            );
+          }
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  Future<void> _updateStudentRequirement(
+    Future<void> Function() update,
+    String message,
+  ) async {
+    if (_updatingStudentRequirement) return;
+    setState(() => _updatingStudentRequirement = true);
+    try {
+      await update();
+      if (!mounted) return;
+      await _refreshRecord(refreshRegister: false);
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _updatingStudentRequirement = false);
     }
   }
 
@@ -2029,6 +2334,7 @@ class _StudentProfileViewState extends State<StudentProfileView> {
       ),
     );
     if (outcome != null && mounted) {
+      widget.onApprovalChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -2099,6 +2405,7 @@ class _StudentProfileHeader extends StatelessWidget {
     this.onCollectPayment,
     this.onTransfer,
     this.onEdit,
+    this.onOpenHistory,
   });
 
   final EnrolledStudent student;
@@ -2106,6 +2413,7 @@ class _StudentProfileHeader extends StatelessWidget {
   final VoidCallback? onCollectPayment;
   final VoidCallback? onTransfer;
   final VoidCallback? onEdit;
+  final VoidCallback? onOpenHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -2161,7 +2469,7 @@ class _StudentProfileHeader extends StatelessWidget {
                     key: const Key('collect-student-payment'),
                     onPressed: onCollectPayment,
                     icon: const Icon(Icons.payments_rounded),
-                    label: const Text('Collect payment'),
+                    label: const Text('Collect fees'),
                   ),
                 if (onTransfer != null) ...[
                   OutlinedButton.icon(
@@ -2171,6 +2479,15 @@ class _StudentProfileHeader extends StatelessWidget {
                     label: const Text('Change class/grade'),
                   ),
                 ],
+                if (onOpenHistory != null)
+                  IconButton(
+                    tooltip: 'Change history',
+                    onPressed: onOpenHistory,
+                    icon: const Icon(
+                      Icons.history_rounded,
+                      color: AppColors.muted,
+                    ),
+                  ),
                 _StatusBadge(status: student.status),
               ],
             );
@@ -2359,7 +2676,7 @@ class _OverviewTab extends StatelessWidget {
                   color:
                       student.requirementsTotal > 0 &&
                           student.requirementsOutstanding == 0 &&
-                          student.requirementsAwaitingPublication == 0
+                          student.requirementsPendingActivation == 0
                       ? AppColors.green
                       : AppColors.amber,
                 ),
@@ -2579,99 +2896,294 @@ class _HouseholdMemberRow extends StatelessWidget {
   }
 }
 
-class _MedicalTab extends StatelessWidget {
-  const _MedicalTab({required this.student});
+class _MedicalTab extends StatefulWidget {
+  const _MedicalTab({required this.student, this.api});
 
   final EnrolledStudent student;
+  final AdmissionsApiClient? api;
 
   @override
-  Widget build(BuildContext context) {
-    final receivedVaccinations = student.vaccinations
+  State<_MedicalTab> createState() => _MedicalTabState();
+}
+
+class _MedicalTabState extends State<_MedicalTab> {
+  late var _vaccinationOptions = widget.api?.getDefaultVaccinations();
+
+  @override
+  void didUpdateWidget(covariant _MedicalTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api) {
+      _vaccinationOptions = widget.api?.getDefaultVaccinations();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<AdmissionVaccinationOption>>(
+        future: _vaccinationOptions,
+        builder: (context, snapshot) => _buildMedical(
+          context,
+          snapshot.data ?? const [],
+          snapshot.connectionState == ConnectionState.waiting,
+          snapshot.hasError,
+        ),
+      );
+
+  Widget _buildMedical(
+    BuildContext context,
+    List<AdmissionVaccinationOption> options,
+    bool loading,
+    bool catalogueError,
+  ) {
+    final student = widget.student;
+    final vaccinationIds = student.vaccinations.map((item) => item.id).toSet();
+    final vaccinationNames = student.vaccinations
+        .map((item) => item.name.trim().toLowerCase())
+        .toSet();
+    final vaccinations = [
+      ...student.vaccinations,
+      for (final option in options)
+        if (!(option.id != null && vaccinationIds.contains(option.id)) &&
+            !vaccinationNames.contains(option.name.trim().toLowerCase()))
+          StudentVaccination(
+            id: option.id,
+            name: option.name,
+            status: StudentVaccinationStatus.unanswered,
+            required: option.isRequired,
+          ),
+    ];
+    final receivedVaccinations = vaccinations
         .where((item) => item.status == StudentVaccinationStatus.received)
         .length;
-    return Column(
-      children: [
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
+    final activeConditions = student.medicalConditions
+        .where((condition) => condition.hasCondition == true)
+        .toList();
+    final activeConditionNames = activeConditions
+        .map((condition) => condition.name.trim().toLowerCase())
+        .toSet();
+    final additionalAlerts = {
+      for (final alert in student.medicalAlerts)
+        if (alert.trim().isNotEmpty &&
+            !activeConditionNames.contains(alert.trim().toLowerCase()))
+          alert.trim(),
+    };
+    return Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1200),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(
-              width: 245,
-              child: _MiniMetric(
-                label: 'Blood group',
-                value: student.bloodGroup.trim().isEmpty
-                    ? 'Not provided'
-                    : student.bloodGroup,
-                color: AppColors.red,
+            _SectionCard(
+              title: 'Active alerts',
+              icon: Icons.warning_amber_rounded,
+              child: activeConditions.isEmpty && additionalAlerts.isEmpty
+                  ? const Text(
+                      'No active alerts recorded.',
+                      style: TextStyle(color: AppColors.muted),
+                    )
+                  : Column(
+                      children: [
+                        for (final condition in activeConditions)
+                          _MedicalConditionRow(condition: condition),
+                        for (final alert in additionalAlerts)
+                          _DetailListRow(
+                            title: alert,
+                            subtitle: '',
+                            badge: 'Active',
+                            badgeColor: AppColors.red,
+                          ),
+                      ],
+                    ),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                SizedBox(
+                  width: 245,
+                  child: _MiniMetric(
+                    label: 'Blood group',
+                    value: student.bloodGroup.trim().isEmpty
+                        ? 'Not provided'
+                        : student.bloodGroup,
+                    color: AppColors.red,
+                  ),
+                ),
+                SizedBox(
+                  width: 245,
+                  child: _MiniMetric(
+                    label: 'Vaccinations recorded',
+                    value: loading
+                        ? 'Loading'
+                        : vaccinations.isEmpty
+                        ? 'Not recorded'
+                        : '$receivedVaccinations/${vaccinations.length}',
+                    color: AppColors.green,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Card(
+              child: ExpansionTile(
+                key: ValueKey('student-medical-checklist-${student.id}'),
+                tilePadding: const EdgeInsets.symmetric(horizontal: 18),
+                leading: const Icon(
+                  Icons.medical_information_outlined,
+                  color: AppColors.green,
+                  size: 20,
+                ),
+                title: const Text(
+                  'View all conditions',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+                children: [
+                  _MedicalConditionsChecklist(
+                    recorded: student.medicalConditions,
+                    api: widget.api,
+                  ),
+                ],
               ),
             ),
-            SizedBox(
-              width: 245,
-              child: _MiniMetric(
-                label: 'Active alerts',
-                value: '${student.medicalAlerts.length}',
-                color: student.medicalAlerts.isEmpty
-                    ? AppColors.green
-                    : AppColors.amber,
+            const SizedBox(height: 14),
+            _SectionCard(
+              title: 'Allergies',
+              icon: Icons.health_and_safety_outlined,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _AllergyGroup(label: 'Food', items: student.allergies.food),
+                  const SizedBox(height: 14),
+                  _AllergyGroup(
+                    label: 'Medication',
+                    items: student.allergies.medication,
+                  ),
+                  const SizedBox(height: 14),
+                  _AllergyGroup(
+                    label: 'Environmental',
+                    items: student.allergies.environmental,
+                  ),
+                ],
               ),
             ),
-            SizedBox(
-              width: 245,
-              child: _MiniMetric(
-                label: 'Vaccinations recorded',
-                value: '$receivedVaccinations/${student.vaccinations.length}',
-                color: AppColors.green,
+            const SizedBox(height: 14),
+            _SectionCard(
+              title: 'Vaccination records',
+              icon: Icons.vaccines_outlined,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (loading) const LinearProgressIndicator(),
+                  if (catalogueError)
+                    const Text(
+                      'Could not load the full vaccination checklist. Showing recorded answers.',
+                      style: TextStyle(color: AppColors.muted),
+                    ),
+                  if (vaccinations.isEmpty && !loading)
+                    const Text(
+                      'No vaccination records available.',
+                      style: TextStyle(color: AppColors.muted),
+                    ),
+                  for (final vaccination in vaccinations)
+                    _VaccinationRow(vaccination: vaccination),
+                ],
               ),
             ),
           ],
         ),
-        const SizedBox(height: 14),
-        _SectionCard(
-          title: 'Medical conditions',
-          icon: Icons.medical_information_outlined,
+      ),
+    );
+  }
+}
+
+class _MedicalConditionsChecklist extends StatefulWidget {
+  const _MedicalConditionsChecklist({required this.recorded, this.api});
+
+  final List<StudentMedicalCondition> recorded;
+  final AdmissionsApiClient? api;
+
+  @override
+  State<_MedicalConditionsChecklist> createState() =>
+      _MedicalConditionsChecklistState();
+}
+
+class _MedicalConditionsChecklistState
+    extends State<_MedicalConditionsChecklist> {
+  late var _options = widget.api?.getDefaultMedicalConditions();
+
+  @override
+  void didUpdateWidget(covariant _MedicalConditionsChecklist oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api) {
+      _options = widget.api?.getDefaultMedicalConditions();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final recordedIds = widget.recorded
+        .map((item) => item.conditionTypeId)
+        .whereType<int>()
+        .toSet();
+    final recordedNames = widget.recorded
+        .map((item) => item.name.trim().toLowerCase())
+        .toSet();
+    return FutureBuilder<List<AdmissionMedicalConditionOption>>(
+      future: _options,
+      builder: (context, snapshot) {
+        final loading = snapshot.connectionState == ConnectionState.waiting;
+        final conditions = [
+          ...widget.recorded,
+          for (final option in snapshot.data ?? const [])
+            if (!recordedIds.contains(option.id) &&
+                !recordedNames.contains(option.name.trim().toLowerCase()))
+              StudentMedicalCondition(name: option.name, hasCondition: null),
+        ];
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
           child: Column(
-            children: student.medicalConditions.map((condition) {
-              return _DetailListRow(
-                title: condition.name,
-                subtitle: condition.notes,
-                trailing: condition.hasCondition ? 'Yes' : 'No',
-                color: condition.hasCondition ? AppColors.red : AppColors.green,
-              );
-            }).toList(),
-          ),
-        ),
-        const SizedBox(height: 14),
-        _SectionCard(
-          title: 'Allergies',
-          icon: Icons.health_and_safety_outlined,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _AllergyGroup(label: 'Food', items: student.allergies.food),
-              const SizedBox(height: 14),
-              _AllergyGroup(
-                label: 'Medication',
-                items: student.allergies.medication,
-              ),
-              const SizedBox(height: 14),
-              _AllergyGroup(
-                label: 'Environmental',
-                items: student.allergies.environmental,
-              ),
+              if (loading) const LinearProgressIndicator(),
+              if (snapshot.hasError)
+                const Text(
+                  'Could not load the full checklist. Showing recorded answers.',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+              if (conditions.isEmpty && !loading)
+                const Text(
+                  'No medical conditions recorded.',
+                  style: TextStyle(color: AppColors.muted),
+                ),
+              for (final condition in conditions)
+                _MedicalConditionRow(condition: condition),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        _SectionCard(
-          title: 'Vaccination records',
-          icon: Icons.vaccines_outlined,
-          child: Column(
-            children: student.vaccinations
-                .map((item) => _VaccinationRow(vaccination: item))
-                .toList(),
-          ),
-        ),
-      ],
+        );
+      },
+    );
+  }
+}
+
+class _MedicalConditionRow extends StatelessWidget {
+  const _MedicalConditionRow({required this.condition});
+
+  final StudentMedicalCondition condition;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, color) = switch (condition.hasCondition) {
+      true => ('Yes', AppColors.red),
+      false => ('No', AppColors.green),
+      null => ('Unanswered', AppColors.muted),
+    };
+    return _DetailListRow(
+      title: condition.name,
+      subtitle: condition.notes,
+      badge: label,
+      badgeColor: color,
     );
   }
 }
@@ -2734,6 +3246,7 @@ class _VaccinationRow extends StatelessWidget {
       StudentVaccinationStatus.received => ('Received', AppColors.green),
       StudentVaccinationStatus.pending => ('Pending', AppColors.amber),
       StudentVaccinationStatus.notReceived => ('Not received', AppColors.red),
+      StudentVaccinationStatus.unanswered => ('Unanswered', AppColors.muted),
     };
     final details = <String>[
       if (vaccination.required) 'Required',
@@ -2758,9 +3271,11 @@ class _AttendanceTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final present = student.attendance
-        .where((item) => item.status == 'Present')
+        .where((item) => const {'PRESENT', 'LATE'}.contains(item.status.trim().toUpperCase()))
         .length;
-    final absent = student.attendance.length - present;
+    final absent = student.attendance
+        .where((item) => item.status.trim().toUpperCase() == 'ABSENT')
+        .length;
     return Column(
       children: [
         Row(
@@ -2796,16 +3311,20 @@ class _AttendanceTab extends StatelessWidget {
           icon: Icons.fact_check_outlined,
           child: Column(
             children: student.attendance
-                .map(
-                  (entry) => _DetailListRow(
+                .map((entry) {
+                  final (label, color) = switch (entry.status.trim().toUpperCase()) {
+                    'PRESENT' => ('Present', AppColors.green),
+                    'LATE' => ('Late', AppColors.amber),
+                    'ABSENT' => ('Absent', AppColors.red),
+                    _ => (entry.status, AppColors.muted),
+                  };
+                  return _DetailListRow(
                     title: _formatDate(entry.date),
                     subtitle: entry.note,
-                    trailing: entry.status,
-                    color: entry.status == 'Present'
-                        ? AppColors.green
-                        : AppColors.red,
-                  ),
-                )
+                    trailing: label,
+                    color: color,
+                  );
+                })
                 .toList(),
           ),
         ),
@@ -2820,12 +3339,14 @@ class _FeesTab extends StatefulWidget {
     required this.term,
     required this.academicYear,
     this.repository,
+    this.onPaymentChanged,
   });
 
   final EnrolledStudent student;
   final String term;
   final String academicYear;
   final StudentsRepository? repository;
+  final Future<void> Function()? onPaymentChanged;
 
   @override
   State<_FeesTab> createState() => _FeesTabState();
@@ -2835,6 +3356,7 @@ class _FeesTabState extends State<_FeesTab> {
   late List<StudentFeeAdjustment> _adjustments;
   final GlobalKey _adjustmentHistoryKey = GlobalKey();
   bool _highlightAdjustmentHistory = false;
+  bool _cancellingAdjustment = false;
 
   EnrolledStudent get student => widget.student;
 
@@ -2842,6 +3364,14 @@ class _FeesTabState extends State<_FeesTab> {
   void initState() {
     super.initState();
     _adjustments = [...student.feeAdjustments];
+  }
+
+  @override
+  void didUpdateWidget(covariant _FeesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.student != student) {
+      _adjustments = [...student.feeAdjustments];
+    }
   }
 
   double get _originalFees =>
@@ -2876,33 +3406,17 @@ class _FeesTabState extends State<_FeesTab> {
       _showAdjustmentMessage('Fee adjustments are unavailable from this view.');
       return;
     }
-    final approvers = await widget.repository!.getFeeAdjustmentApprovers();
-    if (!mounted) return;
-    final adjustment = await showGeneralDialog<StudentFeeAdjustment>(
-      context: context,
-      barrierDismissible: false,
-      barrierLabel: 'Close fee adjustment form',
-      barrierColor: Colors.black.withValues(alpha: .44),
-      transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (context, animation, secondaryAnimation) => Align(
-        alignment: Alignment.centerRight,
-        child: _FeeAdjustmentSheet(
-          student: student,
-          term: widget.term,
-          academicYear: widget.academicYear,
-          currentAdjustments: _adjustments,
-          repository: widget.repository!,
-          approvers: approvers,
-          initialAdjustment: existing,
-        ),
-      ),
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final offset =
-            Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero).animate(
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-            );
-        return SlideTransition(position: offset, child: child);
-      },
+    final adjustment = await showStudentFeeAdjustmentForm(
+      context,
+      studentId: student.id,
+      studentName: student.name,
+      termId: student.feeTermId,
+      term: widget.term,
+      academicYear: widget.academicYear,
+      fees: student.fees,
+      currentAdjustments: _adjustments,
+      repository: widget.repository!,
+      initialAdjustment: existing,
     );
     if (adjustment == null || !mounted) return;
     setState(() {
@@ -2913,12 +3427,15 @@ class _FeesTabState extends State<_FeesTab> {
         if (index >= 0) _adjustments[index] = adjustment;
       }
     });
+    await widget.onPaymentChanged?.call();
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(switch (adjustment.status) {
           StudentFeeAdjustmentStatus.draft => 'Fee adjustment draft saved.',
           StudentFeeAdjustmentStatus.pending =>
             'Fee adjustment submitted for approval.',
+          StudentFeeAdjustmentStatus.cancelled => 'Adjustment cancelled.',
           _ => 'Fee adjustment applied.',
         }),
         backgroundColor: AppColors.green,
@@ -2928,33 +3445,17 @@ class _FeesTabState extends State<_FeesTab> {
 
   Future<void> _openReversalForm(StudentFeeAdjustment original) async {
     if (widget.repository == null) return;
-    final approvers = await widget.repository!.getFeeAdjustmentApprovers();
-    if (!mounted) return;
-    final reversal = await showGeneralDialog<StudentFeeAdjustment>(
-      context: context,
-      barrierDismissible: false,
-      barrierLabel: 'Close reversal form',
-      barrierColor: Colors.black.withValues(alpha: .44),
-      transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (context, animation, secondaryAnimation) => Align(
-        alignment: Alignment.centerRight,
-        child: _FeeAdjustmentSheet(
-          student: student,
-          term: widget.term,
-          academicYear: widget.academicYear,
-          currentAdjustments: _adjustments,
-          repository: widget.repository!,
-          approvers: approvers,
-          reversingAdjustment: original,
-        ),
-      ),
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final offset =
-            Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero).animate(
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-            );
-        return SlideTransition(position: offset, child: child);
-      },
+    final reversal = await showStudentFeeAdjustmentForm(
+      context,
+      studentId: student.id,
+      studentName: student.name,
+      termId: student.feeTermId,
+      term: widget.term,
+      academicYear: widget.academicYear,
+      fees: student.fees,
+      currentAdjustments: _adjustments,
+      repository: widget.repository!,
+      reversingAdjustment: original,
     );
     if (reversal == null || !mounted) return;
     setState(() {
@@ -2966,6 +3467,8 @@ class _FeesTabState extends State<_FeesTab> {
       }
       _adjustments.insert(0, reversal);
     });
+    await widget.onPaymentChanged?.call();
+    if (!mounted) return;
     _showAdjustmentMessage('Adjustment reversed with an audit entry.');
   }
 
@@ -2975,6 +3478,35 @@ class _FeesTabState extends State<_FeesTab> {
   ) async {
     if (action == _StudentAdjustmentAction.edit) {
       await _openAdjustmentForm(adjustment);
+      return;
+    }
+    if (action == _StudentAdjustmentAction.cancel) {
+      final repository = widget.repository;
+      if (repository == null || _cancellingAdjustment) return;
+      setState(() => _cancellingAdjustment = true);
+      try {
+        final reason = await requestAdjustmentCancellation(context);
+        if (reason == null || !mounted) return;
+        final cancelled = await repository.cancelFeeAdjustment(
+          adjustment: adjustment,
+          reason: reason,
+        );
+        if (!mounted) return;
+        setState(() {
+          final index = _adjustments.indexWhere((item) => item.id == adjustment.id);
+          if (index >= 0) _adjustments[index] = cancelled;
+        });
+        await widget.onPaymentChanged?.call();
+        if (!mounted) return;
+        _showAdjustmentMessage('Adjustment cancelled.');
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: AppColors.red),
+        );
+      } finally {
+        if (mounted) setState(() => _cancellingAdjustment = false);
+      }
       return;
     }
     if (action == _StudentAdjustmentAction.delete) {
@@ -3101,6 +3633,90 @@ class _FeesTabState extends State<_FeesTab> {
     );
   }
 
+  Future<void> _showFeeDetails(StudentFeeItem fee) => showDialog<void>(
+    context: context,
+    builder: (context) => _StudentFeeChargeDialog(
+      student: student,
+      fee: fee,
+      term: widget.term,
+      onOpenReceipt: widget.repository == null ? null : _openFeeReceipt,
+    ),
+  );
+
+  Future<void> _showPaymentDetails(StudentPayment payment) async {
+    final request = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Payment details'),
+        scrollable: true,
+        content: SizedBox(
+          width: 420,
+          child: _FeeReceiptSummary(
+            payment: payment,
+            onOpenReceipt: widget.repository == null ? null : _openFeeReceipt,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+          if (widget.repository != null &&
+              _canRequestReversal(student, payment))
+            OutlinedButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Request reversal'),
+            ),
+        ],
+      ),
+    );
+    if (request == true && mounted) await _requestPaymentReversal(payment);
+  }
+
+  Future<void> _requestPaymentReversal(StudentPayment payment) async {
+    final repository = widget.repository;
+    if (repository == null || !_canRequestReversal(student, payment)) return;
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PaymentReversalDialog(
+        receiptNumber: payment.receiptNumber.isEmpty
+            ? 'Payment ${payment.id}'
+            : payment.receiptNumber,
+        amount: payment.recordedAmount > 0
+            ? payment.recordedAmount
+            : payment.amount,
+        loadApprovers: repository.getFeeAdjustmentApprovers,
+        create: (reason, approverId, submit) =>
+            repository.createPaymentReversal(
+              paymentId: payment.id,
+              reason: reason,
+              approverId: approverId,
+              submitForApproval: submit,
+            ),
+      ),
+    );
+    if (changed == true && mounted) {
+      await widget.onPaymentChanged?.call();
+      if (mounted) _showAdjustmentMessage('Payment reversal request saved.');
+    }
+  }
+
+  Future<void> _openFeeReceipt(StudentPayment payment) async {
+    final repository = widget.repository!;
+    await loadAndOpenDocument(
+      () async {
+        final bytes = await repository.downloadFeePaymentReceipt(payment.id);
+        if (bytes.isEmpty) {
+          throw const FeeApiException('The generated receipt is empty.');
+        }
+        return bytes;
+      },
+      'application/pdf',
+      '${payment.receiptNumber}.pdf',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pending = _adjustments
@@ -3179,6 +3795,11 @@ class _FeesTabState extends State<_FeesTab> {
             adjustments: _adjustments,
             pendingCount: pending,
             onViewBreakdown: _showFeeBreakdown,
+            onOpenFee: _showFeeDetails,
+            onOpenPayment: _showPaymentDetails,
+            onRequestPaymentReversal: widget.repository == null
+                ? null
+                : _requestPaymentReversal,
             onCreateAdjustment: _openAdjustmentForm,
             onOpenAdjustment: _openAdjustmentForm,
             onAdjustmentAction: _handleAdjustmentAction,
@@ -3589,12 +4210,220 @@ class _StatementTotalLine extends StatelessWidget {
 
 enum _StudentAdjustmentAction {
   edit,
+  cancel,
   delete,
   submit,
   withdraw,
   resubmit,
   reverse,
   duplicate,
+}
+
+class _LedgerAdjustmentMenu extends StatelessWidget {
+  const _LedgerAdjustmentMenu({
+    required this.adjustment,
+    required this.onSelected,
+  });
+
+  final StudentFeeAdjustment adjustment;
+  final ValueChanged<_StudentAdjustmentAction> onSelected;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<_StudentAdjustmentAction>(
+    key: Key('adjustment-menu-${adjustment.id}'),
+    tooltip: 'Adjustment actions',
+    padding: EdgeInsets.zero,
+    onSelected: onSelected,
+    itemBuilder: (context) => [
+      for (final action in const [
+        _StudentAdjustmentAction.edit,
+        _StudentAdjustmentAction.cancel,
+      ])
+        PopupMenuItem(
+          value: action,
+          child: Text(_studentAdjustmentActionLabel(action)),
+        ),
+    ],
+  );
+}
+
+class _StudentFeeChargeDialog extends StatelessWidget {
+  const _StudentFeeChargeDialog({
+    required this.student,
+    required this.fee,
+    required this.term,
+    required this.onOpenReceipt,
+  });
+
+  final EnrolledStudent student;
+  final StudentFeeItem fee;
+  final String term;
+  final Future<void> Function(StudentPayment)? onOpenReceipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final linkedPayments = student.payments
+        .where((payment) => payment.allocations.any((line) => line.assessmentId == fee.id))
+        .toList(growable: false);
+    return AlertDialog(
+      title: Text(fee.name),
+      scrollable: true,
+      content: SizedBox(
+        width: 560,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('${student.name} · $term', style: const TextStyle(color: AppColors.muted)),
+            if (fee.category.isNotEmpty || fee.dueDate != null) ...[
+              const SizedBox(height: 6),
+              Text([
+                if (fee.category.isNotEmpty) fee.category,
+                if (fee.dueDate != null) 'Due ${_formatDate(fee.dueDate!)}',
+              ].join(' · ')),
+            ],
+            if (fee.description.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(fee.description),
+            ],
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                _FeeMetric(width: 148, label: 'Original charge', value: _money(fee.amount), color: AppColors.text),
+                _FeeMetric(width: 148, label: 'Applied payments', value: _money(fee.paid), color: AppColors.green),
+              ],
+            ),
+            const SizedBox(height: 20),
+            const Text('Linked payments and receipts', style: TextStyle(fontWeight: FontWeight.w900)),
+            const SizedBox(height: 8),
+            if (linkedPayments.isEmpty)
+              const Text('No payments are linked to this fee.'),
+            for (final payment in linkedPayments) ...[
+              const Divider(height: 16),
+              _FeeReceiptSummary(
+                payment: payment,
+                allocations: payment.allocations.where((line) => line.assessmentId == fee.id),
+                onOpenReceipt: onOpenReceipt,
+              ),
+            ],
+            if (student.payments.any((payment) => payment.allocations.isEmpty)) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Payments without a fee allocation are listed in Financial activity.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      ],
+    );
+  }
+}
+
+class _FeeReceiptSummary extends StatefulWidget {
+  const _FeeReceiptSummary({
+    required this.payment,
+    this.allocations,
+    required this.onOpenReceipt,
+  });
+
+  final StudentPayment payment;
+  final Iterable<FeePaymentAllocation>? allocations;
+  final Future<void> Function(StudentPayment)? onOpenReceipt;
+
+  @override
+  State<_FeeReceiptSummary> createState() => _FeeReceiptSummaryState();
+}
+
+class _FeeReceiptSummaryState extends State<_FeeReceiptSummary> {
+  bool _opening = false;
+  String? _error;
+
+  Future<void> _openReceipt() async {
+    if (_opening || widget.onOpenReceipt == null) return;
+    setState(() {
+      _opening = true;
+      _error = null;
+    });
+    try {
+      await widget.onOpenReceipt!(widget.payment);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error is FeeApiException
+              ? error.message
+              : 'Could not open the receipt preview. Please try again.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final payment = widget.payment;
+    final lines = widget.allocations;
+    final recorded = lines == null
+        ? (payment.recordedAmount > 0 ? payment.recordedAmount : payment.amount)
+        : lines.fold(0.0, (sum, line) => sum + line.amount);
+    final applied = lines == null
+        ? payment.amount
+        : lines.fold(0.0, (sum, line) => sum + line.appliedAmount);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          payment.receiptNumber.isEmpty ? 'Payment ${payment.id}' : payment.receiptNumber,
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${_formatDate(payment.date)} · ${payment.method} · ${_paymentStatusLabel(payment.status)}',
+          style: const TextStyle(color: AppColors.muted),
+        ),
+        const SizedBox(height: 4),
+        Text(lines == null
+            ? '${_money(recorded)} recorded'
+            : '${_money(recorded)} allocated to this fee'),
+        if (applied != recorded) Text('${_money(applied)} applied'),
+        if (lines == null && payment.receivedBy.isNotEmpty)
+          Text('Received by ${payment.receivedBy}'),
+        if (lines == null && payment.overpaymentAmount > 0)
+          Text('${_money(payment.overpaymentAmount)} overpayment credit'),
+        if (lines == null && payment.overpaymentReason.isNotEmpty)
+          Text(payment.overpaymentReason),
+        if (lines == null && payment.statusReason.isNotEmpty)
+          Text(payment.statusReason),
+        if (payment.hasOfficialReceipt && widget.onOpenReceipt != null) ...[
+          TextButton.icon(
+            onPressed: _opening ? null : _openReceipt,
+            icon: _opening
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.open_in_new_rounded),
+            label: Text(_opening ? 'Opening receipt...' : 'View receipt'),
+          ),
+          if (_error != null)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
 }
 
 enum _FinancialSortColumn { date, type, activity, reference, status, amount }
@@ -3609,6 +4438,9 @@ class _FinancialActivityEntry {
     required this.amount,
     required this.description,
     this.adjustment,
+    this.fee,
+    this.payment,
+    this.onRequestReversal,
   });
 
   final DateTime? date;
@@ -3621,7 +4453,16 @@ class _FinancialActivityEntry {
   final double amount;
   final String description;
   final StudentFeeAdjustment? adjustment;
+  final StudentFeeItem? fee;
+  final StudentPayment? payment;
+  final VoidCallback? onRequestReversal;
 }
+
+bool _canRequestReversal(EnrolledStudent student, StudentPayment payment) =>
+    payment.isEligibleForReversal &&
+    !student.paymentReversals.any(
+      (reversal) => reversal.paymentId == payment.id && reversal.isActive,
+    );
 
 class _FinancialLedger extends StatefulWidget {
   const _FinancialLedger({
@@ -3629,6 +4470,9 @@ class _FinancialLedger extends StatefulWidget {
     required this.adjustments,
     required this.pendingCount,
     required this.onViewBreakdown,
+    required this.onOpenFee,
+    required this.onOpenPayment,
+    this.onRequestPaymentReversal,
     required this.onCreateAdjustment,
     required this.onOpenAdjustment,
     required this.onAdjustmentAction,
@@ -3638,6 +4482,9 @@ class _FinancialLedger extends StatefulWidget {
   final List<StudentFeeAdjustment> adjustments;
   final int pendingCount;
   final VoidCallback onViewBreakdown;
+  final ValueChanged<StudentFeeItem> onOpenFee;
+  final ValueChanged<StudentPayment> onOpenPayment;
+  final ValueChanged<StudentPayment>? onRequestPaymentReversal;
   final VoidCallback onCreateAdjustment;
   final ValueChanged<StudentFeeAdjustment> onOpenAdjustment;
   final void Function(StudentFeeAdjustment, _StudentAdjustmentAction)
@@ -3664,7 +4511,8 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
           reference: fee.id > 0 ? 'FEE-${fee.id}' : 'Term fee',
           status: 'Active',
           amount: fee.amount,
-          description: 'Assigned for the current academic term.',
+          description: fee.description,
+          fee: fee,
         ),
       ),
       ...widget.adjustments.map((item) {
@@ -3689,6 +4537,12 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
         (payment) => _FinancialActivityEntry(
           date: payment.date,
           type: 'Payment',
+          payment: payment,
+          onRequestReversal:
+              widget.onRequestPaymentReversal != null &&
+                  _canRequestReversal(widget.student, payment)
+              ? () => widget.onRequestPaymentReversal!(payment)
+              : null,
           activity: '${payment.method} payment',
           reference: payment.receiptNumber.isEmpty
               ? 'Payment ${payment.id}'
@@ -3794,13 +4648,18 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
       a.toLowerCase().compareTo(b.toLowerCase());
 
   List<String> get _types {
-    final values = _entries.map((entry) => entry.type).toSet().toList()..sort();
+    final values = {
+      if (_typeFilter != 'All types') _typeFilter,
+      ..._entries.map((entry) => entry.type),
+    }.toList()..sort();
     return ['All types', ...values];
   }
 
   List<String> get _statuses {
-    final values = _entries.map((entry) => entry.status).toSet().toList()
-      ..sort();
+    final values = {
+      if (_statusFilter != 'All statuses') _statusFilter,
+      ..._entries.map((entry) => entry.status),
+    }.toList()..sort();
     return ['All statuses', ...values];
   }
 
@@ -3816,6 +4675,14 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
   }
 
   void _toggleExpanded(_FinancialActivityEntry entry) {
+    if (entry.fee case final fee?) {
+      widget.onOpenFee(fee);
+      return;
+    }
+    if (entry.payment case final payment?) {
+      widget.onOpenPayment(payment);
+      return;
+    }
     final adjustment = entry.adjustment;
     if (adjustment != null &&
         (adjustment.status == StudentFeeAdjustmentStatus.draft ||
@@ -3845,15 +4712,16 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
                 final heading = Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                    Wrap(
+                      spacing: 9,
+                      runSpacing: 5,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         const Icon(
                           Icons.account_balance_wallet_outlined,
                           size: 20,
                           color: AppColors.green,
                         ),
-                        const SizedBox(width: 9),
                         const Text(
                           'Financial activity',
                           style: TextStyle(
@@ -3861,14 +4729,12 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
                             fontWeight: FontWeight.w900,
                           ),
                         ),
-                        if (widget.pendingCount > 0) ...[
-                          const SizedBox(width: 9),
+                        if (widget.pendingCount > 0)
                           _SmallPill(
                             label:
                                 '${widget.pendingCount} pending ${widget.pendingCount == 1 ? 'adjustment' : 'adjustments'}',
                             color: AppColors.amber,
                           ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -4280,31 +5146,27 @@ class _FinancialActivityTableRow extends StatelessWidget {
                 ),
                 SizedBox(
                   width: 34,
-                  child:
-                      adjustment != null &&
-                          (adjustment.status ==
-                                  StudentFeeAdjustmentStatus.draft ||
-                              adjustment.status ==
-                                  StudentFeeAdjustmentStatus.pending)
-                      ? PopupMenuButton<_StudentAdjustmentAction>(
-                          key: Key('adjustment-menu-${adjustment.id}'),
-                          tooltip: 'Adjustment actions',
-                          padding: EdgeInsets.zero,
+                  child: entry.onRequestReversal != null
+                      ? PaymentReversalMenu(
+                          key: Key(
+                            'student-payment-reversal-${entry.payment!.id}',
+                          ),
+                          onRequest: entry.onRequestReversal!,
+                        )
+                      : adjustment != null &&
+                            (adjustment.status ==
+                                    StudentFeeAdjustmentStatus.draft ||
+                                adjustment.status ==
+                                    StudentFeeAdjustmentStatus.pending)
+                      ? _LedgerAdjustmentMenu(
+                          adjustment: adjustment,
                           onSelected: (action) =>
                               onAdjustmentAction(adjustment, action),
-                          itemBuilder: (context) => [
-                            PopupMenuItem(
-                              value: _StudentAdjustmentAction.edit,
-                              child: Text(
-                                _studentAdjustmentActionLabel(
-                                  _StudentAdjustmentAction.edit,
-                                ),
-                              ),
-                            ),
-                          ],
                         )
                       : Icon(
-                          expanded
+                          entry.fee != null || entry.payment != null
+                              ? Icons.chevron_right_rounded
+                              : expanded
                               ? Icons.expand_less_rounded
                               : Icons.expand_more_rounded,
                           color: AppColors.muted,
@@ -4456,26 +5318,22 @@ class _FinancialActivityList extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      if (adjustment != null &&
+                      if (entry.onRequestReversal != null)
+                        PaymentReversalMenu(
+                          key: Key(
+                            'student-payment-reversal-${entry.payment!.id}',
+                          ),
+                          onRequest: entry.onRequestReversal!,
+                        )
+                      else if (adjustment != null &&
                           (adjustment.status ==
                                   StudentFeeAdjustmentStatus.draft ||
                               adjustment.status ==
                                   StudentFeeAdjustmentStatus.pending))
-                        PopupMenuButton<_StudentAdjustmentAction>(
-                          key: Key('adjustment-menu-${adjustment.id}'),
-                          tooltip: 'Adjustment actions',
+                        _LedgerAdjustmentMenu(
+                          adjustment: adjustment,
                           onSelected: (action) =>
                               onAdjustmentAction(adjustment, action),
-                          itemBuilder: (context) => [
-                            PopupMenuItem(
-                              value: _StudentAdjustmentAction.edit,
-                              child: Text(
-                                _studentAdjustmentActionLabel(
-                                  _StudentAdjustmentAction.edit,
-                                ),
-                              ),
-                            ),
-                          ],
                         )
                       else
                         Icon(
@@ -5037,744 +5895,18 @@ class _EmptyFeeState extends StatelessWidget {
   }
 }
 
-class _FeeAdjustmentSheet extends StatefulWidget {
-  const _FeeAdjustmentSheet({
-    required this.student,
-    required this.term,
-    required this.academicYear,
-    required this.currentAdjustments,
-    required this.repository,
-    required this.approvers,
-    this.initialAdjustment,
-    this.reversingAdjustment,
-  });
-
-  final EnrolledStudent student;
-  final String term;
-  final String academicYear;
-  final List<StudentFeeAdjustment> currentAdjustments;
-  final StudentsRepository repository;
-  final List<FeeAdjustmentApprover> approvers;
-  final StudentFeeAdjustment? initialAdjustment;
-  final StudentFeeAdjustment? reversingAdjustment;
-
-  @override
-  State<_FeeAdjustmentSheet> createState() => _FeeAdjustmentSheetState();
-}
-
-class _FeeAdjustmentSheetState extends State<_FeeAdjustmentSheet> {
-  final _formKey = GlobalKey<FormState>();
-  final _amountController = TextEditingController();
-  final _reasonController = TextEditingController();
-  final _changeReasonController = TextEditingController();
-  String? _feeName;
-  StudentFeeAdjustmentType _type = StudentFeeAdjustmentType.discount;
-  StudentFeeAdjustmentStatus _status = StudentFeeAdjustmentStatus.pending;
-  int? _approverId;
-  bool _saving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final reversing = widget.reversingAdjustment;
-    if (reversing != null) {
-      _feeName = reversing.feeName;
-      _type = reversing.type == StudentFeeAdjustmentType.discount
-          ? StudentFeeAdjustmentType.surcharge
-          : StudentFeeAdjustmentType.discount;
-      _status = StudentFeeAdjustmentStatus.complete;
-      _amountController.text = reversing.amount.toStringAsFixed(
-        reversing.amount % 1 == 0 ? 0 : 2,
-      );
-      _reasonController.text = 'Reversal of ${reversing.id}: ';
-      return;
-    }
-    final initial = widget.initialAdjustment;
-    if (initial == null) return;
-    _feeName = initial.feeName;
-    _type = initial.type;
-    _status = initial.status == StudentFeeAdjustmentStatus.changesRequested
-        ? StudentFeeAdjustmentStatus.draft
-        : initial.status;
-    _amountController.text = initial.amount.toStringAsFixed(
-      initial.amount % 1 == 0 ? 0 : 2,
-    );
-    _reasonController.text = initial.description;
-    _approverId = initial.assignedApproverId > 0
-        ? initial.assignedApproverId
-        : null;
-  }
-
-  @override
-  void dispose() {
-    _amountController.dispose();
-    _reasonController.dispose();
-    _changeReasonController.dispose();
-    super.dispose();
-  }
-
-  double? get _currentAdjustedFee {
-    final feeName = _feeName;
-    if (feeName == null) return null;
-    final original = widget.student.fees
-        .where((fee) => fee.name == feeName)
-        .fold<double>(0, (sum, fee) => sum + fee.amount);
-    final approved = widget.currentAdjustments
-        .where(
-          (item) =>
-              item.affectsBalance &&
-              item.feeName == feeName &&
-              item.id != widget.initialAdjustment?.id,
-        )
-        .fold<double>(0, (sum, item) => sum + item.signedAmount);
-    return original + approved;
-  }
-
-  double? get _proposedEffect {
-    final amount = double.tryParse(_amountController.text.trim());
-    if (amount == null || amount <= 0) return null;
-    return _type == StudentFeeAdjustmentType.discount
-        ? -amount.abs()
-        : amount.abs();
-  }
-
-  double? get _projectedFee {
-    final current = _currentAdjustedFee;
-    final proposed = _proposedEffect;
-    if (current == null || proposed == null) return null;
-    return current + proposed;
-  }
-
-  Future<void> _save() async {
-    final valid = _formKey.currentState?.validate() ?? false;
-    if (_status == StudentFeeAdjustmentStatus.pending && _approverId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Select an approver to submit this request, or save it as a draft.',
-          ),
-          backgroundColor: AppColors.amber,
-        ),
-      );
-      return;
-    }
-    if (!valid) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    final amount = double.parse(_amountController.text.trim());
-    final fee = widget.student.fees.firstWhere((item) => item.name == _feeName);
-    setState(() => _saving = true);
-    try {
-      final initial = widget.initialAdjustment;
-      final result = initial == null
-          ? await widget.repository.createFeeAdjustment(
-              customStudentId: widget.student.id,
-              termId: widget.student.feeTermId,
-              feeId: fee.id,
-              type: _type,
-              amount: amount,
-              description: _reasonController.text.trim(),
-              status: _status,
-              approverId: _approverId,
-            )
-          : await widget.repository.updateFeeAdjustment(
-              adjustment: initial,
-              feeId: fee.id,
-              amount: amount,
-              description: _reasonController.text.trim(),
-              changeReason: _changeReasonController.text.trim(),
-              approverId: _approverId,
-            );
-      if (mounted) Navigator.of(context).pop(result);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$error'), backgroundColor: AppColors.red),
-      );
-    }
-  }
-
-  Future<void> _cancelRequest() async {
-    final adjustment = widget.initialAdjustment;
-    if (adjustment == null) return;
-    final controller = TextEditingController();
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Cancel adjustment request?'),
-        content: TextField(
-          key: const Key('cancel-adjustment-reason'),
-          controller: controller,
-          autofocus: true,
-          maxLength: 500,
-          maxLines: 3,
-          decoration: const InputDecoration(labelText: 'Reason *'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Keep request'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final value = controller.text.trim();
-              if (value.isNotEmpty) Navigator.pop(context, value);
-            },
-            child: const Text('Cancel request'),
-          ),
-        ],
-      ),
-    );
-    if (reason == null || !mounted) return;
-    setState(() => _saving = true);
-    try {
-      final cancelled = await widget.repository.cancelFeeAdjustment(
-        adjustment: adjustment,
-        reason: reason,
-      );
-      if (mounted) Navigator.of(context).pop(cancelled);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$error'), backgroundColor: AppColors.red),
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final reversing = widget.reversingAdjustment != null;
-    final editing = widget.initialAdjustment != null;
-    final actionLabel = reversing
-        ? 'Record reversal'
-        : editing
-        ? _status == StudentFeeAdjustmentStatus.pending &&
-                  widget.initialAdjustment?.status ==
-                      StudentFeeAdjustmentStatus.draft
-              ? 'Submit for approval'
-              : 'Save changes'
-        : switch (_status) {
-            StudentFeeAdjustmentStatus.pending => 'Submit for approval',
-            _ => 'Save adjustment',
-          };
-    return Material(
-      color: Colors.white,
-      child: SafeArea(
-        child: SizedBox(
-          width: 500,
-          height: double.infinity,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(22, 18, 14, 16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            reversing
-                                ? 'Reverse fee adjustment'
-                                : widget.initialAdjustment == null
-                                ? 'Create fee adjustment'
-                                : 'Edit fee adjustment',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          SizedBox(height: 3),
-                          Text(
-                            reversing
-                                ? 'Create an equal opposite entry while preserving the original record.'
-                                : 'Apply a one-off discount or surcharge.',
-                            style: TextStyle(color: AppColors.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(22),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _ReadOnlyAdjustmentContext(
-                          label: 'Student',
-                          value:
-                              '${widget.student.name} · ${widget.student.id}',
-                        ),
-                        const SizedBox(height: 10),
-                        _ReadOnlyAdjustmentContext(
-                          label: 'Academic period',
-                          value: '${widget.term} · ${widget.academicYear}',
-                        ),
-                        if (reversing) ...[
-                          const SizedBox(height: 10),
-                          _ReadOnlyAdjustmentContext(
-                            key: const Key('reversing-adjustment-context'),
-                            label: 'Reversing adjustment',
-                            value:
-                                '${widget.reversingAdjustment!.id} · ${widget.reversingAdjustment!.description}',
-                          ),
-                        ],
-                        const SizedBox(height: 20),
-                        DropdownButtonFormField<String>(
-                          key: const Key('adjustment-fee-item'),
-                          value: _feeName,
-                          decoration: const InputDecoration(
-                            labelText: 'Fee item *',
-                          ),
-                          items: [
-                            ...widget.student.fees.map(
-                              (fee) => DropdownMenuItem(
-                                key: Key('adjustment-fee-option-${fee.id}'),
-                                value: fee.name,
-                                child: Text(
-                                  '${fee.name} · ${_money(fee.amount)}',
-                                ),
-                              ),
-                            ),
-                          ],
-                          onChanged: reversing
-                              ? null
-                              : (value) => setState(() => _feeName = value),
-                          validator: (value) => value == null
-                              ? 'Select the fee item to adjust'
-                              : null,
-                        ),
-                        const SizedBox(height: 18),
-                        const Text(
-                          'ADJUSTMENT TYPE',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: .5,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _AdjustmentTypeButton(
-                                label: 'Discount',
-                                caption: 'Reduces the fee',
-                                icon: Icons.remove_circle_outline_rounded,
-                                selected:
-                                    _type == StudentFeeAdjustmentType.discount,
-                                color: AppColors.green,
-                                onTap: reversing || editing
-                                    ? null
-                                    : () => setState(
-                                        () => _type =
-                                            StudentFeeAdjustmentType.discount,
-                                      ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: _AdjustmentTypeButton(
-                                label: 'Surcharge',
-                                caption: 'Increases the fee',
-                                icon: Icons.add_circle_outline_rounded,
-                                selected:
-                                    _type == StudentFeeAdjustmentType.surcharge,
-                                color: AppColors.red,
-                                onTap: reversing || editing
-                                    ? null
-                                    : () => setState(
-                                        () => _type =
-                                            StudentFeeAdjustmentType.surcharge,
-                                      ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        TextFormField(
-                          key: const Key('adjustment-amount'),
-                          controller: _amountController,
-                          readOnly: reversing,
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Amount (GH\u20b5) *',
-                            prefixText: 'GH\u20b5 ',
-                            helperText:
-                                'Enter a positive amount. The adjustment type controls the sign.',
-                          ),
-                          validator: (value) {
-                            final amount = double.tryParse(value?.trim() ?? '');
-                            if (amount == null || amount <= 0) {
-                              return 'Enter an amount greater than zero';
-                            }
-                            return null;
-                          },
-                          onChanged: (_) => setState(() {}),
-                        ),
-                        if (_projectedFee case final projected?) ...[
-                          const SizedBox(height: 10),
-                          Container(
-                            key: const Key('adjustment-fee-preview'),
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: AppColors.background,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.border),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _AdjustmentPreviewLine(
-                                  label: 'Current adjusted fee',
-                                  value: _projectedMoney(
-                                    _currentAdjustedFee ?? 0,
-                                  ),
-                                ),
-                                const SizedBox(height: 7),
-                                _AdjustmentPreviewLine(
-                                  label: 'This request',
-                                  value:
-                                      '${(_proposedEffect ?? 0) >= 0 ? '+' : '−'}${_money((_proposedEffect ?? 0).abs())}',
-                                  emphasize: true,
-                                ),
-                                const Divider(height: 18),
-                                _AdjustmentPreviewLine(
-                                  label: 'Projected fee if approved',
-                                  value: _projectedMoney(projected),
-                                  emphasize: true,
-                                ),
-                                if (projected < 0) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    'Warning: this adjustment will make the fee negative.',
-                                    style: const TextStyle(
-                                      color: AppColors.red,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        TextFormField(
-                          key: const Key('adjustment-reason'),
-                          controller: _reasonController,
-                          minLines: 3,
-                          maxLines: 5,
-                          decoration: const InputDecoration(
-                            labelText: 'Reason *',
-                            hintText:
-                                'Explain why this adjustment is being made',
-                          ),
-                          validator: (value) => (value?.trim().isEmpty ?? true)
-                              ? 'Enter a reason for the adjustment'
-                              : null,
-                        ),
-                        if (editing &&
-                            widget.initialAdjustment?.status ==
-                                StudentFeeAdjustmentStatus.pending) ...[
-                          const SizedBox(height: 18),
-                          TextFormField(
-                            key: const Key('adjustment-change-reason'),
-                            controller: _changeReasonController,
-                            minLines: 2,
-                            maxLines: 3,
-                            decoration: const InputDecoration(
-                              labelText: 'Reason for changing this request *',
-                            ),
-                            validator: (value) =>
-                                (value?.trim().isEmpty ?? true)
-                                ? 'Explain why the pending request is being changed'
-                                : null,
-                          ),
-                        ],
-                        const SizedBox(height: 18),
-                        if (!reversing &&
-                            (!editing ||
-                                widget.initialAdjustment?.status ==
-                                    StudentFeeAdjustmentStatus.draft))
-                          DropdownButtonFormField<StudentFeeAdjustmentStatus>(
-                            key: const Key('adjustment-processing'),
-                            value: _status,
-                            decoration: const InputDecoration(
-                              labelText: 'Processing option *',
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: StudentFeeAdjustmentStatus.draft,
-                                child: Text('Save as draft'),
-                              ),
-                              DropdownMenuItem(
-                                value: StudentFeeAdjustmentStatus.pending,
-                                child: Text('Submit for approval'),
-                              ),
-                            ],
-                            onChanged: (value) =>
-                                setState(() => _status = value!),
-                          ),
-                        if (!reversing &&
-                            _status == StudentFeeAdjustmentStatus.pending) ...[
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<int>(
-                            key: const Key('adjustment-approver'),
-                            isExpanded: true,
-                            value: _approverId,
-                            decoration: const InputDecoration(
-                              labelText: 'Assigned approver *',
-                            ),
-                            items: widget.approvers
-                                .map(
-                                  (item) => DropdownMenuItem(
-                                    value: item.id,
-                                    child: Text(
-                                      '${item.name} · ${item.role.replaceAll('_', ' ')}',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            validator: (value) => value == null
-                                ? 'Select the person who must approve this request'
-                                : null,
-                            onChanged: (value) =>
-                                setState(() => _approverId = value),
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(13),
-                          decoration: BoxDecoration(
-                            color: AppColors.blue.withValues(alpha: .08),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(
-                                Icons.info_outline_rounded,
-                                size: 18,
-                                color: AppColors.blue,
-                              ),
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Text(
-                                  reversing
-                                      ? 'The original adjustment remains in history. This equal opposite entry restores its financial effect.'
-                                      : _status ==
-                                            StudentFeeAdjustmentStatus.pending
-                                      ? 'Pending adjustments are visible in history but do not change the official balance.'
-                                      : 'Draft adjustments do not change the student\'s official fee balance.',
-                                  style: const TextStyle(
-                                    color: AppColors.text,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    if (editing &&
-                        (_status == StudentFeeAdjustmentStatus.draft ||
-                            _status == StudentFeeAdjustmentStatus.pending)) ...[
-                      TextButton(
-                        key: const Key('cancel-adjustment-request'),
-                        onPressed: _saving ? null : _cancelRequest,
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppColors.red,
-                        ),
-                        child: const Text('Cancel request'),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Close'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        key: const Key('save-fee-adjustment'),
-                        onPressed: _saving ? null : _save,
-                        icon: const Icon(Icons.check_rounded),
-                        label: Text(_saving ? 'Saving...' : actionLabel),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ReadOnlyAdjustmentContext extends StatelessWidget {
-  const _ReadOnlyAdjustmentContext({
-    super.key,
-    required this.label,
-    required this.value,
-  });
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label.toUpperCase(),
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
-        ],
-      ),
-    );
-  }
-}
-
-class _AdjustmentPreviewLine extends StatelessWidget {
-  const _AdjustmentPreviewLine({
-    required this.label,
-    required this.value,
-    this.emphasize = false,
-  });
-
-  final String label;
-  final String value;
-  final bool emphasize;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = TextStyle(
-      color: AppColors.text,
-      fontWeight: emphasize ? FontWeight.w900 : FontWeight.w600,
-    );
-    return Row(
-      children: [
-        Expanded(child: Text(label, style: style)),
-        Text(value, style: style),
-      ],
-    );
-  }
-}
-
-class _AdjustmentTypeButton extends StatelessWidget {
-  const _AdjustmentTypeButton({
-    required this.label,
-    required this.caption,
-    required this.icon,
-    required this.selected,
-    required this.color,
-    required this.onTap,
-  });
-
-  final String label;
-  final String caption;
-  final IconData icon;
-  final bool selected;
-  final Color color;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: selected ? color.withValues(alpha: .08) : Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: selected ? color : AppColors.border,
-            width: selected ? 1.5 : 1,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: selected ? color : AppColors.muted),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    caption,
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _RequirementsTab extends StatelessWidget {
   const _RequirementsTab({
     required this.student,
     required this.collecting,
     required this.receiptHistory,
+    required this.updatingStudentRequirement,
+    this.onAddStudentRequirement,
+    this.onStudentRequirementAction,
     this.onCollect,
     this.onExempt,
+    this.onAdjustQuantity,
+    this.onViewAdjustments,
     this.onDownloadReceipt,
     this.onDownloadReceipts,
     this.onRefreshHistory,
@@ -5782,9 +5914,15 @@ class _RequirementsTab extends StatelessWidget {
 
   final EnrolledStudent student;
   final bool collecting;
+  final bool updatingStudentRequirement;
   final Future<List<StudentItemCollectionReceipt>>? receiptHistory;
+  final VoidCallback? onAddStudentRequirement;
+  final void Function(StudentCustomRequirement, String)?
+  onStudentRequirementAction;
   final VoidCallback? onCollect;
   final ValueChanged<StudentRequirement>? onExempt;
+  final ValueChanged<StudentRequirement>? onAdjustQuantity;
+  final ValueChanged<StudentRequirement>? onViewAdjustments;
   final ValueChanged<StudentItemCollectionReceipt>? onDownloadReceipt;
   final Future<void> Function(List<StudentItemCollectionReceipt>)?
   onDownloadReceipts;
@@ -5792,8 +5930,8 @@ class _RequirementsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final awaiting = student.requirementsAwaitingPublication;
-    final activeTotal = student.requirementsTotal - awaiting;
+    final awaiting = student.requirementsPendingActivation;
+    final activeTotal = student.activeRequirementsTotal;
     final progress = activeTotal == 0
         ? 0.0
         : student.requirementsCompleted / activeTotal;
@@ -5809,6 +5947,16 @@ class _RequirementsTab extends StatelessWidget {
         _SectionCard(
           title: 'Items & supplies progress',
           icon: Icons.inventory_2_outlined,
+          action: onAddStudentRequirement == null
+              ? null
+              : OutlinedButton.icon(
+                  key: const Key('add-student-only-item'),
+                  onPressed: updatingStudentRequirement
+                      ? null
+                      : onAddStudentRequirement,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add student-only item'),
+                ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -5817,7 +5965,7 @@ class _RequirementsTab extends StatelessWidget {
                   icon: Icons.inventory_2_outlined,
                   title: 'No items configured for this student',
                   message:
-                      'Published or approved class items will appear here for the current term.',
+                      'Published class items and approved student-only items will appear here for the current term.',
                 )
               else ...[
                 Row(
@@ -5879,7 +6027,9 @@ class _RequirementsTab extends StatelessWidget {
                     const SizedBox(width: 12),
                     Text(
                       activeTotal == 0
-                          ? '$awaiting awaiting publication'
+                          ? (awaiting > 0
+                                ? _pendingRequirementsLabel(student)
+                                : 'No active requirements')
                           : '${student.requirementsCompleted}/$activeTotal complete',
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
@@ -5887,7 +6037,15 @@ class _RequirementsTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 18),
                 ...student.requirements.map((item) {
-                  final color = switch (item.status) {
+                  final custom = item.customRequirement;
+                  final customStatus = custom?.status;
+                  final customActions =
+                      custom == null || onStudentRequirementAction == null
+                      ? const <PopupMenuEntry<String>>[]
+                      : studentRequirementMenuEntries(custom);
+                  final adjustment = item.quantityAdjustment;
+                  final adjustmentStatus = adjustment?.workflowStatus;
+                  final fulfillmentColor = switch (item.status) {
                     StudentRequirementStatus.complete => AppColors.green,
                     StudentRequirementStatus.partial => AppColors.amber,
                     StudentRequirementStatus.outstanding => AppColors.red,
@@ -5896,16 +6054,30 @@ class _RequirementsTab extends StatelessWidget {
                       AppColors.amber,
                     StudentRequirementStatus.inactive => AppColors.muted,
                   };
+                  final workflowStatus =
+                      customStatus != null &&
+                          customStatus !=
+                              StudentSpecificRequirementStatus.active
+                      ? customStatus
+                      : adjustmentStatus;
+                  final color = switch (workflowStatus) {
+                    StudentSpecificRequirementStatus.pendingApproval =>
+                      AppColors.amber,
+                    StudentSpecificRequirementStatus.draft => AppColors.blue,
+                    StudentSpecificRequirementStatus.changesRequested =>
+                      AppColors.red,
+                    _ => fulfillmentColor,
+                  };
                   final quantity = switch (item.exemptionStatus) {
                     StudentItemExemptionStatus.pendingApproval =>
-                      'Exemption pending approval${item.exemptionApproverName.isEmpty ? '' : ' by ${item.exemptionApproverName}'}',
+                      'Exemption pending approval',
                     StudentItemExemptionStatus.draft =>
                       'Exemption request saved as Draft',
                     StudentItemExemptionStatus.changesRequested =>
-                      'Exemption changes requested${item.exemptionRejectionReason.isEmpty ? '' : ': ${item.exemptionRejectionReason}'}',
+                      'Exemption changes requested',
                     _ => switch (item.status) {
                       StudentRequirementStatus.awaitingPublication =>
-                        '${item.requiredQuantity} ${item.unit} required',
+                        '${item.requiredQuantity} ${item.unit} ${custom == null ? 'required' : 'proposed'}',
                       StudentRequirementStatus.waived =>
                         'Exempted from this item',
                       _ =>
@@ -5916,17 +6088,84 @@ class _RequirementsTab extends StatelessWidget {
                       item.isFromPreviousTerm && item.sourceTerm.isNotEmpty
                       ? 'From ${item.sourceTerm} · '
                       : '';
+                  final adjustmentLabel = item.hasAppliedAdjustment
+                      ? 'Adjusted'
+                      : 'Details';
+                  final canChange =
+                      item.id.isNotEmpty &&
+                      item.status != StudentRequirementStatus.waived &&
+                      item.status !=
+                          StudentRequirementStatus.awaitingPublication &&
+                      item.status != StudentRequirementStatus.inactive &&
+                      !item.hasPendingItemChange;
+                  final canAdjust =
+                      canChange &&
+                      !item.isFromPreviousTerm &&
+                      onAdjustQuantity != null;
+                  final canExempt =
+                      canChange &&
+                      item.status != StudentRequirementStatus.complete &&
+                      onExempt != null;
                   return _DetailListRow(
                     title: item.name,
-                    subtitle:
-                        '$source$quantity${item.note.isEmpty ? '' : ' · ${item.note}'}',
-                    trailing: switch (item.exemptionStatus) {
-                      StudentItemExemptionStatus.pendingApproval =>
+                    subtitle: [
+                      '$source$quantity',
+                      if (custom != null) 'Due ${_formatDate(custom.dueDate)}',
+                      if (custom == null &&
+                          !item.hasAdjustmentHistory &&
+                          item.note.isNotEmpty)
+                        item.note,
+                    ].join(' · '),
+                    subtitleAction: item.hasAdjustmentHistory
+                        ? onViewAdjustments == null || item.id.isEmpty
+                              ? Text(
+                                  adjustmentLabel,
+                                  style: const TextStyle(
+                                    color: AppColors.muted,
+                                  ),
+                                )
+                              : Tooltip(
+                                  message: 'View adjustment history',
+                                  child: TextButton.icon(
+                                    key: Key(
+                                      'item-adjustment-history-${item.id}',
+                                    ),
+                                    onPressed: () => onViewAdjustments!(item),
+                                    icon: const Icon(
+                                      Icons.info_outline,
+                                      size: 15,
+                                    ),
+                                    label: Text(adjustmentLabel),
+                                    iconAlignment: IconAlignment.end,
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 3,
+                                      ),
+                                      minimumSize: const Size(0, 28),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                  ),
+                                )
+                        : null,
+                    trailing: switch (workflowStatus) {
+                      StudentSpecificRequirementStatus.pendingApproval =>
                         'Pending approval',
-                      StudentItemExemptionStatus.draft => 'Draft exemption',
-                      StudentItemExemptionStatus.changesRequested =>
+                      StudentSpecificRequirementStatus.draft =>
+                        customStatus == StudentSpecificRequirementStatus.draft
+                            ? 'Draft'
+                            : 'Draft adjustment',
+                      StudentSpecificRequirementStatus.changesRequested =>
                         'Changes requested',
-                      _ => _requirementStatusLabel(item.status),
+                      _ => switch (item.exemptionStatus) {
+                        StudentItemExemptionStatus.pendingApproval =>
+                          'Pending approval',
+                        StudentItemExemptionStatus.draft => 'Draft exemption',
+                        StudentItemExemptionStatus.changesRequested =>
+                          'Changes requested',
+                        _ => _requirementStatusLabel(item.status),
+                      },
                     },
                     color: color,
                     badge: item.isFromPreviousTerm
@@ -5937,45 +6176,68 @@ class _RequirementsTab extends StatelessWidget {
                     badgeColor: item.isFromPreviousTerm
                         ? AppColors.amber
                         : AppColors.green,
-                    action:
-                        item.id.isEmpty ||
-                            item.status == StudentRequirementStatus.waived ||
-                            item.status == StudentRequirementStatus.complete ||
-                            item.status ==
-                                StudentRequirementStatus.awaitingPublication ||
-                            item.status == StudentRequirementStatus.inactive ||
-                            item.hasPendingExemption
+                    action: !canAdjust && !canExempt && customActions.isEmpty
                         ? null
                         : PopupMenuButton<String>(
                             key: Key('requirement-actions-${item.id}'),
                             tooltip: 'Item actions',
+                            enabled: !updatingStudentRequirement,
                             constraints: const BoxConstraints(
                               minWidth: 300,
                               maxWidth: 340,
                             ),
                             onSelected: (value) {
-                              if (value == 'exempt') onExempt?.call(item);
+                              if (value == 'exempt')
+                                onExempt?.call(item);
+                              else if (value == 'adjust')
+                                onAdjustQuantity?.call(item);
+                              else if (custom != null)
+                                onStudentRequirementAction?.call(custom, value);
                             },
                             itemBuilder: (_) => [
-                              PopupMenuItem(
-                                value: 'exempt',
-                                child: Row(
-                                  children: [
-                                    const Icon(
-                                      Icons.person_off_outlined,
-                                      size: 19,
-                                    ),
-                                    const SizedBox(width: 9),
-                                    Expanded(
-                                      child: Text(
-                                        item.exemptionStatus == null
-                                            ? 'Exempt student from this item'
-                                            : 'Edit exemption request',
+                              if (canAdjust)
+                                PopupMenuItem(
+                                  value: 'adjust',
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.tune_rounded, size: 19),
+                                      const SizedBox(width: 9),
+                                      Expanded(
+                                        child: Text(
+                                          adjustmentStatus ==
+                                                      StudentSpecificRequirementStatus
+                                                          .draft ||
+                                                  adjustmentStatus ==
+                                                      StudentSpecificRequirementStatus
+                                                          .changesRequested
+                                              ? 'Edit quantity adjustment'
+                                              : 'Adjust quantity',
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
+                              if (canExempt)
+                                PopupMenuItem(
+                                  value: 'exempt',
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.person_off_outlined,
+                                        size: 19,
+                                      ),
+                                      const SizedBox(width: 9),
+                                      Expanded(
+                                        child: Text(
+                                          item.exemptionStatus == null
+                                              ? 'Exempt student from this item'
+                                              : 'Edit exemption request',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ...customActions,
                             ],
                           ),
                   );
@@ -5991,6 +6253,251 @@ class _RequirementsTab extends StatelessWidget {
           onDownloadReceipts: onDownloadReceipts,
           onRefresh: onRefreshHistory,
         ),
+      ],
+    );
+  }
+}
+
+class _ItemAdjustmentHistoryDialog extends StatelessWidget {
+  const _ItemAdjustmentHistoryDialog({
+    required this.item,
+    required this.history,
+  });
+
+  final StudentRequirement item;
+  final Future<List<StudentRequirementAdjustment>> history;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Adjustment history'),
+    scrollable: true,
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(item.name, style: const TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 12),
+          FutureBuilder<List<StudentRequirementAdjustment>>(
+            future: history,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) {
+                return const Text(
+                  'Could not load the adjustment history. Please try again.',
+                );
+              }
+              final adjustments = snapshot.data ?? const [];
+              // The oldest applied quantity change records the requirement
+              // before any of the student's subsequent adjustments.
+              final firstQuantityChange = adjustments.reversed.where((change) {
+                if (change.workflowStatus != null &&
+                    change.workflowStatus !=
+                        StudentSpecificRequirementStatus.active) {
+                  return false;
+                }
+                return switch (change.type) {
+                  RequirementAdjustmentType.increasedQuantity ||
+                  RequirementAdjustmentType.reducedQuantity ||
+                  RequirementAdjustmentType.partialWaiver ||
+                  RequirementAdjustmentType.fullWaiver => true,
+                  _ => false,
+                };
+              }).firstOrNull;
+              final originalQuantity = firstQuantityChange != null
+                  ? firstQuantityChange.previousQuantity
+                  : adjustments.isEmpty && item.quantityAdjusted
+                  ? null
+                  : item.requiredQuantity;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.greenSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Original quantity',
+                                style: TextStyle(
+                                  color: AppColors.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                originalQuantity == null
+                                    ? 'Not recorded'
+                                    : '$originalQuantity ${item.unit}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Icon(
+                            Icons.arrow_forward,
+                            size: 18,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Current quantity',
+                                style: TextStyle(
+                                  color: AppColors.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${item.requiredQuantity} ${item.unit}',
+                                style: const TextStyle(
+                                  color: AppColors.green,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (adjustments.isEmpty) ...[
+                    const SizedBox(height: 12),
+                    const Text('No adjustment history is available.'),
+                  ],
+                  for (final adjustment in adjustments) ...[
+                    const Divider(height: 20),
+                    _ItemAdjustmentHistoryEntry(
+                      adjustment: adjustment,
+                      unit: item.unit,
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Done'),
+      ),
+    ],
+  );
+}
+
+class _ItemAdjustmentHistoryEntry extends StatelessWidget {
+  const _ItemAdjustmentHistoryEntry({
+    required this.adjustment,
+    required this.unit,
+  });
+
+  final StudentRequirementAdjustment adjustment;
+  final String unit;
+
+  @override
+  Widget build(BuildContext context) {
+    final previous = adjustment.previousQuantity;
+    final adjusted = adjustment.adjustedQuantity;
+    final quantity = adjusted == null
+        ? ''
+        : previous == null
+        ? '$adjusted $unit'
+        : '$previous → $adjusted $unit';
+    final title = switch (adjustment.type) {
+      RequirementAdjustmentType.increasedQuantity ||
+      RequirementAdjustmentType.reducedQuantity ||
+      RequirementAdjustmentType.partialWaiver =>
+        quantity.isEmpty ? 'Quantity adjustment' : quantity,
+      RequirementAdjustmentType.fullWaiver => 'Item exemption',
+      RequirementAdjustmentType.dueDateExtension =>
+        'Due date extended to ${_formatDate(adjustment.extendedDueDate)}',
+      RequirementAdjustmentType.cashEquivalent => 'Cash equivalent received',
+    };
+    final (status, color) = switch (adjustment.workflowStatus) {
+      StudentSpecificRequirementStatus.pendingApproval => (
+        'Pending approval',
+        AppColors.amber,
+      ),
+      StudentSpecificRequirementStatus.draft => ('Draft', AppColors.blue),
+      StudentSpecificRequirementStatus.changesRequested => (
+        'Changes requested',
+        AppColors.red,
+      ),
+      StudentSpecificRequirementStatus.active => ('Approved', AppColors.green),
+      StudentSpecificRequirementStatus.inactive => (
+        'Inactive',
+        AppColors.muted,
+      ),
+      null => ('Applied', AppColors.green),
+    };
+    final reason = adjustment.reason.trim();
+    final notes = adjustment.notes.trim();
+    final requested = [
+      if (adjustment.requesterName.isNotEmpty) 'By ${adjustment.requesterName}',
+      if (adjustment.createdAt != null) _formatDate(adjustment.createdAt),
+    ].join(' · ');
+    final reviewed = [
+      if (adjustment.reviewerName.isNotEmpty)
+        '${adjustment.workflowStatus == StudentSpecificRequirementStatus.active ? 'Approved' : 'Reviewed'} by ${adjustment.reviewerName}',
+      if (adjustment.reviewedAt != null) _formatDate(adjustment.reviewedAt),
+    ].join(' · ');
+    const detailStyle = TextStyle(color: AppColors.muted, fontSize: 12);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            _SmallPill(label: status, color: color),
+          ],
+        ),
+        if (adjustment.type == RequirementAdjustmentType.fullWaiver &&
+            quantity.isNotEmpty)
+          Text(quantity),
+        if (reason.isNotEmpty) ...[const SizedBox(height: 5), Text(reason)],
+        if (notes.isNotEmpty && notes != reason) Text(notes),
+        if (adjustment.paymentReference?.isNotEmpty == true)
+          Text('Payment reference ${adjustment.paymentReference}'),
+        if (requested.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Text(requested, style: detailStyle),
+        ],
+        if (reviewed.isNotEmpty)
+          Text(reviewed, style: detailStyle)
+        else if (adjustment.assignedApproverName.isNotEmpty)
+          Text(
+            'Assigned to ${adjustment.assignedApproverName}',
+            style: detailStyle,
+          ),
+        if (adjustment.rejectionReason.isNotEmpty)
+          Text(
+            adjustment.rejectionReason,
+            style: const TextStyle(color: AppColors.red),
+          ),
       ],
     );
   }
@@ -6346,7 +6853,7 @@ class _RequirementPublicationNotice extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              '$itemCount approved ${itemCount == 1 ? 'item is' : 'items are'} waiting to be published. They are not yet active for the student or guardian.',
+              '$itemCount ${itemCount == 1 ? 'item is' : 'items are'} awaiting approval or publication. Collection and quantity adjustments become available when active.',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
@@ -6363,96 +6870,164 @@ class _ItemCollectionDraft {
   final String notes;
 }
 
-class _ExemptStudentItemDialog extends StatefulWidget {
-  const _ExemptStudentItemDialog({
+class _StudentItemChangeDialog extends StatefulWidget {
+  const _StudentItemChangeDialog({
     required this.studentName,
-    required this.itemName,
+    required this.item,
     required this.approvers,
-    this.initialReason = '',
+    required this.quantityChange,
   });
 
   final String studentName;
-  final String itemName;
+  final StudentRequirement item;
   final List<FeeAdjustmentApprover> approvers;
-  final String initialReason;
+  final bool quantityChange;
 
   @override
-  State<_ExemptStudentItemDialog> createState() =>
-      _ExemptStudentItemDialogState();
+  State<_StudentItemChangeDialog> createState() =>
+      _StudentItemChangeDialogState();
 }
 
-class _StudentItemExemptionDraft {
-  const _StudentItemExemptionDraft({
+class _StudentItemChangeDraft {
+  const _StudentItemChangeDraft({
     required this.reason,
     required this.submit,
     this.approverId,
+    this.adjustedQuantity,
   });
   final String reason;
   final bool submit;
   final int? approverId;
+  final int? adjustedQuantity;
 }
 
-class _ExemptStudentItemDialogState extends State<_ExemptStudentItemDialog> {
-  late final _reason = TextEditingController(text: widget.initialReason);
+class _StudentItemChangeDialogState extends State<_StudentItemChangeDialog> {
+  StudentRequirementAdjustment? get _editableAdjustment {
+    final adjustment = widget.item.quantityAdjustment;
+    return adjustment?.workflowStatus ==
+                StudentSpecificRequirementStatus.draft ||
+            adjustment?.workflowStatus ==
+                StudentSpecificRequirementStatus.changesRequested
+        ? adjustment
+        : null;
+  }
+
+  late final _reason = TextEditingController(
+    text: widget.quantityChange
+        ? _editableAdjustment?.reason ?? ''
+        : widget.item.note,
+  );
+  late final _quantity = TextEditingController(
+    text:
+        '${_editableAdjustment?.adjustedQuantity ?? widget.item.requiredQuantity}',
+  );
   int? _approverId;
   String? _error;
+  String? _quantityError;
+  String? _approverError;
 
   @override
   void dispose() {
     _reason.dispose();
+    _quantity.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
+    final quantityChange = widget.quantityChange;
     return AlertDialog(
-      title: const Text('Exempt student from item?'),
+      title: Text(
+        quantityChange ? 'Adjust quantity' : 'Exempt student from item?',
+      ),
+      scrollable: true,
       content: SizedBox(
         width: 500,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '${widget.studentName} will remain responsible for ${widget.itemName} until another authorized person approves this request.',
-              style: const TextStyle(color: AppColors.muted),
-            ),
+            if (quantityChange) ...[
+              Text(
+                '${widget.studentName} · ${item.name}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${item.requiredQuantity} ${item.unit} required · ${item.receivedQuantity} ${item.unit} received',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                key: const Key('student-item-adjustment-quantity'),
+                controller: _quantity,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() => _quantityError = null),
+                decoration: InputDecoration(
+                  labelText: 'New required quantity *',
+                  helperText:
+                      'Enter the total quantity this student should provide.',
+                  errorText: _quantityError,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'The new quantity applies after approval. Items already received count towards it.',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            ] else
+              Text(
+                '${widget.studentName} will remain responsible for ${item.name} until another authorized person approves this request.',
+                style: const TextStyle(color: AppColors.muted),
+              ),
             const SizedBox(height: 12),
-            DropdownButtonFormField<int>(
-              key: const Key('student-item-exemption-approver'),
+            ApproverFormField<int>(
+              key: Key(
+                quantityChange
+                    ? 'student-item-adjustment-approver'
+                    : 'student-item-exemption-approver',
+              ),
               value: _approverId,
               decoration: InputDecoration(
                 labelText: 'Approver',
                 helperText: widget.approvers.isEmpty
                     ? 'No other Administrator or Headmaster is available. You can save a draft.'
                     : 'Required when submitting for approval',
+                errorText: _approverError,
               ),
-              items: widget.approvers
+              options: widget.approvers
                   .map(
-                    (approver) => DropdownMenuItem(
+                    (approver) => ApproverOption(
                       value: approver.id,
-                      child: Text(
-                        '${approver.name} · ${displayRoleName(approver.role)}',
-                      ),
+                      name: approver.name,
+                      role: approver.role,
                     ),
                   )
                   .toList(),
               onChanged: (value) => setState(() {
                 _approverId = value;
-                _error = null;
+                _approverError = null;
               }),
             ),
             const SizedBox(height: 16),
             TextField(
-              key: const Key('student-item-exemption-reason'),
+              key: Key(
+                quantityChange
+                    ? 'student-item-adjustment-reason'
+                    : 'student-item-exemption-reason',
+              ),
               controller: _reason,
-              autofocus: true,
-              maxLength: 1000,
+              autofocus: !quantityChange,
+              maxLength: quantityChange ? 255 : 1000,
               maxLines: 3,
               onChanged: (_) => setState(() => _error = null),
               decoration: InputDecoration(
                 labelText: 'Reason *',
-                hintText: 'Why is this student exempted?',
+                hintText: quantityChange
+                    ? 'Why should the required quantity change?'
+                    : 'Why is this student exempted?',
                 errorText: _error,
               ),
             ),
@@ -6465,12 +7040,20 @@ class _ExemptStudentItemDialogState extends State<_ExemptStudentItemDialog> {
           child: const Text('Cancel'),
         ),
         OutlinedButton(
-          key: const Key('save-student-item-exemption-draft'),
+          key: Key(
+            quantityChange
+                ? 'save-student-item-adjustment-draft'
+                : 'save-student-item-exemption-draft',
+          ),
           onPressed: () => _finish(false),
           child: const Text('Save draft'),
         ),
         FilledButton(
-          key: const Key('confirm-student-item-exemption'),
+          key: Key(
+            quantityChange
+                ? 'confirm-student-item-adjustment'
+                : 'confirm-student-item-exemption',
+          ),
           onPressed: widget.approvers.isEmpty ? null : () => _finish(true),
           child: const Text('Submit for approval'),
         ),
@@ -6479,21 +7062,50 @@ class _ExemptStudentItemDialogState extends State<_ExemptStudentItemDialog> {
   }
 
   void _finish(bool submit) {
+    int? adjustedQuantity;
+    if (widget.quantityChange) {
+      adjustedQuantity = int.tryParse(_quantity.text.trim());
+      if (adjustedQuantity == null ||
+          adjustedQuantity < 1 ||
+          adjustedQuantity > 2147483647) {
+        setState(
+          () => _quantityError =
+              'Enter a positive whole number. Use exemption for zero.',
+        );
+        return;
+      }
+      if (adjustedQuantity < widget.item.receivedQuantity) {
+        setState(
+          () => _quantityError =
+              'At least ${widget.item.receivedQuantity} already received.',
+        );
+        return;
+      }
+      if (adjustedQuantity == widget.item.requiredQuantity) {
+        setState(() => _quantityError = 'Enter a different quantity.');
+        return;
+      }
+    }
     final reason = _reason.text.trim();
     if (reason.isEmpty) {
-      setState(() => _error = 'Enter an exemption reason.');
+      setState(
+        () => _error = widget.quantityChange
+            ? 'Enter a reason for the quantity adjustment.'
+            : 'Enter an exemption reason.',
+      );
       return;
     }
     if (submit && _approverId == null) {
-      setState(() => _error = 'Select an approver before submitting.');
+      setState(() => _approverError = 'Select an approver before submitting.');
       return;
     }
     Navigator.pop(
       context,
-      _StudentItemExemptionDraft(
+      _StudentItemChangeDraft(
         reason: reason,
         submit: submit,
         approverId: _approverId,
+        adjustedQuantity: adjustedQuantity,
       ),
     );
   }
@@ -7189,19 +7801,21 @@ class _DetailListRow extends StatelessWidget {
   const _DetailListRow({
     required this.title,
     required this.subtitle,
-    required this.trailing,
-    required this.color,
+    this.trailing,
+    this.color = AppColors.muted,
     this.badge,
     this.badgeColor,
+    this.subtitleAction,
     this.action,
   });
 
   final String title;
   final String subtitle;
-  final String trailing;
+  final String? trailing;
   final Color color;
   final String? badge;
   final Color? badgeColor;
+  final Widget? subtitleAction;
   final Widget? action;
 
   @override
@@ -7234,32 +7848,43 @@ class _DetailListRow extends StatelessWidget {
                     ],
                   ],
                 ),
-                if (subtitle.isNotEmpty) ...[
+                if (subtitle.isNotEmpty || subtitleAction != null) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(color: AppColors.muted),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          style: const TextStyle(color: AppColors.muted),
+                        ),
+                      if (subtitleAction != null) subtitleAction!,
+                    ],
                   ),
                 ],
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              trailing,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
+          if (trailing case final value?) ...[
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                value,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
-          ),
+          ],
           if (action != null) ...[const SizedBox(width: 4), action!],
         ],
       ),
@@ -7401,12 +8026,20 @@ String _requirementStatusLabel(StudentRequirementStatus status) =>
 
 String _requirementsSummary(EnrolledStudent student) {
   if (student.requirementsTotal == 0) return 'Not configured';
-  final awaiting = student.requirementsAwaitingPublication;
-  if (awaiting == student.requirementsTotal) {
-    return '$awaiting awaiting publication';
-  }
-  final activeTotal = student.requirementsTotal - awaiting;
+  final awaiting = student.requirementsPendingActivation;
+  final activeTotal = student.activeRequirementsTotal;
+  if (activeTotal == 0)
+    return awaiting > 0
+        ? _pendingRequirementsLabel(student)
+        : 'No active requirements';
   return '${student.requirementsCompleted}/$activeTotal complete';
+}
+
+String _pendingRequirementsLabel(EnrolledStudent student) {
+  final pending = student.requirementsPendingActivation;
+  return pending == student.requirementsAwaitingPublication
+      ? '$pending awaiting publication'
+      : '$pending pending';
 }
 
 String _formatDate(DateTime? value) {
@@ -7428,7 +8061,10 @@ String _formatDate(DateTime? value) {
   return '${value.day} ${months[value.month - 1]} ${value.year}';
 }
 
-String _money(double value) => 'GH\u20b5 ${value.abs().toStringAsFixed(0)}';
+String _money(double value) {
+  final amount = value.abs();
+  return 'GH\u20b5 ${amount.toStringAsFixed(amount % 1 == 0 ? 0 : 2)}';
+}
 
 String _projectedMoney(double value) =>
     value < 0 ? '-${_money(value)}' : _money(value);
@@ -7491,14 +8127,14 @@ Color _paymentStatusColor(String status) => switch (status.toUpperCase()) {
 String _reversalStatusLabel(String status) => switch (status.toUpperCase()) {
   'DRAFT' => 'Draft',
   'PENDING' || 'PENDING_APPROVAL' => 'Pending approval',
-  'APPROVED' => 'Reversed',
+  'APPROVED' => 'Approved',
   'REJECTED' => 'Rejected',
   'WITHDRAWN' || 'CANCELLED' => 'Withdrawn',
   _ => status.trim().isEmpty ? 'Recorded' : status,
 };
 
 Color _reversalStatusColor(String status) => switch (status.toUpperCase()) {
-  'APPROVED' => AppColors.red,
+  'APPROVED' => AppColors.green,
   'PENDING' || 'PENDING_APPROVAL' => AppColors.amber,
   'REJECTED' => AppColors.red,
   _ => AppColors.muted,
@@ -7507,6 +8143,7 @@ Color _reversalStatusColor(String status) => switch (status.toUpperCase()) {
 String _studentAdjustmentActionLabel(_StudentAdjustmentAction action) =>
     switch (action) {
       _StudentAdjustmentAction.edit => 'Edit',
+      _StudentAdjustmentAction.cancel => 'Cancel adjustment',
       _StudentAdjustmentAction.delete => 'Delete',
       _StudentAdjustmentAction.submit => 'Submit for approval',
       _StudentAdjustmentAction.withdraw => 'Move to draft',

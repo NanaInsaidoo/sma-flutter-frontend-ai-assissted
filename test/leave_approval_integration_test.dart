@@ -13,6 +13,7 @@ import 'package:school_management_app/src/theme/app_theme.dart';
 class _Fixture {
   bool requester = false, conflict = false, legacyCancel = false;
   String status = 'PENDING_APPROVAL';
+  String? periodStatus;
   int version = 2, inboxReads = 0, detailReads = 0;
   int total = 1;
   final listQueries = <Map<String, String>>[];
@@ -34,6 +35,7 @@ class _Fixture {
     'notes': 'Lesson coverage arranged',
     'attachmentName': 'support.pdf',
     'status': status,
+    'periodStatus': status == 'APPROVED' ? periodStatus : null,
     'canReview': !requester && status == 'PENDING_APPROVAL',
     'canEdit': false,
     'canCancel': legacyCancel,
@@ -55,8 +57,7 @@ class _Fixture {
   late final client = MockClient((request) async {
     final path = request.url.path;
     Object response;
-    if (path.endsWith('/approvals')) {
-      inboxReads++;
+    if (path.endsWith('/approvals') || path.endsWith('/approvals/history')) {
       final item = {
         'key': 'STAFF_LEAVE:42',
         'type': 'STAFF_LEAVE',
@@ -73,6 +74,17 @@ class _Fixture {
         'canReject': !requester && status == 'PENDING_APPROVAL',
         'canWithdraw': false,
       };
+      if (path.endsWith('/history')) {
+        return http.Response(
+          jsonEncode({
+            'terms': [],
+            'items': status == 'PENDING_APPROVAL' ? [] : [item],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      inboxReads++;
       response = {
         'myApprovals': requester ? [] : [item],
         'myRequests': requester ? [item] : [],
@@ -122,9 +134,13 @@ class _Fixture {
       listQueries.add(request.url.queryParameters);
       filters.add(request.url.queryParameters['status']);
       final filter = filters.last;
+      final period = request.url.queryParameters['periodStatus'];
+      final matches =
+          (filter == null || filter == status) &&
+          (period == null || period == detail['periodStatus']);
       response = {
-        'items': filter == null || filter == status ? [detail] : [],
-        'total': filter == null || filter == status ? total : 0,
+        'items': matches ? [detail] : [],
+        'total': matches ? total : 0,
         'counts': {for (final s in leaveStatuses) s: s == status ? 1 : 0},
       };
     } else {
@@ -220,6 +236,9 @@ void main() {
       expect(f.detailReads, 1);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
+      expect(find.text('Leave · Ama Teacher'), findsNothing);
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
       expect(find.text('Leave · Ama Teacher'), findsOneWidget);
       await tester.tap(find.text('Leave · Ama Teacher'));
       await tester.pumpAndSettle();
@@ -314,7 +333,7 @@ void main() {
         for (final s in ['PENDING_APPROVAL', 'APPROVED', 'ON_LEAVE']) {
           expect(find.byKey(ValueKey('leave-status-$s')), findsOneWidget);
         }
-        final statusFilter = find.byType(DropdownButtonFormField<String>);
+        final statusFilter = find.byKey(const ValueKey('leave-status-filter'));
         await tester.ensureVisible(statusFilter);
         await tester.tap(statusFilter);
         await tester.pumpAndSettle();
@@ -337,7 +356,7 @@ void main() {
         expect(find.text('Leave request #42'), findsOneWidget);
         expect(find.text('Approve'), findsOneWidget);
         expect(
-          find.text('4 Jan 2027 – 6 Jan 2027 · 3 calendar days'),
+          find.text('4 Jan 2027 – 6 Jan 2027 · 3 leave days'),
           findsOneWidget,
         );
       },
@@ -408,6 +427,7 @@ void main() {
         'endDate',
         'days',
         'status',
+        'periodStatus',
         'createdAt',
       ];
       for (var i = 0; i < fields.length; i++) {
@@ -450,6 +470,69 @@ void main() {
       expect(f.listQueries.last['sortBy'], 'days');
     },
   );
+  testWidgets(
+    'management filters leave by period across the table and calendar',
+    (tester) async {
+      final f = _Fixture()
+        ..status = 'APPROVED'
+        ..periodStatus = 'UPCOMING'
+        ..total = 30;
+      await _show(tester, LeaveManagementScreen(api: f.leave));
+      final periodFilter = find.byKey(const ValueKey('leave-period-filter'));
+      final periodHeader = find.byKey(
+        const ValueKey('leave-sort-periodStatus'),
+      );
+      expect(periodHeader, findsOneWidget);
+      final next = find.byTooltip('Next page');
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(f.listQueries.last['page'], '1');
+
+      Future<void> selectPeriod(String label) async {
+        await tester.ensureVisible(periodFilter);
+        await tester.tap(periodFilter);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await selectPeriod('Upcoming');
+      expect(f.listQueries.last['periodStatus'], 'UPCOMING');
+      expect(f.listQueries.last['page'], '0');
+      expect(find.byKey(const ValueKey('leave-request-42')), findsOneWidget);
+      await tester.ensureVisible(periodHeader);
+      await tester.tap(periodHeader);
+      await tester.pumpAndSettle();
+      expect(f.listQueries.last['sortBy'], 'periodStatus');
+      expect(f.listQueries.last['periodStatus'], 'UPCOMING');
+
+      await selectPeriod('Ongoing');
+      expect(f.listQueries.last['periodStatus'], 'ONGOING');
+      expect(find.byKey(const ValueKey('leave-request-42')), findsNothing);
+      await selectPeriod('Past');
+      expect(f.listQueries.last['periodStatus'], 'PAST');
+      await selectPeriod('All periods');
+      expect(f.listQueries.last.containsKey('periodStatus'), isFalse);
+      expect(find.byKey(const ValueKey('leave-request-42')), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('leave-status-APPROVED')),
+      );
+      await tester.tap(find.byKey(const ValueKey('leave-status-APPROVED')));
+      await tester.pumpAndSettle();
+      await selectPeriod('Upcoming');
+      expect(f.listQueries.last['status'], 'APPROVED');
+      expect(f.listQueries.last['periodStatus'], 'UPCOMING');
+      f.total = 1;
+      await tester.ensureVisible(find.text('Calendar'));
+      await tester.tap(find.text('Calendar'));
+      await tester.pumpAndSettle();
+      expect(f.listQueries.last['periodStatus'], 'UPCOMING');
+      expect(f.listQueries.last['status'], 'APPROVED');
+      expect(f.listQueries.last['from'], isNotNull);
+    },
+  );
   test('leave dates use month names and preserve calendar dates', () {
     expect(formatLeaveDate('2026-08-31'), '31 Aug 2026');
     expect(formatLeaveDate([2026, 9, 24]), '24 Sep 2026');
@@ -462,6 +545,13 @@ void main() {
       formatLeaveSummaryDates('Annual leave · 2026-12-31 – 2027-01-02'),
       'Annual leave · 31 Dec 2026 – 2 Jan 2027',
     );
+  });
+  test('leave days count Monday through Friday, including both endpoints', () {
+    expect(countLeaveDays(DateTime(2026, 12, 24), DateTime(2026, 12, 28)), 3);
+    expect(countLeaveDays(DateTime(2026, 12, 26), DateTime(2026, 12, 27)), 0);
+    expect(countLeaveDays(DateTime(2026, 12, 28), DateTime(2026, 12, 28)), 1);
+    expect(countLeaveDays(DateTime(2026, 12, 30), DateTime(2027, 1, 2)), 3);
+    expect(formatLeaveDayCount(1), '1 leave day');
   });
   testWidgets('leave history displays readable event and snapshot dates', (
     tester,
@@ -497,7 +587,7 @@ void main() {
         find.byKey(const ValueKey('leave-status-CANCELLED')),
         findsNothing,
       );
-      final statusFilter = find.byType(DropdownButtonFormField<String>);
+      final statusFilter = find.byKey(const ValueKey('leave-status-filter'));
       await tester.tap(statusFilter);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancelled').last);

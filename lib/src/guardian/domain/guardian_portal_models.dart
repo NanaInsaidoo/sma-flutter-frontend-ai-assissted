@@ -11,6 +11,7 @@ class GuardianPortalSnapshot {
     required this.totalBalance,
     required this.children,
     required this.calendarEvents,
+    this.feeNotifications = const [],
   });
 
   final String guardianName;
@@ -24,6 +25,9 @@ class GuardianPortalSnapshot {
   final double totalBalance;
   final List<GuardianChildSummary> children;
   final List<GuardianCalendarEvent> calendarEvents;
+  final List<GuardianFeeNotification> feeNotifications;
+  int get unreadFeeNotifications =>
+      feeNotifications.where((notice) => notice.unread).length;
 
   factory GuardianPortalSnapshot.fromJson(Map<String, dynamic> json) {
     return GuardianPortalSnapshot(
@@ -39,11 +43,59 @@ class GuardianPortalSnapshot {
       children: _list(json['children'])
           .map((item) => GuardianChildSummary.fromJson(_map(item)))
           .toList(growable: false),
+      feeNotifications: _list(json['feeNotifications'])
+          .map((item) => GuardianFeeNotification.fromJson(_map(item)))
+          .toList(growable: false),
       calendarEvents: _list(json['calendarEvents'])
           .map((item) => GuardianCalendarEvent.fromJson(_map(item)))
           .toList(growable: false),
     );
   }
+}
+
+class GuardianFeeNotification {
+  GuardianFeeNotification.fromJson(Map<String, dynamic> json)
+    : id = _integer(json['id']),
+      title = _text(json['title']),
+      createdAt = _dateText(json['createdAt']),
+      readAt = _dateText(json['readAt']),
+      changes = _list(json['changes'])
+          .map((item) => GuardianFeeChange.fromJson(_map(item)))
+          .toList(growable: false);
+
+  final int id;
+  final String title, createdAt, readAt;
+  final List<GuardianFeeChange> changes;
+  bool get unread => readAt.isEmpty;
+}
+
+class GuardianFeeChange {
+  GuardianFeeChange.fromJson(Map<String, dynamic> json)
+    : studentId = _text(json['studentId']),
+      studentName = _text(json['studentName']),
+      discountName = _text(json['discountName']),
+      adjustmentType = _text(json['adjustmentType']).toUpperCase(),
+      academicTermId = _integer(json['academicTermId']),
+      termLabel = _text(json['termLabel']),
+      previousDiscount = _number(json['previousDiscount']),
+      currentDiscount = _number(json['currentDiscount']),
+      previousPayable = _number(json['previousPayable']),
+      currentPayable = _number(json['currentPayable']),
+      paid = _number(json['paid']),
+      previousBalance = _number(json['previousBalance']),
+      currentBalance = _number(json['currentBalance']);
+
+  final String studentId, studentName, discountName, termLabel, adjustmentType;
+  String get adjustmentLabel =>
+      adjustmentType == 'SURCHARGE' ? 'Surcharge' : 'Discount';
+  final int academicTermId;
+  final double previousDiscount,
+      currentDiscount,
+      previousPayable,
+      currentPayable,
+      paid,
+      previousBalance,
+      currentBalance;
 }
 
 class GuardianCalendarEvent {

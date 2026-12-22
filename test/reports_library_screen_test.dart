@@ -110,11 +110,29 @@ class _FakeReports implements ManagementReportRepository, DataExportRepository {
             code: 'FEES_PAYMENTS',
             label: 'Fees and payments',
             description: 'Obligations, receipts and allocations',
+            exports: [
+              DataExportFile(
+                code: 'fee-payments.csv',
+                fileName: 'fee-payments.csv',
+                label: 'Fee-payment receipts',
+                description: 'One row for every payment received.',
+                fields: ['receipt_number', 'payment_date', 'amount'],
+              ),
+            ],
           ),
           DataExportDataset(
             code: 'STUDENT_ATTENDANCE',
             label: 'Student attendance',
             description: 'One row per recorded mark',
+            exports: [
+              DataExportFile(
+                code: 'student-attendance-marks.csv',
+                fileName: 'student-attendance-marks.csv',
+                label: 'Daily student attendance',
+                description: 'One student attendance mark for one date.',
+                fields: ['student_id', 'attendance_date', 'status'],
+              ),
+            ],
           ),
         ],
         terms: [
@@ -174,7 +192,7 @@ class _FakeReports implements ManagementReportRepository, DataExportRepository {
     exports = [
       DataExportHistoryItem(
         id: 9,
-        fileName: 'school-analysis-data.zip',
+        fileName: 'fee-payments-20261015.csv',
         datasets: request.datasets,
         rowCount: 42,
         anonymized: request.anonymized,
@@ -183,8 +201,8 @@ class _FakeReports implements ManagementReportRepository, DataExportRepository {
       ),
     ];
     return const DataExportDownload(
-      fileName: 'school-analysis-data.zip',
-      bytes: [80, 75, 3, 4],
+      fileName: 'fee-payments-20261015.csv',
+      bytes: [105, 100, 44, 97, 109, 111, 117, 110, 116],
     );
   }
 
@@ -299,9 +317,7 @@ void main() {
     expect(reports.downloads, contains('SMA-001:1:HEADMASTER'));
   });
 
-  testWidgets('builds, reviews and generates a filtered raw data export', (
-    tester,
-  ) async {
+  testWidgets('downloads one specific CSV directly', (tester) async {
     size(tester);
     await tester.pumpWidget(buildScreen());
     await tester.pumpAndSettle();
@@ -309,42 +325,38 @@ void main() {
     await tester.tap(find.text('Data exports'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('data-exports-panel')), findsOneWidget);
-    expect(find.text('Raw data for further analysis'), findsOneWidget);
+    expect(
+      find.text('Download recorded data for further analysis'),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.byKey(const ValueKey('create-data-export')));
+    final feesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(feesArea);
+    await tester.tap(feesArea);
     await tester.pumpAndSettle();
     await tester.ensureVisible(
-      find.byKey(const ValueKey('data-export-dataset-FEES_PAYMENTS')),
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
     );
     await tester.tap(
-      find.byKey(const ValueKey('data-export-dataset-FEES_PAYMENTS')),
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
     );
-    await tester.tap(find.byKey(const ValueKey('data-export-more-filters')));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('JHS 2 - Section 1'));
-    await tester.tap(find.text('JHS 2 - Section 1'));
-    await tester.tap(find.text('Mobile Money'));
-    await tester.tap(find.text('Completed'));
 
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('review-data-export')),
-    );
-    await tester.tap(find.byKey(const ValueKey('review-data-export')));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('42 estimated records'), findsOneWidget);
     expect(reports.dataExportRequests.single.termIds, [2]);
-    expect(reports.dataExportRequests.single.classIds, [7]);
-    expect(reports.dataExportRequests.single.paymentMethodIds, [3]);
-    expect(reports.dataExportRequests.single.statuses, ['COMPLETED']);
-
-    await tester.tap(find.byKey(const ValueKey('generate-data-export')));
-    await tester.pumpAndSettle();
-    expect(reports.dataExportRequests, hasLength(2));
-    expect(find.text('school-analysis-data.zip'), findsOneWidget);
-    expect(find.textContaining('42 records'), findsOneWidget);
+    expect(reports.dataExportRequests.single.allAvailable, isFalse);
+    expect(reports.dataExportRequests.single.datasets, ['FEES_PAYMENTS']);
+    expect(reports.dataExportRequests.single.exportFile, 'fee-payments.csv');
+    expect(reports.dataExportRequests.single.classIds, isEmpty);
+    expect(reports.dataExportRequests.single.statuses, isEmpty);
+    expect(reports.dataExportRequests.single.anonymized, isFalse);
+    expect(find.text('Names and personal details'), findsNothing);
+    expect(find.text('Check records'), findsNothing);
+    expect(find.text('Recent CSV downloads'), findsNothing);
   });
 
-  testWidgets('requires at least one raw data area before review', (
+  testWidgets('uses the selected period for a direct CSV download', (
     tester,
   ) async {
     size(tester);
@@ -352,15 +364,101 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Data exports'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('create-data-export')));
+
+    await tester.tap(find.byKey(const ValueKey('data-export-term-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('First Term').last);
+    await tester.pumpAndSettle();
+    final mobileFeesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(mobileFeesArea);
+    await tester.tap(mobileFeesArea);
     await tester.pumpAndSettle();
     await tester.ensureVisible(
-      find.byKey(const ValueKey('review-data-export')),
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
     );
-    await tester.tap(find.byKey(const ValueKey('review-data-export')));
-    await tester.pump();
-    expect(find.text('Select at least one data area.'), findsOneWidget);
-    expect(reports.dataExportRequests, isEmpty);
+    await tester.tap(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.termIds, [1]);
+  });
+
+  testWidgets('accepts typed dates for a direct CSV download', (tester) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('data-export-term-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom date range').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('data-export-start-date')),
+      '01/10/2026',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('data-export-end-date')),
+      '31/10/2026',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.startDate, DateTime(2026, 10, 1));
+    expect(reports.dataExportRequests.single.endDate, DateTime(2026, 10, 31));
+  });
+
+  testWidgets('searches CSV downloads across all categories', (tester) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+
+    final search = find.byKey(const ValueKey('data-export-search'));
+    await tester.ensureVisible(search);
+    await tester.enterText(search, 'attendance');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('data-export-search-results')),
+      findsOneWidget,
+    );
+    expect(find.text('Daily student attendance'), findsOneWidget);
+    expect(find.text('Fee-payment receipts'), findsNothing);
+
+    await tester.ensureVisible(
+      find.byKey(
+        const ValueKey('select-data-export-student-attendance-marks.csv'),
+      ),
+    );
+    await tester.tap(
+      find.byKey(
+        const ValueKey('select-data-export-student-attendance-marks.csv'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.datasets, ['STUDENT_ATTENDANCE']);
+    expect(find.text('Close'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('clear-data-export-filters')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('data-export-search-results')),
+      findsNothing,
+    );
+    expect(find.text('Fee-payment receipts'), findsOneWidget);
   });
 
   testWidgets('teachers do not see the school-wide raw data export workspace', (
@@ -374,7 +472,7 @@ void main() {
     expect(find.byKey(const ValueKey('data-exports-panel')), findsNothing);
   });
 
-  testWidgets('raw data export builder remains usable on a phone', (
+  testWidgets('direct raw data exports remain usable on a phone', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(360, 800);
@@ -395,10 +493,23 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey('create-data-export')));
+    final mobileFeesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(mobileFeesArea);
+    await tester.tap(mobileFeesArea);
     await tester.pumpAndSettle();
-
-    expect(find.byKey(const ValueKey('data-export-builder')), findsOneWidget);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    expect(
+      find.byKey(const ValueKey('data-export-filter-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

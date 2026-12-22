@@ -851,6 +851,7 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Event name *',
                     ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => (value ?? '').trim().isEmpty
                         ? 'Enter an event name.'
                         : (value ?? '').trim().length > 150
@@ -885,6 +886,7 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
                           ? 'Reason *'
                           : 'Reason / description',
                     ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) =>
                         classOnly && (value ?? '').trim().isEmpty
                         ? 'Enter a reason.'
@@ -2447,114 +2449,30 @@ class _StreamAttendanceTabState extends State<_StreamAttendanceTab> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.greenSoft,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(
-                      Icons.event_available_outlined,
-                      color: AppColors.green,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            day.classOnlyNonSchoolDay
-                                ? 'Class only'
-                                : 'Whole school',
-                            style: const TextStyle(
-                              color: Color(0xFF006B61),
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            day.classOnlyNonSchoolDay
-                                ? widget.streamName
-                                : 'All classes and staff',
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(_attendanceDate(day.date)),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+              Text(
+                day.classOnlyNonSchoolDay
+                    ? '${_attendanceDate(day.date)} has been marked as a non-school day for ${widget.streamName} only. Attendance is not required.'
+                    : '${_attendanceDate(day.date)} has been marked as a non-school day for the whole school. Attendance is not required.',
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               const Text(
                 'Reason',
-                style: TextStyle(fontWeight: FontWeight.w700),
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
-              const SizedBox(height: 6),
-              if (showEventName)
-                Text(
-                  eventName,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              if (reason.isNotEmpty) ...[
-                if (showEventName) const SizedBox(height: 4),
-                Text(reason),
-              ] else if (!showEventName)
-                const Text(
-                  'No reason recorded',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-              const Divider(height: 32, color: AppColors.border),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const CircleAvatar(
-                    radius: 19,
-                    backgroundColor: AppColors.background,
-                    child: Icon(
-                      Icons.person_outline,
-                      color: AppColors.muted,
-                      size: 21,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Recorded by',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          day.recordedBy.isEmpty
-                              ? 'Name unavailable'
-                              : day.recordedBy,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        if (day.recordedAt != null) ...[
-                          const SizedBox(height: 3),
-                          Text(
-                            'Recorded ${_attendanceDate(day.recordedAt!)}',
-                            style: const TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 4),
+              Text(
+                !showEventName && reason.isEmpty
+                    ? 'No reason recorded'
+                    : [
+                        if (showEventName) eventName,
+                        if (reason.isNotEmpty) reason,
+                      ].join('\n'),
+              ),
+              const Divider(height: 28, color: AppColors.border),
+              Text(
+                'Recorded by ${day.recordedBy.trim().isEmpty ? 'Unknown user' : day.recordedBy.trim()}'
+                '${day.recordedAt == null ? '' : ' on ${_attendanceDate(day.recordedAt!)}'}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
               ),
             ],
           ),

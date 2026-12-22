@@ -639,7 +639,9 @@ void main() {
         find.byKey(const ValueKey('evaluation-correction-approver')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('Adjoa Mensah').last);
+      final approver = find.widgetWithText(RadioListTile<String>, 'Adjoa Mensah');
+      await tester.ensureVisible(approver);
+      await tester.tap(approver);
       await tester.enterText(
         find.byKey(const ValueKey('evaluation-correction-reason')),
         'Verified against the final signed review.',
@@ -1546,7 +1548,9 @@ void main() {
         find.byKey(const ValueKey('evaluation-correction-approver')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('Adjoa Mensah').last);
+      final approver = find.widgetWithText(RadioListTile<String>, 'Adjoa Mensah');
+      await tester.ensureVisible(approver);
+      await tester.tap(approver);
       await tester.enterText(
         find.byKey(const ValueKey('evaluation-correction-reason')),
         'Corrected from the signed observation record.',

@@ -8,6 +8,144 @@ import 'package:school_management_app/src/fees/data/fee_api_client.dart';
 import 'package:school_management_app/src/fees/presentation/fee_structure_workflow_content.dart';
 
 void main() {
+  for (final (label, userId, creatorOwned) in [
+    ('assigned approver', 8, false),
+    ('requester', 7, true),
+    ('other viewer', 9, false),
+  ]) {
+    testWidgets('Stream Fees approval for the $label', (tester) async {
+      tester.view.physicalSize = const Size(1440, 1100);
+      tester.view.devicePixelRatio = 1;
+      // Let the test font's wider glyphs fit within the status column.
+      tester.platformDispatcher.textScaleFactorTestValue = .75;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      var approvalCalls = 0;
+      var workflowRefreshes = 0;
+      Map<String, Object?> structure() => {
+        'structureId': 41,
+        'streamId': 33,
+        'status': approvalCalls == 0 ? 'PENDING_APPROVAL' : 'APPROVED',
+        'assignedApproverId': 8,
+        'assignedApproverName': 'Akosua Owusu',
+        'updatedAt': [2026, 12, 12, 1, 11, 46, 99598000],
+        'creatorOwned': creatorOwned,
+        'totalPerTerm': 100,
+        'feeItems': [
+          {
+            'itemId': 50,
+            'feeName': 'Activities Fee',
+            'amount': 100,
+            'active': true,
+          },
+        ],
+      };
+
+      final api = FeeApiClient(
+        accessToken: 'token',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/all-streams')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'streamId': 33,
+                  'streamName': 'Stream A',
+                  'gradeLevelId': 12,
+                  'gradeLevelName': 'Basic 6',
+                  'isActive': true,
+                },
+                {
+                  'streamId': 34,
+                  'streamName': 'Stream B',
+                  'gradeLevelId': 12,
+                  'gradeLevelName': 'Basic 6',
+                  'isActive': true,
+                },
+              ]),
+              200,
+            );
+          }
+          if (path.endsWith('/fee-structures/41/approve')) {
+            expect(request.method, 'POST');
+            expect(
+              request.url.queryParameters['expectedUpdatedAt'],
+              '2026-12-12T01:11:46.099598000',
+            );
+            approvalCalls++;
+            return http.Response(jsonEncode(structure()), 200);
+          }
+          if (path.endsWith('/fee-structures')) {
+            return http.Response(jsonEncode([structure()]), 200);
+          }
+          if (path.endsWith('/fee-structures/workflow-summary')) {
+            return http.Response('{}', 200);
+          }
+          if (path.endsWith('/fee-master') || path.endsWith('/approvers')) {
+            return http.Response('[]', 200);
+          }
+          fail('Unexpected request: ${request.method} $path');
+        }),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FeeStructureWorkflowContent(
+                api: api,
+                customSchoolId: 'SCH-001',
+                termId: 44,
+                termName: 'First Term',
+                currentUserId: userId,
+                money: (amount) => 'GH₵${amount.toStringAsFixed(0)}',
+                onChanged: () async {
+                  workflowRefreshes++;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final inactiveLabel = find.text('Fees not active');
+      final inactivePill = find
+          .ancestor(
+            of: inactiveLabel,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Container && widget.decoration is BoxDecoration,
+            ),
+          )
+          .first;
+      final labelWidth = tester
+          .renderObject<RenderBox>(inactiveLabel)
+          .getMaxIntrinsicWidth(double.infinity);
+      expect(tester.getSize(inactivePill).width, closeTo(labelWidth + 20, .01));
+
+      await tester.tap(find.text('Stream A'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Proposed fees'), findsOneWidget);
+      final approve = find.text('Approve');
+      if (userId == 8) {
+        expect(approve, findsOneWidget);
+        await tester.tap(approve);
+        await tester.pumpAndSettle();
+        expect(approvalCalls, 1);
+        expect(workflowRefreshes, 1);
+        expect(find.text('Stream Fees'), findsOneWidget);
+        expect(approve, findsNothing);
+        expect(find.text('Publish'), findsOneWidget);
+      } else {
+        expect(approve, findsNothing);
+        expect(approvalCalls, 0);
+      }
+    });
+  }
+
   testWidgets('approver is selected in a modal only after submit is pressed', (
     tester,
   ) async {
@@ -132,7 +270,7 @@ void main() {
   });
 
   testWidgets(
-    'fee revision separates published fees and opens a publication review',
+    'fee revision leads with changes and keeps published details available',
     (tester) async {
       tester.view.physicalSize = const Size(1440, 1100);
       tester.view.devicePixelRatio = 1;
@@ -198,6 +336,7 @@ void main() {
                   'totalPerTerm': 650,
                   'hasPublishedVersion': true,
                   'creatorOwned': true,
+                  'revisionReason': 'Adjust term transport fees',
                   'feeItems': [
                     {
                       'itemId': 501,
@@ -267,20 +406,25 @@ void main() {
 
       await tester.tap(find.text('Stream A'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('published-fees-section')), findsOneWidget);
-      expect(find.byKey(const Key('working-fees-section')), findsOneWidget);
-      expect(find.text('CURRENTLY PUBLISHED FEES'), findsOneWidget);
-      expect(find.text('CHANGES IN PROGRESS'), findsOneWidget);
+      final changes = find.byKey(const Key('working-fees-section'));
+      final published = find.text('View published fees');
+      expect(
+        tester.getTopLeft(changes).dy,
+        lessThan(tester.getTopLeft(published).dy),
+      );
+      expect(find.text('Proposed changes'), findsOneWidget);
+      expect(find.text('GH₵500 → GH₵550'), findsOneWidget);
+      expect(find.text('GH₵550 → GH₵650'), findsOneWidget);
+      expect(find.text('Adjust term transport fees'), findsOneWidget);
       expect(find.text('NEW FEE'), findsOneWidget);
       expect(find.text('REMOVING'), findsOneWidget);
+      expect(find.text('Tuition Fee'), findsOneWidget);
+      expect(find.text('Added 20 Aug 2026 by Kofi Nketia'), findsNothing);
+
+      await tester.tap(published);
+      await tester.pumpAndSettle();
+      expect(find.text('Tuition Fee'), findsNWidgets(2));
       expect(find.text('Added 20 Aug 2026 by Kofi Nketia'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('working-fees-section')),
-          matching: find.text('Publish'),
-        ),
-        findsOneWidget,
-      );
 
       await tester.tap(find.text('Publish'));
       await tester.pumpAndSettle();

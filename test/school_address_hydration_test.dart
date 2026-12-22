@@ -7,6 +7,45 @@ import 'package:school_management_app/src/platform/presentation/school_creation_
 import 'support/fake_platform_repository.dart';
 
 void main() {
+  testWidgets('fee approvals note does not block school onboarding', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SchoolCreationScreen(
+            accessToken: 'preview',
+            onRefreshAccessToken: () async => null,
+            repository: _AddressRepository(),
+            existingSchool: _school,
+            initialStep: 8,
+            initialLookups: _addressLookups,
+            initialRecord: _addressRecord,
+            onBack: () {},
+            onCreated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Set up two users for fee approvals'), findsOneWidget);
+    expect(find.textContaining('invite the second user later'), findsOneWidget);
+    final confirm = find.textContaining('I confirm that all the information');
+    await tester.ensureVisible(confirm);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('School submitted successfully'), findsOneWidget);
+    await tester.tap(find.text('Back to Schools'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('hydrates the live district and address response', (
     tester,
   ) async {
@@ -294,61 +333,69 @@ void main() {
     },
   );
 
-  testWidgets('education level replaces the redundant school category', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1400, 1000));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final repository = _BasicInfoRepository();
+  testWidgets(
+    'school categories allow multiple selections alongside education level',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repository = _BasicInfoRepository();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SchoolCreationScreen(
-            accessToken: 'preview',
-            onRefreshAccessToken: () async => null,
-            repository: repository,
-            existingSchool: _school,
-            initialStep: 0,
-            singleStepEdit: true,
-            initialLookups: _basicInfoLookups,
-            lookupLoader: () async => _basicInfoLookups,
-            initialRecord: _basicInfoRecord,
-            onBack: () {},
-            onCreated: () {},
-            onStepUpdated: () async {},
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SchoolCreationScreen(
+              accessToken: 'preview',
+              onRefreshAccessToken: () async => null,
+              repository: repository,
+              existingSchool: _school,
+              initialStep: 0,
+              singleStepEdit: true,
+              initialLookups: _basicInfoLookups,
+              lookupLoader: () async => _basicInfoLookups,
+              initialRecord: _basicInfoRecord,
+              onBack: () {},
+              onCreated: () {},
+              onStepUpdated: () async {},
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(find.text('School category'), findsNothing);
-    expect(find.text('Education level'), findsOneWidget);
-    expect(find.text('Junior High'), findsOneWidget);
-    final mottoField = tester.widget<TextField>(
-      find.descendant(
-        of: find.byKey(const ValueKey('school-motto')),
-        matching: find.byType(TextField),
-      ),
-    );
-    expect(mottoField.minLines, 2);
-    expect(mottoField.maxLines, 4);
-    expect(mottoField.maxLength, 160);
+      expect(find.text('School categories'), findsOneWidget);
+      expect(find.text('Education level'), findsOneWidget);
+      expect(find.text('Junior High'), findsOneWidget);
+      final mottoField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byKey(const ValueKey('school-motto')),
+          matching: find.byType(TextField),
+        ),
+      );
+      expect(mottoField.minLines, 2);
+      expect(mottoField.maxLines, 4);
+      expect(mottoField.maxLength, 160);
 
-    await tester.tap(find.text('Junior High'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Primary').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Save Changes'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Junior High'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Primary').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('school-category-Primary')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save Changes'));
+      await tester.pumpAndSettle();
 
-    expect(repository.savedDraft, isNotNull);
-    expect(repository.savedDraft!.educationLevel, 'Primary');
-    expect(repository.savedDraft!.educationLevelId, 2);
-    expect(repository.savedDraft!.schoolType, 'Primary');
-    expect(repository.savedDraft!.schoolTypeId, 2);
-  });
+      expect(repository.savedDraft, isNotNull);
+      expect(repository.savedDraft!.educationLevel, 'Primary');
+      expect(repository.savedDraft!.educationLevelId, 2);
+      expect(repository.savedDraft!.schoolType, 'Primary');
+      expect(repository.savedDraft!.schoolTypeId, 2);
+      expect(repository.savedDraft!.schoolCategories, [
+        'Primary',
+        'Junior High School',
+      ]);
+      expect(repository.savedDraft!.schoolCategoryIds, [2, 3]);
+    },
+  );
 
   testWidgets('social welfare step can be saved without any details', (
     tester,

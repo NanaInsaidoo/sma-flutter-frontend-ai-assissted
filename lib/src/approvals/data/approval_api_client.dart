@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../config/api_config.dart';
+import '../../fees/data/fee_api_client.dart';
+import '../../fees/domain/waiver_application_models.dart';
 import '../domain/approval_models.dart';
 
 class ApprovalApiClient {
@@ -22,12 +24,37 @@ class ApprovalApiClient {
     return ApprovalInbox.fromJson(_map(response));
   }
 
+  Future<ApprovalHistory> getHistory(
+    String schoolId, {
+    required String term,
+  }) async {
+    final school = Uri.encodeComponent(schoolId);
+    final query = Uri(queryParameters: {'term': term}).query;
+    final response = await _send(
+      'GET',
+      '/api/schools/$school/approvals/history?$query',
+    );
+    return ApprovalHistory.fromJson(_map(response));
+  }
+
+  Future<WaiverApplication> getWaiverApplication(
+    String schoolId,
+    int applicationId,
+  ) => FeeApiClient(
+    accessToken: accessToken,
+    onRefreshAccessToken: onRefreshAccessToken,
+    client: _client,
+  ).getWaiverApplication(schoolId, applicationId);
+
   Future<ApprovalInbox> performAction({
     required String schoolId,
     required ApprovalItem item,
     required String action,
     String reason = '',
+    int? approverId,
     bool itemsStillInIssuerCustody = false,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
   }) async {
     final response = await _send(
       'POST',
@@ -36,8 +63,12 @@ class ApprovalApiClient {
         'action': action,
         'reason': reason.trim(),
         'expectedStateToken': item.stateToken,
+        if (approverId != null) 'approverId': approverId,
         if (action == 'CANCEL')
           'itemsStillInIssuerCustody': itemsStillInIssuerCustody,
+        if (receivedQuantity != null) 'receivedQuantity': receivedQuantity,
+        if (itemsInRecipientPossession != null)
+          'itemsInRecipientPossession': itemsInRecipientPossession,
       },
     );
     return ApprovalInbox.fromJson(_map(response));

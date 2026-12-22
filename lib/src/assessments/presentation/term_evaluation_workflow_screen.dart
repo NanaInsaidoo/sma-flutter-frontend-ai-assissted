@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../common/approver_picker.dart';
 import '../data/assessment_api_client.dart';
 import '../../platform/presentation/document_opener.dart';
 
@@ -7851,23 +7852,6 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
     }
   }
 
-  List<DropdownMenuItem<String>> _correctionApproverItems(
-    List<Map<String, dynamic>> approvers,
-  ) => approvers
-      .map((entry) {
-        final username = '${entry['username'] ?? ''}'.trim();
-        final name = '${entry['name'] ?? username}'.trim();
-        final role = '${entry['role'] ?? ''}'
-            .replaceAll('_', ' ')
-            .toLowerCase();
-        return DropdownMenuItem(
-          value: username,
-          child: Text(role.isEmpty ? name : '$name · $role'),
-        );
-      })
-      .where((item) => item.value?.isNotEmpty == true)
-      .toList();
-
   Future<Map<String, String>?> _correctionApprovalDetails({
     required String title,
     required Widget changeEditor,
@@ -7906,14 +7890,14 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                   const SizedBox(height: 16),
                   changeEditor,
                   const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
+                  ApproverFormField<String>(
                     key: const ValueKey('evaluation-correction-approver'),
                     value: approver,
                     decoration: const InputDecoration(
                       labelText: 'Approver',
                       hintText: 'Choose who will approve this correction',
                     ),
-                    items: _correctionApproverItems(approvers),
+                    options: usernameApproverOptions(approvers),
                     onChanged: approvers.isEmpty
                         ? null
                         : (value) => setDialogState(() => approver = value),
@@ -9011,6 +8995,7 @@ class _CancelEvaluationCorrectionDialogState
                 labelText: 'Cancellation reason *',
                 helperText: '5–1000 characters. Saved in the audit trail.',
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) {
                 final length = (value ?? '').trim().length;
                 return length < 5 || length > 1000

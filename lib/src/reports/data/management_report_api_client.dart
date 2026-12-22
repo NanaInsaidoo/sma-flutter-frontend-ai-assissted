@@ -88,7 +88,7 @@ class ManagementReportApiClient
     final response = await _post(
       '/api/v2/management-reports/school/${Uri.encodeComponent(schoolId)}/data-exports',
       request.toJson(),
-      accept: 'application/zip',
+      accept: 'text/csv, application/zip',
     );
     return DataExportDownload(
       fileName: _fileName(response, 'school-analysis-data.zip'),
@@ -103,8 +103,8 @@ class ManagementReportApiClient
     String fileName,
   ) async {
     final response = await _get(
-      '/api/v2/management-reports/school/${Uri.encodeComponent(schoolId)}/data-exports/$exportId.zip',
-      accept: 'application/zip',
+      '/api/v2/management-reports/school/${Uri.encodeComponent(schoolId)}/data-exports/$exportId/download',
+      accept: 'text/csv, application/zip',
     );
     return DataExportDownload(
       fileName: _fileName(response, fileName),

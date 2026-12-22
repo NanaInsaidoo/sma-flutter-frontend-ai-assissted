@@ -40,14 +40,18 @@ class GuardianDirectoryEntry {
 }
 
 class GuardianDirectoryHousehold {
-  GuardianDirectoryHousehold(this.guardians, this.studentCount)
-    : primary = guardians.firstWhere(
-        (g) => g.isPrimary,
-        orElse: () => guardians.first,
-      );
+  GuardianDirectoryHousehold(
+    this.guardians,
+    this.studentCount, {
+    this.pendingStudents = 0,
+  }) : primary = guardians.firstWhere(
+         (g) => g.isPrimary,
+         orElse: () => guardians.first,
+       );
 
   final List<GuardianDirectoryEntry> guardians;
   final int studentCount;
+  final int pendingStudents;
   final GuardianDirectoryEntry primary;
   int? get id => primary.householdId;
   String get key => id == null ? 'guardian-${primary.id}' : 'household-$id';
@@ -57,8 +61,11 @@ class GuardianDirectoryHousehold {
       ? primary.name
       : '${primary.name} Household';
   int get pendingCount => guardians
-      .where((g) => g.status.contains('PENDING') || g.status.contains('REVIEW'))
+      .where(
+        (g) => const {'PENDING_REVIEW', 'PENDING_APPROVAL'}.contains(g.status),
+      )
       .length;
+  int get pendingReviewCount => pendingCount + pendingStudents;
   bool get incomplete => guardians.any(
     (g) => g.status.contains('DRAFT') || g.status.contains('INCOMPLETE'),
   );
@@ -84,6 +91,7 @@ class SchoolGuardianDirectory {
       ),
     );
     final counts = Map<String, dynamic>.from(json['studentCounts'] as Map);
+    final pending = json['pendingStudentCounts'] as Map? ?? const {};
     final grouped = <String, List<GuardianDirectoryEntry>>{};
     for (final guardian in guardians) {
       final key = guardian.householdId == null
@@ -97,6 +105,9 @@ class SchoolGuardianDirectory {
             (members) => GuardianDirectoryHousehold(
               List.unmodifiable(members),
               (counts['${members.first.householdId}'] as num?)?.toInt() ?? 0,
+              pendingStudents:
+                  (pending['${members.first.householdId}'] as num?)?.toInt() ??
+                  0,
             ),
           )
           .toList()

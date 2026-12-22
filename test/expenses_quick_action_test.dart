@@ -195,8 +195,8 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('top-up-request-approver')));
     await tester.pumpAndSettle();
-    expect(find.text('Kofi Nketia · Administrator'), findsOneWidget);
-    expect(find.text('Adjoa Mensah · Administrator'), findsNothing);
+    expect(find.widgetWithText(RadioListTile<int>, 'Kofi Nketia'), findsOneWidget);
+    expect(find.widgetWithText(RadioListTile<int>, 'Adjoa Mensah'), findsNothing);
     expect(find.byType(SnackBar), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -443,192 +443,225 @@ void main() {
     },
   );
 
-  testWidgets(
-    'top-up approver reviews a concise dialog before approval and disbursement',
-    (tester) async {
-      tester.view.physicalSize = const Size(1600, 1200);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+  for (final viewportWidth in [1600.0, 319.0]) {
+    testWidgets(
+      'top-up approval stays readable and usable at $viewportWidth pixels',
+      (tester) async {
+        tester.view.physicalSize = Size(viewportWidth, 808);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
 
-      var approved = false;
-      var approvalCalls = 0;
-      Map<String, dynamic>? approvalBody;
-      Map<String, dynamic> topUp() => {
-        'id': 72,
-        'transactionCode': 'TOP-REVIEW-72',
-        'status': approved ? 'APPROVED' : 'PENDING',
-        'requestedAmount': 2000,
-        if (approved) 'approvedAmount': 2000,
-        'requestedAt': '2026-09-13T09:00:00',
-        'createdAt': '2026-09-13T09:00:00',
-        'updatedAt': approved ? '2026-09-13T10:00:00' : '2026-09-13T09:00:00',
-        'requesterName': 'Adjoa Mensah',
-        'requesterUserId': 8,
-        'approverName': 'Kofi Approver',
-        'approverUserId': 7,
-        if (approved) 'approvedAt': '2026-09-13T10:00:00',
-        if (approved) 'disburserName': 'Kofi Approver',
-        if (approved) 'disburserUserId': 7,
-        'expensesCount': 0,
-      };
+        var approved = false;
+        var approvalCalls = 0;
+        Map<String, dynamic>? approvalBody;
+        Map<String, dynamic> topUp() => {
+          'id': 72,
+          'transactionCode': 'TOP-REVIEW-72',
+          'status': approved ? 'APPROVED' : 'PENDING',
+          'requestedAmount': 2000,
+          if (approved) 'approvedAmount': 2000,
+          'requestedAt': '2026-09-13T09:00:00',
+          'createdAt': '2026-09-13T09:00:00',
+          'updatedAt': approved ? '2026-09-13T10:00:00' : '2026-09-13T09:00:00',
+          'requesterName': 'Adjoa Mensah',
+          'requesterUserId': 8,
+          'approverName': 'Kofi Approver',
+          'approverUserId': 7,
+          if (approved) 'approvedAt': '2026-09-13T10:00:00',
+          if (approved) 'disburserName': 'Kofi Approver',
+          if (approved) 'disburserUserId': 7,
+          'expensesCount': 0,
+        };
 
-      final client = MockClient((request) async {
-        dynamic data;
-        if (request.url.path.endsWith('/academic-context/current')) {
-          data = {'academicTermId': 10};
-        } else if (request.url.path.endsWith('/finance/overview')) {
-          data = {
-            'cycle': {
-              'id': 12,
-              'status': 'ACTIVE',
-              'floatApprovedAmount': 2000,
-            },
-            'pockets': {'cash': 0, 'momo': 0},
-          };
-        } else if (request.method == 'POST' &&
-            request.url.path.endsWith('/finance/top-ups/72/approve')) {
-          approvalCalls++;
-          approvalBody = jsonDecode(request.body) as Map<String, dynamic>;
-          approved = true;
-          data = topUp();
-        } else if (request.url.path.endsWith('/finance/top-ups/72/events')) {
-          data = [
-            {
-              'eventType': 'REQUESTED',
-              'actor': 'Adjoa Mensah',
-              'note': 'Restore the float for approved petty-cash spending.',
-              'createdAt': '2026-09-13T09:00:00',
-            },
-            if (approved)
-              {
-                'eventType': 'APPROVED',
-                'actor': 'Kofi Approver',
-                'note': 'Request and supporting records verified.',
-                'createdAt': '2026-09-13T10:00:00',
+        final client = MockClient((request) async {
+          dynamic data;
+          if (request.url.path.endsWith('/academic-context/current')) {
+            data = {'academicTermId': 10};
+          } else if (request.url.path.endsWith('/finance/overview')) {
+            data = {
+              'cycle': {
+                'id': 12,
+                'status': 'ACTIVE',
+                'floatApprovedAmount': 2000,
               },
-          ];
-        } else if (request.url.path.endsWith('/finance/top-ups')) {
-          data = [topUp()];
-        } else if (request.url.path.endsWith('/finance/top-up-actors')) {
-          data = {
-            'approvers': [
+              'pockets': {'cash': 0, 'momo': 0},
+            };
+          } else if (request.method == 'POST' &&
+              request.url.path.endsWith('/finance/top-ups/72/approve')) {
+            approvalCalls++;
+            approvalBody = jsonDecode(request.body) as Map<String, dynamic>;
+            approved = true;
+            data = topUp();
+          } else if (request.url.path.endsWith('/finance/top-ups/72/events')) {
+            data = [
               {
-                'id': 7,
-                'name': 'Kofi Approver',
-                'username': 'kofi',
-                'role': 'ADMINISTRATOR',
+                'eventType': 'REQUESTED',
+                'actor': 'Adjoa Mensah',
+                'note': 'Restore the float for approved petty-cash spending.',
+                'createdAt': '2026-09-13T09:00:00',
               },
-            ],
-            'disbursers': [
-              {
-                'id': 7,
-                'name': 'Kofi Approver',
-                'username': 'kofi',
-                'role': 'ADMINISTRATOR',
-              },
-            ],
-          };
-        } else if (request.url.path.endsWith('/finance/requisitions')) {
-          data = {'content': <dynamic>[]};
-        } else if (request.url.path.endsWith('/finance/transactions')) {
-          data = {'content': <dynamic>[]};
-        } else {
-          data = <dynamic>[];
-        }
-        return http.Response(
-          jsonEncode({'data': data}),
-          200,
-          headers: {'content-type': 'application/json'},
-        );
-      });
+              if (approved)
+                {
+                  'eventType': 'APPROVED',
+                  'actor': 'Kofi Approver',
+                  'note': 'Request and supporting records verified.',
+                  'createdAt': '2026-09-13T10:00:00',
+                },
+            ];
+          } else if (request.url.path.endsWith('/finance/top-ups')) {
+            data = [topUp()];
+          } else if (request.url.path.endsWith('/finance/top-up-actors')) {
+            data = {
+              'approvers': [
+                {
+                  'id': 7,
+                  'name': 'Kofi Approver',
+                  'username': 'kofi',
+                  'role': 'ADMINISTRATOR',
+                },
+              ],
+              'disbursers': [
+                {
+                  'id': 7,
+                  'name': 'Kofi Approver',
+                  'username': 'kofi',
+                  'role': 'ADMINISTRATOR',
+                },
+              ],
+            };
+          } else if (request.url.path.endsWith('/finance/requisitions')) {
+            data = {'content': <dynamic>[]};
+          } else if (request.url.path.endsWith('/finance/transactions')) {
+            data = {'content': <dynamic>[]};
+          } else {
+            data = <dynamic>[];
+          }
+          return http.Response(
+            jsonEncode({'data': data}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: Scaffold(
-            body: ExpensesScreen(
-              customSchoolId: 'SCH-001',
-              accessToken: 'test-token',
-              currentUserId: 7,
-              role: 'ADMINISTRATOR',
-              financeApi: FinanceApiClient(
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ExpensesScreen(
+                customSchoolId: 'SCH-001',
                 accessToken: 'test-token',
-                client: client,
+                currentUserId: 7,
+                role: 'ADMINISTRATOR',
+                financeApi: FinanceApiClient(
+                  accessToken: 'test-token',
+                  client: client,
+                ),
               ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Approvals'));
-      await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Approvals'));
+        expect(tester.takeException(), isNull, reason: 'initial screen');
+        await tester.tap(find.text('Approvals'));
+        await tester.pumpAndSettle();
 
-      expect(find.text('TOP-REVIEW-72'), findsOneWidget);
-      expect(find.text('GH¢2000'), findsOneWidget);
-      expect(
-        find.textContaining('Top-up request · Requested by Adjoa Mensah'),
-        findsOneWidget,
-      );
-      expect(find.text('Review request'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, 'Approve'), findsNothing);
-      expect(approvalCalls, 0);
+        expect(tester.takeException(), isNull, reason: 'approval queue');
+        expect(find.text('TOP-REVIEW-72'), findsOneWidget);
+        expect(find.text('GH¢2000'), findsOneWidget);
+        expect(
+          find.textContaining('Top-up request · Requested by Adjoa Mensah'),
+          findsOneWidget,
+        );
+        expect(find.text('Review request'), findsOneWidget);
+        expect(
+          tester.getSize(find.text('TOP-REVIEW-72')).width,
+          greaterThan(120),
+        );
+        expect(find.widgetWithText(FilledButton, 'Approve'), findsNothing);
+        expect(approvalCalls, 0);
 
-      await tester.tap(find.byKey(const ValueKey('review-top-up-72')));
-      await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('review-top-up-72')),
+        );
+        await tester.tap(find.byKey(const ValueKey('review-top-up-72')));
+        await tester.pumpAndSettle();
 
-      expect(
-        find.text('Review this petty cash top-up before approval.'),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byType(Dialog),
-          matching: find.text('TOP-REVIEW-72'),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('Top-up requested'), findsOneWidget);
-      expect(find.text('REQUEST SUMMARY'), findsOneWidget);
-      expect(find.text('REQUEST REASON'), findsOneWidget);
-      expect(
-        find.text('Restore the float for approved petty-cash spending.'),
-        findsOneWidget,
-      );
-      expect(find.text('Current float'), findsOneWidget);
-      expect(find.text('Float after top-up'), findsOneWidget);
-      expect(find.text('Approved float'), findsOneWidget);
-      expect(find.text('How this request moves'), findsNothing);
-      expect(find.text('Approval & disbursement history'), findsNothing);
-      expect(find.text('Cycle transactions'), findsNothing);
-      expect(approvalCalls, 0);
+        expect(
+          find.text('Review this petty cash top-up before approval.'),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('TOP-REVIEW-72'),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull, reason: 'approval dialog');
+        expect(find.text('Top-up requested'), findsOneWidget);
+        for (final label in ['Decline', 'Cancel', 'Approve request']) {
+          final button = find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text(label),
+          );
+          final bounds = tester.getRect(button);
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.right, lessThanOrEqualTo(viewportWidth));
+        }
+        expect(find.text('REQUEST SUMMARY'), findsOneWidget);
+        expect(find.text('REQUEST REASON'), findsOneWidget);
+        expect(
+          find.text('Restore the float for approved petty-cash spending.'),
+          findsOneWidget,
+        );
+        expect(find.text('Current float'), findsOneWidget);
+        expect(find.text('Float after top-up'), findsOneWidget);
+        expect(find.text('Approved float'), findsOneWidget);
+        expect(find.text('How this request moves'), findsNothing);
+        expect(find.text('Approval & disbursement history'), findsNothing);
+        expect(find.text('Cycle transactions'), findsNothing);
+        expect(approvalCalls, 0);
 
-      await tester.tap(find.byKey(const ValueKey('top-up-approval-disburser')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Kofi Approver · Administrator').last);
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('top-up-approval-note')),
-        'Request and supporting records verified.',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'Approve request'));
-      await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('top-up-approval-disburser')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('top-up-approval-disburser')),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.text('Kofi Approver · Administrator').last,
+        );
+        await tester.tap(find.text('Kofi Approver · Administrator').last);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('top-up-approval-note')),
+          'Request and supporting records verified.',
+        );
+        await tester.ensureVisible(
+          find.widgetWithText(FilledButton, 'Approve request'),
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Approve request'));
+        await tester.pumpAndSettle();
 
-      expect(approvalCalls, 1);
-      expect(approvalBody?['disburserUserId'], 7);
-      expect(
-        approvalBody?['notes'],
-        'Request and supporting records verified.',
-      );
-      expect(find.widgetWithText(FilledButton, 'Disburse'), findsOneWidget);
-      expect(
-        find.text('Review this petty cash top-up before approval.'),
-        findsNothing,
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
+        expect(approvalCalls, 1);
+        expect(approvalBody?['disburserUserId'], 7);
+        expect(
+          approvalBody?['notes'],
+          'Request and supporting records verified.',
+        );
+        expect(find.widgetWithText(FilledButton, 'Disburse'), findsOneWidget);
+        expect(
+          find.text('Review this petty cash top-up before approval.'),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('approver must confirm before a requisition is approved', (
     tester,
@@ -2676,7 +2709,9 @@ void main() {
     await tester.ensureVisible(approverDropdown);
     await tester.tap(approverDropdown);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Adjoa Mensah · Head teacher').last);
+    final approverOption = find.widgetWithText(RadioListTile<int>, 'Adjoa Mensah');
+    await tester.ensureVisible(approverOption);
+    await tester.tap(approverOption);
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Checkbox));
     await tester.pump();

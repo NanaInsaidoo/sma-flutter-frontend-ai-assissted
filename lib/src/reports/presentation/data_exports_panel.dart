@@ -4,8 +4,6 @@ import '../../theme/app_theme.dart';
 import '../domain/data_export_models.dart';
 import 'data_export_download.dart';
 
-enum _ExportPeriod { current, previous, lastThree, selected, custom, all }
-
 class DataExportsPanel extends StatefulWidget {
   const DataExportsPanel({
     super.key,
@@ -21,29 +19,20 @@ class DataExportsPanel extends StatefulWidget {
 }
 
 class _DataExportsPanelState extends State<DataExportsPanel> {
-  final _minimumController = TextEditingController();
-  final _maximumController = TextEditingController();
   DataExportOptions? _options;
-  List<DataExportHistoryItem> _history = const [];
-  final Set<String> _datasets = {};
-  final Set<int> _terms = {};
-  final Set<int> _classes = {};
-  final Set<int> _paymentMethods = {};
-  final Set<String> _statuses = {};
-  _ExportPeriod _period = _ExportPeriod.current;
+  String? _activeDatasetCode;
+  final _searchController = TextEditingController();
+  final _startDateController = TextEditingController();
+  final _endDateController = TextEditingController();
+  String _defaultAcademicYear = 'All years';
+  String _defaultTermOrDate = 'All terms';
+  String _academicYear = 'All years';
+  String _termOrDate = 'All terms';
   DateTime? _startDate;
   DateTime? _endDate;
-  bool _anonymized = true;
-  bool _includeAnalysisColumns = true;
-  bool _includeDictionary = true;
-  bool _showBuilder = false;
-  bool _showFilters = false;
   bool _loading = true;
-  bool _reviewing = false;
-  bool _generating = false;
-  int? _downloadingHistoryId;
+  String? _generatingFile;
   String? _error;
-  DataExportPreview? _preview;
 
   @override
   void initState() {
@@ -53,21 +42,41 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
 
   @override
   void dispose() {
-    _minimumController.dispose();
-    _maximumController.dispose();
+    _searchController.dispose();
+    _startDateController.dispose();
+    _endDateController.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     try {
-      final results = await Future.wait([
-        widget.repository.dataExportOptions(widget.schoolId),
-        widget.repository.dataExportHistory(widget.schoolId),
-      ]);
+      final options = await widget.repository.dataExportOptions(
+        widget.schoolId,
+      );
       if (!mounted) return;
+      DataExportTerm? currentTerm;
+      for (final term in options.terms) {
+        if (term.current) {
+          currentTerm = term;
+          break;
+        }
+      }
+      currentTerm ??= options.terms.isEmpty ? null : options.terms.first;
+      final defaultYear = currentTerm?.academicYear.isNotEmpty == true
+          ? currentTerm!.academicYear
+          : 'All years';
+      final defaultTerm = currentTerm?.term.isNotEmpty == true
+          ? currentTerm!.term
+          : 'All terms';
       setState(() {
-        _options = results[0] as DataExportOptions;
-        _history = results[1] as List<DataExportHistoryItem>;
+        _options = options;
+        _defaultAcademicYear = defaultYear;
+        _defaultTermOrDate = defaultTerm;
+        _academicYear = defaultYear;
+        _termOrDate = defaultTerm;
+        _activeDatasetCode = options.datasets.isEmpty
+            ? null
+            : options.datasets.first.code;
         _loading = false;
         _error = null;
       });
@@ -105,6 +114,7 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
         ),
       );
     }
+
     final options = _options!;
     return Column(
       key: const ValueKey('data-exports-panel'),
@@ -112,20 +122,23 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
       children: [
         _intro(),
         const SizedBox(height: 20),
-        if (!_showBuilder)
-          FilledButton.icon(
-            key: const ValueKey('create-data-export'),
-            onPressed: () => setState(() => _showBuilder = true),
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Create data export'),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            ),
-          )
-        else
-          _builder(options),
-        const SizedBox(height: 32),
-        _historySection(),
+        _filtersCard(options),
+        const SizedBox(height: 28),
+        const Text(
+          'Choose the records to download',
+          style: TextStyle(
+            color: AppColors.text,
+            fontWeight: FontWeight.w800,
+            fontSize: 22,
+          ),
+        ),
+        const SizedBox(height: 5),
+        const Text(
+          'Select a category, then download the exact CSV you need.',
+          style: TextStyle(color: AppColors.muted),
+        ),
+        const SizedBox(height: 14),
+        _catalogue(options),
       ],
     );
   }
@@ -141,14 +154,14 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
     child: const Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.dataset_outlined, color: AppColors.green),
+        Icon(Icons.table_view_outlined, color: AppColors.green),
         SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Raw data for further analysis',
+                'Download recorded data for further analysis',
                 style: TextStyle(
                   color: AppColors.text,
                   fontWeight: FontWeight.w800,
@@ -157,7 +170,7 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
               ),
               SizedBox(height: 5),
               Text(
-                'Choose a period and data areas. The download contains connected row-level CSV files for Excel, Power BI or another analysis tool—not copies of the PDF tables.',
+                'Choose a term or date range once, then download any CSV directly. Status, category and payment details remain as columns in the file.',
                 style: TextStyle(color: AppColors.muted, height: 1.4),
               ),
             ],
@@ -167,674 +180,529 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
     ),
   );
 
-  Widget _builder(DataExportOptions options) => Card(
-    key: const ValueKey('data-export-builder'),
+  Widget _catalogue(DataExportOptions options) {
+    if (options.datasets.isEmpty) {
+      return const _MessageCard(
+        icon: Icons.info_outline,
+        title: 'No data exports are available',
+        text: 'No recorded data is available for your role yet.',
+      );
+    }
+    final query = _searchController.text.trim().toLowerCase();
+    if (query.isNotEmpty) return _searchResults(options, query);
+    final active = options.datasets.firstWhere(
+      (dataset) => dataset.code == _activeDatasetCode,
+      orElse: () => options.datasets.first,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 820) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 54,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: options.datasets.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) =>
+                      _categoryButton(options.datasets[index], compact: true),
+                ),
+              ),
+              const SizedBox(height: 12),
+              _categoryContent(active),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 280,
+              child: Card(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: options.datasets
+                      .map((dataset) => _categoryButton(dataset))
+                      .toList(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(child: _categoryContent(active)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _searchResults(DataExportOptions options, String query) {
+    final results = <({DataExportDataset dataset, DataExportFile file})>[];
+    for (final dataset in options.datasets) {
+      final areaMatches =
+          '${dataset.label} ${dataset.description} ${dataset.code}'
+              .toLowerCase()
+              .contains(query);
+      for (final file in dataset.exports) {
+        final fileMatches =
+            '${file.label} ${file.description} ${file.code} ${file.fileName}'
+                .toLowerCase()
+                .contains(query);
+        if (areaMatches || fileMatches) {
+          results.add((dataset: dataset, file: file));
+        }
+      }
+    }
+    if (results.isEmpty) {
+      return _MessageCard(
+        icon: Icons.search_off_rounded,
+        title: 'No matching downloads',
+        text: 'Try another record name or category.',
+        action: TextButton(
+          onPressed: () {
+            _searchController.clear();
+            setState(() {});
+          },
+          child: const Text('Clear search'),
+        ),
+      );
+    }
+    return Card(
+      key: const ValueKey('data-export-search-results'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${results.length} ${results.length == 1 ? 'download' : 'downloads'} found',
+              style: const TextStyle(
+                color: AppColors.text,
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Results from all data categories',
+              style: TextStyle(color: AppColors.muted),
+            ),
+            const SizedBox(height: 10),
+            ...results.map(
+              (result) =>
+                  _fileRow(result.dataset, result.file, showCategory: true),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryButton(DataExportDataset dataset, {bool compact = false}) {
+    final selected = dataset.code == _activeDatasetCode;
+    if (compact) {
+      return ChoiceChip(
+        key: ValueKey('data-export-area-${dataset.code}'),
+        selected: selected,
+        onSelected: (_) => setState(() => _activeDatasetCode = dataset.code),
+        avatar: Icon(_areaIcon(dataset.code), size: 18),
+        label: Text('${dataset.label} (${dataset.exports.length})'),
+        selectedColor: AppColors.greenSoft,
+      );
+    }
+    return Material(
+      key: ValueKey('data-export-area-${dataset.code}'),
+      color: selected ? AppColors.greenSoft : Colors.white,
+      child: InkWell(
+        onTap: () => setState(() => _activeDatasetCode = dataset.code),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Icon(
+                _areaIcon(dataset.code),
+                color: selected ? AppColors.green : AppColors.muted,
+                size: 22,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  dataset.label,
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: selected ? Colors.white : const Color(0xFFF2F5F5),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  '${dataset.exports.length}',
+                  style: const TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryContent(DataExportDataset dataset) => Card(
+    key: ValueKey('data-export-category-content-${dataset.code}'),
     child: Padding(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Create data export',
-                  style: TextStyle(
-                    color: AppColors.text,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                onPressed: _reset,
-                icon: const Icon(Icons.close_rounded),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          _step(
-            1,
-            'Choose the period',
-            'Select terms, a date range, or all available records.',
-            _periodStep(options),
-          ),
-          _step(
-            2,
-            'Choose the data',
-            'Each area creates one or more connected CSV files.',
-            _datasetStep(options),
-          ),
-          _step(
-            3,
-            'Limit the records',
-            'The default includes all records matching the selected period.',
-            _filterStep(options),
-          ),
-          _step(
-            4,
-            'Privacy and export contents',
-            'Identifiable data is available only when your workspace role permits it.',
-            _privacyStep(options),
-          ),
-          if (_preview != null) ...[
-            const SizedBox(height: 18),
-            _reviewCard(_preview!),
-          ],
-          const SizedBox(height: 20),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            alignment: WrapAlignment.end,
-            children: [
-              OutlinedButton(onPressed: _reset, child: const Text('Cancel')),
-              OutlinedButton.icon(
-                key: const ValueKey('review-data-export'),
-                onPressed: _reviewing || _generating ? null : _review,
-                icon: _reviewing
-                    ? const SizedBox.square(
-                        dimension: 17,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.fact_check_outlined),
-                label: Text(_reviewing ? 'Reviewing…' : 'Review export'),
-              ),
-              FilledButton.icon(
-                key: const ValueKey('generate-data-export'),
-                onPressed:
-                    _preview == null || _preview!.overLimit || _generating
-                    ? null
-                    : _generate,
-                icon: _generating
-                    ? const SizedBox.square(
-                        dimension: 17,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.download_rounded),
-                label: Text(
-                  _generating ? 'Preparing…' : 'Generate data export',
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _step(int number, String title, String subtitle, Widget child) =>
-      Padding(
-        padding: const EdgeInsets.only(top: 20),
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            border: Border.all(color: AppColors.border),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 15,
-                    backgroundColor: AppColors.greenSoft,
-                    foregroundColor: AppColors.green,
-                    child: Text(
-                      '$number',
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppColors.greenSoft,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(_areaIcon(dataset.code), color: AppColors.green),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      dataset.label,
                       style: const TextStyle(
-                        fontSize: 13,
+                        color: AppColors.text,
+                        fontSize: 19,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          style: const TextStyle(
-                            color: AppColors.text,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 16,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          subtitle,
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
+                    const SizedBox(height: 3),
+                    Text(
+                      dataset.description,
+                      style: const TextStyle(color: AppColors.muted),
                     ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          if (dataset.exports.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 14),
+              child: Text(
+                'No recorded CSV is available in this category yet.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            )
+          else
+            ...dataset.exports.map((file) => _fileRow(dataset, file)),
+        ],
+      ),
+    ),
+  );
+
+  Widget _fileRow(
+    DataExportDataset dataset,
+    DataExportFile file, {
+    bool showCategory = false,
+  }) => Container(
+    key: ValueKey('data-export-file-${file.code}'),
+    margin: const EdgeInsets.only(top: 10),
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: AppColors.border),
+      borderRadius: BorderRadius.circular(13),
+    ),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final details = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Icon(
+                Icons.description_outlined,
+                color: AppColors.green,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    file.label,
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    file.description,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 13,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 5,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (showCategory) _meta(dataset.label),
+                      _meta(
+                        file.supportsPeriod
+                            ? _periodLabel()
+                            : 'Current snapshot',
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              child,
-            ],
-          ),
-        ),
-      );
-
-  Widget _periodStep(DataExportOptions options) {
-    final labels = <_ExportPeriod, String>{
-      _ExportPeriod.current: 'Current term',
-      _ExportPeriod.previous: 'Previous term',
-      _ExportPeriod.lastThree: 'Last three terms',
-      _ExportPeriod.selected: 'Select terms',
-      _ExportPeriod.custom: 'Custom date range',
-      _ExportPeriod.all: 'All available data',
-    };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: labels.entries
-              .map(
-                (entry) => ChoiceChip(
-                  key: ValueKey('data-export-period-${entry.key.name}'),
-                  label: Text(entry.value),
-                  selected: _period == entry.key,
-                  onSelected: (_) => _changed(() => _period = entry.key),
-                  selectedColor: AppColors.greenSoft,
-                ),
-              )
-              .toList(),
-        ),
-        if (_period == _ExportPeriod.selected) ...[
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: options.terms
-                .map(
-                  (term) => FilterChip(
-                    label: Text(term.label),
-                    selected: _terms.contains(term.id),
-                    onSelected: (selected) => _changed(
-                      () => selected
-                          ? _terms.add(term.id)
-                          : _terms.remove(term.id),
-                    ),
+            ),
+          ],
+        );
+        final action = FilledButton.icon(
+          key: ValueKey('select-data-export-${file.code}'),
+          onPressed: _generatingFile == null
+              ? () => _generate(dataset, file)
+              : null,
+          icon: _generatingFile == file.code
+              ? const SizedBox.square(
+                  dimension: 17,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
                   ),
                 )
-                .toList(),
+              : const Icon(Icons.download_outlined),
+          label: Text(
+            _generatingFile == file.code ? 'Preparing…' : 'Download CSV',
           ),
-        ],
-        if (_period == _ExportPeriod.custom) ...[
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _DateButton(
-                label: 'Start date',
-                value: _startDate,
-                onTap: () => _pickDate(true),
+        );
+        if (constraints.maxWidth < 680) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [details, const SizedBox(height: 14), action],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: details),
+            const SizedBox(width: 18),
+            action,
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _meta(String text) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF2F5F5),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: AppColors.muted,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+
+  Widget _filtersCard(DataExportOptions options) {
+    final years = <String>[
+      'All years',
+      ...options.terms
+          .map((term) => term.academicYear)
+          .where((year) => year.isNotEmpty)
+          .toSet(),
+    ];
+    final visibleTerms = options.terms.where(
+      (term) =>
+          _academicYear == 'All years' || term.academicYear == _academicYear,
+    );
+    final termChoices = <String>[
+      'All terms',
+      ...visibleTerms
+          .map((term) => term.term)
+          .where((term) => term.isNotEmpty)
+          .toSet(),
+      'Custom date range',
+    ];
+    final search = TextField(
+      key: const ValueKey('data-export-search'),
+      controller: _searchController,
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        labelText: 'Search data downloads',
+        hintText: 'e.g. payments, attendance, incidents',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: _searchController.text.isEmpty
+            ? null
+            : IconButton(
+                key: const ValueKey('clear-data-export-search'),
+                tooltip: 'Clear search',
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {});
+                },
+                icon: const Icon(Icons.close_rounded),
               ),
-              _DateButton(
-                label: 'End date',
-                value: _endDate,
-                onTap: () => _pickDate(false),
+      ),
+    );
+    final year = DropdownButtonFormField<String>(
+      key: const ValueKey('data-export-academic-year'),
+      value: _academicYear,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'Academic year'),
+      items: years
+          .map((item) => DropdownMenuItem(value: item, child: Text(item)))
+          .toList(),
+      onChanged: (value) {
+        if (value == null) return;
+        setState(() {
+          _academicYear = value;
+          if (_termOrDate == 'Custom date range') {
+            _termOrDate = 'All terms';
+            _startDate = null;
+            _endDate = null;
+            _startDateController.clear();
+            _endDateController.clear();
+          }
+          final available = options.terms
+              .where(
+                (term) => value == 'All years' || term.academicYear == value,
+              )
+              .map((term) => term.term)
+              .toSet();
+          if (_termOrDate != 'All terms' &&
+              _termOrDate != 'Custom date range' &&
+              !available.contains(_termOrDate)) {
+            _termOrDate = 'All terms';
+          }
+        });
+      },
+    );
+    final term = DropdownButtonFormField<String>(
+      key: const ValueKey('data-export-term-filter'),
+      value: termChoices.contains(_termOrDate) ? _termOrDate : 'All terms',
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'Term / date'),
+      items: termChoices
+          .map((item) => DropdownMenuItem(value: item, child: Text(item)))
+          .toList(),
+      onChanged: (value) => setState(() {
+        _termOrDate = value ?? 'All terms';
+        if (_termOrDate == 'Custom date range') {
+          _academicYear = 'All years';
+        } else {
+          _startDate = null;
+          _endDate = null;
+          _startDateController.clear();
+          _endDateController.clear();
+        }
+      }),
+    );
+    return Card(
+      key: const ValueKey('data-export-filter-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (constraints.maxWidth < 820) ...[
+                search,
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: year),
+                    const SizedBox(width: 10),
+                    Expanded(child: term),
+                  ],
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(flex: 2, child: search),
+                    const SizedBox(width: 12),
+                    Expanded(child: year),
+                    const SizedBox(width: 12),
+                    Expanded(child: term),
+                  ],
+                ),
+              if (_termOrDate == 'Custom date range') ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [_dateField(start: true), _dateField(start: false)],
+                ),
+              ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  key: const ValueKey('clear-data-export-filters'),
+                  onPressed: _hasActiveFilters ? _clearFilters : null,
+                  icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+                  label: const Text('Clear filters'),
+                ),
               ),
             ],
           ),
-        ],
-      ],
+        ),
+      ),
     );
   }
 
-  Widget _datasetStep(DataExportOptions options) => LayoutBuilder(
-    builder: (context, constraints) => Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      children: options.datasets.map((dataset) {
-        final selected = _datasets.contains(dataset.code);
-        return SizedBox(
-          width: constraints.maxWidth < 310 ? constraints.maxWidth : 310,
-          child: InkWell(
-            key: ValueKey('data-export-dataset-${dataset.code}'),
-            onTap: () => _changed(
-              () => selected
-                  ? _datasets.remove(dataset.code)
-                  : _datasets.add(dataset.code),
-            ),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: selected ? AppColors.greenSoft : Colors.white,
-                border: Border.all(
-                  color: selected ? AppColors.green : AppColors.border,
-                ),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Checkbox(
-                    value: selected,
-                    onChanged: (_) => _changed(
-                      () => selected
-                          ? _datasets.remove(dataset.code)
-                          : _datasets.add(dataset.code),
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          dataset.label,
-                          style: const TextStyle(
-                            color: AppColors.text,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          dataset.description,
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 12,
-                            height: 1.3,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    ),
-  );
+  bool get _hasActiveFilters =>
+      _searchController.text.isNotEmpty ||
+      _academicYear != _defaultAcademicYear ||
+      _termOrDate != _defaultTermOrDate ||
+      _startDateController.text.isNotEmpty ||
+      _endDateController.text.isNotEmpty;
 
-  Widget _filterStep(DataExportOptions options) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          const Expanded(
-            child: Text(
-              'All records matching the selected period',
-              style: TextStyle(
-                color: AppColors.text,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          TextButton.icon(
-            key: const ValueKey('data-export-more-filters'),
-            onPressed: () => setState(() => _showFilters = !_showFilters),
-            icon: Icon(_showFilters ? Icons.expand_less : Icons.tune_rounded),
-            label: Text(_showFilters ? 'Hide filters' : 'More filters'),
-          ),
-        ],
-      ),
-      if (_showFilters) ...[
-        const Divider(height: 24),
-        const Text('Classes', style: TextStyle(fontWeight: FontWeight.w800)),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          children: options.classes
-              .map(
-                (item) => FilterChip(
-                  label: Text(item.name),
-                  selected: _classes.contains(item.id),
-                  onSelected: (selected) => _changed(
-                    () => selected
-                        ? _classes.add(item.id)
-                        : _classes.remove(item.id),
-                  ),
-                ),
-              )
-              .toList(),
-        ),
-        const SizedBox(height: 16),
-        const Text(
-          'Record status',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          children: options.statusOptions
-              .map(
-                (status) => FilterChip(
-                  label: Text(_readable(status)),
-                  selected: _statuses.contains(status),
-                  onSelected: (selected) => _changed(
-                    () => selected
-                        ? _statuses.add(status)
-                        : _statuses.remove(status),
-                  ),
-                ),
-              )
-              .toList(),
-        ),
-        const SizedBox(height: 16),
-        const Text(
-          'Payment methods',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          children: options.paymentMethods
-              .map(
-                (item) => FilterChip(
-                  label: Text(item.name),
-                  selected: _paymentMethods.contains(item.id),
-                  onSelected: (selected) => _changed(
-                    () => selected
-                        ? _paymentMethods.add(item.id)
-                        : _paymentMethods.remove(item.id),
-                  ),
-                ),
-              )
-              .toList(),
-        ),
-        const SizedBox(height: 16),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final fields = [
-              TextField(
-                controller: _minimumController,
-                keyboardType: TextInputType.number,
-                onChanged: (_) => _changed(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Minimum amount',
-                  prefixText: 'GHS ',
-                ),
-              ),
-              TextField(
-                controller: _maximumController,
-                keyboardType: TextInputType.number,
-                onChanged: (_) => _changed(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Maximum amount',
-                  prefixText: 'GHS ',
-                ),
-              ),
-            ];
-            if (constraints.maxWidth < 560) {
-              return Column(
-                children: [fields[0], const SizedBox(height: 10), fields[1]],
-              );
-            }
-            return Row(
-              children: [
-                Expanded(child: fields[0]),
-                const SizedBox(width: 12),
-                Expanded(child: fields[1]),
-              ],
-            );
-          },
-        ),
-      ],
-    ],
-  );
-
-  Widget _privacyStep(DataExportOptions options) => Column(
-    children: [
-      RadioListTile<bool>(
-        key: const ValueKey('data-export-anonymized'),
-        value: true,
-        groupValue: _anonymized,
-        onChanged: (value) => _changed(() => _anonymized = value ?? true),
-        title: const Text(
-          'Anonymised data',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        subtitle: const Text(
-          'Names, personal identifiers and free-text narratives are protected. Recommended for general analysis.',
-        ),
-      ),
-      if (options.canIncludeIdentities)
-        RadioListTile<bool>(
-          key: const ValueKey('data-export-identifiable'),
-          value: false,
-          groupValue: _anonymized,
-          onChanged: (value) => _changed(() => _anonymized = value ?? true),
-          title: const Text(
-            'Include names and recorded identifiers',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
-          subtitle: const Text(
-            'Use only when identifiable records are required for authorised operational work.',
-          ),
-        ),
-      const Divider(height: 24),
-      SwitchListTile(
-        value: _includeAnalysisColumns,
-        onChanged: (value) => _changed(() => _includeAnalysisColumns = value),
-        title: const Text(
-          'Include analysis-friendly columns',
-          style: TextStyle(fontWeight: FontWeight.w700),
-        ),
-        subtitle: const Text(
-          'Adds week, quarter, day of week and time-of-day fields without replacing the recorded values.',
-        ),
-      ),
-      SwitchListTile(
-        value: _includeDictionary,
-        onChanged: (value) => _changed(() => _includeDictionary = value),
-        title: const Text(
-          'Include data dictionary',
-          style: TextStyle(fontWeight: FontWeight.w700),
-        ),
-        subtitle: const Text(
-          'Adds a file explaining every exported field and its source.',
-        ),
-      ),
-    ],
-  );
-
-  Widget _reviewCard(DataExportPreview preview) => Container(
-    key: const ValueKey('data-export-review-summary'),
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      color: preview.overLimit
-          ? const Color(0xFFFFF4E5)
-          : const Color(0xFFEAF1FF),
-      border: Border.all(
-        color: preview.overLimit ? AppColors.amber : const Color(0xFFC9D8F5),
-      ),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          preview.overLimit ? 'Narrow the export' : 'Export ready to generate',
-          style: const TextStyle(
-            color: AppColors.text,
-            fontWeight: FontWeight.w800,
-            fontSize: 16,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '${_formatNumber(preview.totalRecords)} estimated records · ${preview.files.length} CSV files · ${_anonymized ? 'Anonymised' : 'Identifiable'}',
-          style: const TextStyle(color: AppColors.text),
-        ),
-        const SizedBox(height: 4),
-        Text(preview.period, style: const TextStyle(color: AppColors.muted)),
-        if (preview.overLimit) ...[
-          const SizedBox(height: 8),
-          Text(
-            'The maximum is ${_formatNumber(_options!.maximumRows)} records. Select fewer terms, dates or data areas.',
-            style: const TextStyle(
-              color: AppColors.text,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ],
-    ),
-  );
-
-  Widget _historySection() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text(
-        'Recent data exports',
-        style: TextStyle(
-          color: AppColors.text,
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-      const SizedBox(height: 5),
-      const Text(
-        'Every export is recorded. Downloading an earlier entry regenerates the package from its saved criteria.',
-        style: TextStyle(color: AppColors.muted),
-      ),
-      const SizedBox(height: 14),
-      if (_history.isEmpty)
-        const _MessageCard(
-          icon: Icons.history_rounded,
-          title: 'No data exports yet',
-          text:
-              'Completed exports will appear here with their criteria, privacy level and record count.',
-        )
-      else
-        Card(
-          child: Column(
-            children: _history.indexed.map((entry) {
-              final item = entry.$2;
-              return Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: _historyItem(item),
-                  ),
-                  if (entry.$1 != _history.length - 1) const Divider(height: 1),
-                ],
-              );
-            }).toList(),
-          ),
-        ),
-    ],
-  );
-
-  Widget _historyItem(DataExportHistoryItem item) => LayoutBuilder(
-    builder: (context, constraints) {
-      final summary = Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: AppColors.greenSoft,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(
-              Icons.folder_zip_outlined,
-              color: AppColors.green,
-            ),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.fileName,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${_formatNumber(item.rowCount)} records · ${item.anonymized ? 'Anonymised' : 'Identifiable'} · ${item.generatedBy}${item.generatedAt == null ? '' : ' · ${_dateTime(item.generatedAt!)}'}',
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  item.datasets.map(_readable).join(', '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ],
-      );
-      final download = OutlinedButton.icon(
-        key: ValueKey('download-data-export-${item.id}'),
-        onPressed: _downloadingHistoryId == null
-            ? () => _downloadHistory(item)
-            : null,
-        icon: _downloadingHistoryId == item.id
-            ? const SizedBox.square(
-                dimension: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.download_outlined),
-        label: const Text('Download again'),
-      );
-      if (constraints.maxWidth < 620) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [summary, const SizedBox(height: 12), download],
-        );
-      }
-      return Row(
-        children: [
-          Expanded(child: summary),
-          const SizedBox(width: 10),
-          download,
-        ],
-      );
-    },
-  );
-
-  Future<void> _review() async {
-    final request = _request(showErrors: true);
-    if (request == null) return;
-    setState(() => _reviewing = true);
-    try {
-      final preview = await widget.repository.previewDataExport(
-        widget.schoolId,
-        request,
-      );
-      if (mounted) setState(() => _preview = preview);
-    } catch (error) {
-      _message(error.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => _reviewing = false);
-    }
+  void _clearFilters() {
+    setState(() {
+      _searchController.clear();
+      _academicYear = _defaultAcademicYear;
+      _termOrDate = _defaultTermOrDate;
+      _startDate = null;
+      _endDate = null;
+      _startDateController.clear();
+      _endDateController.clear();
+    });
   }
 
-  Future<void> _generate() async {
-    final request = _request(showErrors: true);
+  Future<void> _generate(DataExportDataset area, DataExportFile file) async {
+    final request = _request(area, file, showErrors: true);
     if (request == null) return;
-    setState(() => _generating = true);
+    setState(() => _generatingFile = file.code);
     try {
       final export = await widget.repository.createDataExport(
         widget.schoolId,
@@ -844,75 +712,39 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
         export.fileName,
         export.bytes,
       );
-      final history = await widget.repository.dataExportHistory(
-        widget.schoolId,
-      );
       if (!mounted) return;
-      setState(() {
-        _history = history;
-        _generating = false;
-      });
+      setState(() => _generatingFile = null);
       _message(
         downloaded
-            ? 'Data export downloaded.'
-            : 'The export was prepared, but downloads are not available on this device.',
+            ? 'CSV downloaded.'
+            : 'The CSV was prepared, but downloads are not available on this device.',
       );
     } catch (error) {
-      if (mounted) setState(() => _generating = false);
+      if (mounted) setState(() => _generatingFile = null);
       _message(error.toString().replaceFirst('Exception: ', ''));
     }
   }
 
-  Future<void> _downloadHistory(DataExportHistoryItem item) async {
-    setState(() => _downloadingHistoryId = item.id);
-    try {
-      final export = await widget.repository.downloadDataExport(
-        widget.schoolId,
-        item.id,
-        item.fileName,
-      );
-      final downloaded = await downloadDataExportFile(
-        export.fileName,
-        export.bytes,
-      );
-      _message(
-        downloaded
-            ? 'Data export downloaded.'
-            : 'Downloads are not available on this device.',
-      );
-    } catch (error) {
-      _message(error.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => _downloadingHistoryId = null);
-    }
-  }
-
-  DataExportRequest? _request({required bool showErrors}) {
-    if (_datasets.isEmpty) {
-      if (showErrors) _message('Select at least one data area.');
+  DataExportRequest? _request(
+    DataExportDataset area,
+    DataExportFile file, {
+    required bool showErrors,
+  }) {
+    final customDates = _termOrDate == 'Custom date range';
+    final allTerms = _academicYear == 'All years' && _termOrDate == 'All terms';
+    final termIds = file.supportsPeriod && !customDates && !allTerms
+        ? _selectedTermIds()
+        : <int>[];
+    if (file.supportsPeriod && !customDates && !allTerms && termIds.isEmpty) {
+      if (showErrors) _message('No term is available for this selection.');
       return null;
     }
-    final termIds = _periodTerms();
-    if ((_period == _ExportPeriod.current ||
-            _period == _ExportPeriod.previous ||
-            _period == _ExportPeriod.lastThree) &&
-        termIds.isEmpty) {
-      if (showErrors) {
-        _message(
-          _period == _ExportPeriod.previous
-              ? 'No previous term is available.'
-              : 'No term is available for this selection.',
-        );
-      }
-      return null;
-    }
-    if (_period == _ExportPeriod.selected && termIds.isEmpty) {
-      if (showErrors) _message('Select at least one term.');
-      return null;
-    }
-    if (_period == _ExportPeriod.custom &&
+    if (file.supportsPeriod &&
+        customDates &&
         (_startDate == null || _endDate == null)) {
-      if (showErrors) _message('Select both the start and end dates.');
+      if (showErrors) {
+        _message('Enter both dates in DD/MM/YYYY format.');
+      }
       return null;
     }
     if (_startDate != null &&
@@ -921,62 +753,31 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
       if (showErrors) _message('The start date must be before the end date.');
       return null;
     }
-    final minimumText = _minimumController.text.trim();
-    final maximumText = _maximumController.text.trim();
-    final minimum = double.tryParse(minimumText);
-    final maximum = double.tryParse(maximumText);
-    if ((minimumText.isNotEmpty && minimum == null) ||
-        (maximumText.isNotEmpty && maximum == null)) {
-      if (showErrors) {
-        _message('Enter valid amounts or leave both fields blank.');
-      }
-      return null;
-    }
-    if ((minimum != null && minimum < 0) || (maximum != null && maximum < 0)) {
-      if (showErrors) _message('Amounts cannot be negative.');
-      return null;
-    }
-    if (minimum != null && maximum != null && minimum > maximum) {
-      if (showErrors) {
-        _message('The minimum amount cannot exceed the maximum amount.');
-      }
-      return null;
-    }
     return DataExportRequest(
-      datasets: _datasets.toList(),
+      datasets: [area.code],
+      exportFile: file.code,
       termIds: termIds,
-      startDate: _period == _ExportPeriod.custom ? _startDate : null,
-      endDate: _period == _ExportPeriod.custom ? _endDate : null,
-      classIds: _classes.toList(),
-      statuses: _statuses.toList(),
-      paymentMethodIds: _paymentMethods.toList(),
-      minimumAmount: minimum,
-      maximumAmount: maximum,
-      allAvailable: _period == _ExportPeriod.all,
-      anonymized: _anonymized,
-      includeAnalysisColumns: _includeAnalysisColumns,
-      includeDataDictionary: _includeDictionary,
+      startDate: file.supportsPeriod && customDates ? _startDate : null,
+      endDate: file.supportsPeriod && customDates ? _endDate : null,
+      classIds: const [],
+      statuses: const [],
+      paymentMethodIds: const [],
+      allAvailable: !file.supportsPeriod || allTerms,
+      anonymized: !_options!.canIncludeIdentities,
+      includeAnalysisColumns: true,
+      includeDataDictionary: false,
     );
   }
 
-  List<int> _periodTerms() {
-    final terms = _options!.terms;
-    if (_period == _ExportPeriod.current) {
-      final current =
-          terms.where((term) => term.current).firstOrNull ?? terms.firstOrNull;
-      return current == null ? [] : [current.id];
-    }
-    if (_period == _ExportPeriod.previous) {
-      final currentIndex = terms.indexWhere((term) => term.current);
-      final index = currentIndex >= 0 ? currentIndex + 1 : 1;
-      return index < terms.length ? [terms[index].id] : [];
-    }
-    if (_period == _ExportPeriod.lastThree) {
-      return terms.take(3).map((term) => term.id).toList();
-    }
-    if (_period == _ExportPeriod.selected) return _terms.toList();
-    return [];
-  }
+  List<int> _selectedTermIds() => _options!.terms
+      .where(
+        (term) =>
+            (_academicYear == 'All years' ||
+                term.academicYear == _academicYear) &&
+            (_termOrDate == 'All terms' || term.term == _termOrDate),
+      )
+      .map((term) => term.id)
+      .toList();
 
   Future<void> _pickDate(bool start) async {
     final initial = start
@@ -989,97 +790,137 @@ class _DataExportsPanelState extends State<DataExportsPanel> {
       lastDate: DateTime(2100),
     );
     if (value != null) {
-      _changed(() => start ? _startDate = value : _endDate = value);
+      setState(() {
+        if (start) {
+          _startDate = value;
+          _startDateController.text = _formatInputDate(value);
+        } else {
+          _endDate = value;
+          _endDateController.text = _formatInputDate(value);
+        }
+      });
     }
   }
 
-  void _changed(VoidCallback update) => setState(() {
-    update();
-    _preview = null;
-  });
-  void _reset() => setState(() {
-    _showBuilder = false;
-    _showFilters = false;
-    _preview = null;
-    _datasets.clear();
-    _terms.clear();
-    _classes.clear();
-    _paymentMethods.clear();
-    _statuses.clear();
-    _period = _ExportPeriod.current;
-    _startDate = null;
-    _endDate = null;
-    _anonymized = true;
-    _includeAnalysisColumns = true;
-    _includeDictionary = true;
-    _minimumController.clear();
-    _maximumController.clear();
-  });
-  void _message(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
-  }
-
-  String _readable(String value) => value
-      .toLowerCase()
-      .split('_')
-      .map(
-        (word) => word.isEmpty
-            ? word
-            : '${word[0].toUpperCase()}${word.substring(1)}',
-      )
-      .join(' ');
-  String _formatNumber(int value) => value.toString().replaceAllMapped(
-    RegExp(r'\B(?=(\d{3})+(?!\d))'),
-    (match) => ',',
-  );
-  String _dateTime(DateTime value) {
-    final local = value.toLocal();
-    final hour = local.hour == 0
-        ? 12
-        : local.hour > 12
-        ? local.hour - 12
-        : local.hour;
-    final minute = local.minute.toString().padLeft(2, '0');
-    return '${local.day.toString().padLeft(2, '0')} ${_DateButton._month(local.month)} ${local.year}, $hour:$minute ${local.hour >= 12 ? 'PM' : 'AM'}';
-  }
-}
-
-class _DateButton extends StatelessWidget {
-  const _DateButton({
-    required this.label,
-    required this.value,
-    required this.onTap,
-  });
-  final String label;
-  final DateTime? value;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) => OutlinedButton.icon(
-    onPressed: onTap,
-    icon: const Icon(Icons.calendar_today_outlined),
-    label: Text(
-      value == null
-          ? label
-          : '$label: ${value!.day.toString().padLeft(2, '0')} ${_month(value!.month)} ${value!.year}',
+  Widget _dateField({required bool start}) => SizedBox(
+    width: 240,
+    child: TextField(
+      key: ValueKey(start ? 'data-export-start-date' : 'data-export-end-date'),
+      controller: start ? _startDateController : _endDateController,
+      keyboardType: TextInputType.datetime,
+      textInputAction: start ? TextInputAction.next : TextInputAction.done,
+      decoration: InputDecoration(
+        labelText: start ? 'Start date' : 'End date',
+        hintText: 'DD/MM/YYYY',
+        suffixIcon: IconButton(
+          tooltip: 'Choose ${start ? 'start' : 'end'} date',
+          onPressed: () => _pickDate(start),
+          icon: const Icon(Icons.calendar_today_outlined, size: 18),
+        ),
+      ),
+      onChanged: (value) => setState(() {
+        final parsed = _parseDate(value);
+        if (start) {
+          _startDate = parsed;
+        } else {
+          _endDate = parsed;
+        }
+      }),
     ),
   );
-  static String _month(int month) => const [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ][month - 1];
+
+  DateTime? _parseDate(String raw) {
+    final value = raw.trim();
+    final parts = value.split(RegExp(r'[/.-]'));
+    if (parts.length != 3) return null;
+    final first = int.tryParse(parts[0]);
+    final second = int.tryParse(parts[1]);
+    final third = int.tryParse(parts[2]);
+    if (first == null || second == null || third == null) return null;
+    final yearFirst = parts[0].length == 4;
+    final year = yearFirst ? first : third;
+    final month = second;
+    final day = yearFirst ? third : first;
+    if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1) {
+      return null;
+    }
+    final parsed = DateTime(year, month, day);
+    return parsed.year == year && parsed.month == month && parsed.day == day
+        ? parsed
+        : null;
+  }
+
+  String _formatInputDate(DateTime value) =>
+      '${value.day.toString().padLeft(2, '0')}/${value.month.toString().padLeft(2, '0')}/${value.year}';
+
+  void _message(String text) {
+    if (!mounted) return;
+    final success = text == 'CSV downloaded.';
+    final validation =
+        text.startsWith('Enter ') ||
+        text.startsWith('No term') ||
+        text.startsWith('The start date');
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(
+          success
+              ? Icons.check_circle_outline_rounded
+              : validation
+              ? Icons.info_outline_rounded
+              : Icons.error_outline_rounded,
+          color: success
+              ? AppColors.green
+              : validation
+              ? AppColors.blue
+              : AppColors.red,
+          size: 34,
+        ),
+        title: Text(
+          success
+              ? 'Download complete'
+              : validation
+              ? 'Check the download details'
+              : 'Download unsuccessful',
+        ),
+        content: Text(
+          success ? 'The CSV file has been downloaded.' : text,
+          textAlign: TextAlign.center,
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  IconData _areaIcon(String code) => switch (code) {
+    'FEES_PAYMENTS' => Icons.payments_outlined,
+    'PETTY_CASH' => Icons.account_balance_wallet_outlined,
+    'EXPENSES' => Icons.receipt_long_outlined,
+    'SHOP' => Icons.storefront_outlined,
+    'STUDENT_ATTENDANCE' => Icons.fact_check_outlined,
+    'STAFF_ATTENDANCE' => Icons.badge_outlined,
+    'ADMISSIONS' => Icons.person_add_alt_outlined,
+    'ASSESSMENTS' => Icons.school_outlined,
+    'INCIDENTS' => Icons.warning_amber_outlined,
+    'STAFF_REVIEWS' => Icons.rate_review_outlined,
+    'FACILITIES' => Icons.apartment_outlined,
+    _ => Icons.table_view_outlined,
+  };
+
+  String _periodLabel() {
+    if (_termOrDate == 'Custom date range') return 'Custom dates';
+    if (_academicYear == 'All years' && _termOrDate == 'All terms') {
+      return 'All terms';
+    }
+    if (_academicYear == 'All years') return _termOrDate;
+    if (_termOrDate == 'All terms') return _academicYear;
+    return '$_termOrDate · $_academicYear';
+  }
 }
 
 class _MessageCard extends StatelessWidget {
@@ -1089,39 +930,41 @@ class _MessageCard extends StatelessWidget {
     required this.text,
     this.action,
   });
+
   final IconData icon;
   final String title;
   final String text;
   final Widget? action;
+
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, color: AppColors.muted, size: 34),
-          const SizedBox(width: 14),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(text, style: const TextStyle(color: AppColors.muted)),
-                if (action != null) action!,
-              ],
-            ),
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(22),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: AppColors.border),
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Column(
+      children: [
+        Icon(icon, color: AppColors.muted, size: 30),
+        const SizedBox(height: 8),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: AppColors.text,
+            fontWeight: FontWeight.w800,
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          text,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: AppColors.muted),
+        ),
+        if (action != null) action!,
+      ],
     ),
   );
 }

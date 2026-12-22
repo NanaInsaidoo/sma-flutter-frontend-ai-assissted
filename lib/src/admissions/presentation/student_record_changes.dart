@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+
+import '../../common/approver_picker.dart';
+import '../../approvals/domain/approval_models.dart';
+import '../../theme/app_theme.dart';
 import '../data/admissions_api_client.dart';
 
 String recordFieldLabel(String value) => value
@@ -111,6 +115,17 @@ Future<Map<String, dynamic>?> reviewStudentRecordChange({
   final preview = await api.previewStudentRecordChange(school, student, body);
   if (!context.mounted) return null;
   final needsApproval = preview['requiresApproval'] == true;
+  final rawDetails = preview['detailSections'];
+  final detailSections = rawDetails is List
+      ? rawDetails
+            .whereType<Map>()
+            .map(
+              (section) => ApprovalDetailSection.fromJson(
+                Map<String, dynamic>.from(section),
+              ),
+            )
+            .toList()
+      : null;
   final approvers = (recordContext['approvers'] as List? ?? [])
       .whereType<Map>()
       .toList();
@@ -121,24 +136,32 @@ Future<Map<String, dynamic>?> reviewStudentRecordChange({
       builder: (context, setState) => AlertDialog(
         title: Text(needsApproval ? 'Request approval' : 'Confirm changes'),
         content: SizedBox(
-          width: 650,
+          width: 520,
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (detailSections != null)
+                  StudentRecordChangeDetails(sections: detailSections)
+                else
+                  StudentRecordDiff(
+                    before: Map<String, dynamic>.from(
+                      preview['before'] as Map? ?? {},
+                    ),
+                    proposed: sections,
+                  ),
+                const Text(
+                  'Reason',
+                  style: TextStyle(fontSize: 12, color: AppColors.muted),
+                ),
+                const SizedBox(height: 4),
+                Text(reason),
+                const SizedBox(height: 12),
                 Text(
                   needsApproval
-                      ? 'The existing record stays unchanged until another administrator approves. All selected sections are submitted together.'
+                      ? 'Changes take effect after another administrator approves.'
                       : 'These changes take effect immediately. Other authorized administrators will be notified.',
-                ),
-                const SizedBox(height: 12),
-                Text('Reason: $reason'),
-                const SizedBox(height: 12),
-                StudentRecordDiff(
-                  before: Map<String, dynamic>.from(
-                    preview['before'] as Map? ?? {},
-                  ),
-                  proposed: sections,
+                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
                 ),
                 if (needsApproval) ...[
                   const SizedBox(height: 16),
@@ -147,16 +170,17 @@ Future<Map<String, dynamic>?> reviewStudentRecordChange({
                       'No other authorized administrator is available. An eligible second administrator is required; you cannot approve your own changes.',
                     )
                   else
-                    DropdownButtonFormField<int>(
+                    ApproverFormField<int>(
                       decoration: const InputDecoration(
                         labelText: 'Approving administrator',
                       ),
                       value: approverId,
-                      items: approvers
+                      options: approvers
                           .map(
-                            (a) => DropdownMenuItem(
+                            (a) => ApproverOption(
                               value: (a['id'] as num).toInt(),
-                              child: Text('${a['name']}'),
+                              name: '${a['name']}',
+                              role: '${a['role'] ?? ''}',
                             ),
                           )
                           .toList(),
@@ -187,6 +211,93 @@ Future<Map<String, dynamic>?> reviewStudentRecordChange({
     ...body,
     if (approverId != null) 'approverId': approverId,
   });
+}
+
+class StudentRecordChangeDetails extends StatelessWidget {
+  const StudentRecordChangeDetails({super.key, required this.sections});
+
+  final List<ApprovalDetailSection> sections;
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = sections.expand((section) => section.entries);
+    if (entries.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(bottom: 14),
+        child: Text('No changed fields were recorded for this request.'),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final entry in entries)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.title.isEmpty ? 'Requested change' : entry.title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: RecordChangeValue(
+                        label: 'Before',
+                        value: entry.fieldValue('Before') ?? 'Not recorded',
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(8, 19, 8, 0),
+                      child: Icon(Icons.arrow_forward_rounded, size: 16),
+                    ),
+                    Expanded(
+                      child: RecordChangeValue(
+                        label: 'Proposed',
+                        value: entry.fieldValue('Proposed') ?? 'Not recorded',
+                        proposed: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class RecordChangeValue extends StatelessWidget {
+  const RecordChangeValue({
+    super.key,
+    required this.label,
+    required this.value,
+    this.proposed = false,
+  });
+
+  final String label;
+  final String value;
+  final bool proposed;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label, style: const TextStyle(fontSize: 11, color: AppColors.muted)),
+      const SizedBox(height: 4),
+      Text(
+        value,
+        style: TextStyle(
+          color: proposed ? AppColors.green : AppColors.navy,
+          fontWeight: proposed ? FontWeight.w700 : FontWeight.w400,
+        ),
+      ),
+    ],
+  );
 }
 
 class StudentRecordDiff extends StatelessWidget {
@@ -255,11 +366,13 @@ class StudentRecordHistoryPanel extends StatefulWidget {
     required this.school,
     required this.student,
     required this.onChanged,
+    this.collapsible = true,
   });
   final AdmissionsApiClient api;
   final String school;
   final String student;
   final VoidCallback onChanged;
+  final bool collapsible;
   @override
   State<StudentRecordHistoryPanel> createState() =>
       _StudentRecordHistoryPanelState();
@@ -300,6 +413,7 @@ class _StudentRecordHistoryPanelState extends State<StudentRecordHistoryPanel> {
       if (value == null || !mounted) return;
       reason = value;
     }
+    final onChanged = widget.onChanged;
     setState(() => _busy = true);
     try {
       await widget.api.decideStudentRecordChange(
@@ -309,9 +423,8 @@ class _StudentRecordHistoryPanelState extends State<StudentRecordHistoryPanel> {
         action,
         reason,
       );
-      if (!mounted) return;
-      setState(_reload);
-      widget.onChanged();
+      if (mounted) setState(_reload);
+      onChanged();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -346,81 +459,88 @@ class _StudentRecordHistoryPanelState extends State<StudentRecordHistoryPanel> {
       final pending = history
           .where((change) => change['status'] == 'PENDING_APPROVAL')
           .length;
+      final summary = Text(
+        '$pending pending changes · ${history.length} recorded changes',
+      );
+      final entries = <Widget>[
+        if (history.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'No changes recorded yet. History starts when this workflow is enabled.',
+            ),
+          ),
+        ...history.map(
+          (change) => ExpansionTile(
+            title: Text('${change['status']} · ${change['requesterName']}'),
+            subtitle: Text('${change['createdAt']}\n${change['reason']}'),
+            children: [
+              if (change['approverName'] != null)
+                ListTile(
+                  title: Text('Approver: ${change['approverName']}'),
+                  subtitle: Text(
+                    '${change['decisionReason'] ?? 'Awaiting decision'}',
+                  ),
+                ),
+              StudentRecordDiff(
+                before: Map<String, dynamic>.from(
+                  change['before'] as Map? ?? {},
+                ),
+                proposed: Map<String, dynamic>.from(
+                  change['proposed'] as Map? ?? {},
+                ),
+              ),
+              for (final event
+                  in (change['events'] as List? ?? []).whereType<Map>())
+                ListTile(
+                  title: Text('${event['action']} · ${event['actorName']}'),
+                  subtitle: Text(
+                    '${event['occurredAt']}\n${event['reason']}\n${(event['notifications'] as List? ?? []).whereType<Map>().map((n) => '${n['recipient']}: ${n['readAt'] == null ? 'Delivered, not acknowledged' : 'Acknowledged ${n['readAt']}'}').join('\n')}',
+                  ),
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  if (change['canApprove'] == true) ...[
+                    FilledButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _decide(change, 'APPROVE'),
+                      child: const Text('Approve'),
+                    ),
+                    OutlinedButton(
+                      onPressed: _busy ? null : () => _decide(change, 'REJECT'),
+                      child: const Text('Reject'),
+                    ),
+                  ],
+                  if (change['canWithdraw'] == true)
+                    OutlinedButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _decide(change, 'WITHDRAW'),
+                      child: const Text('Withdraw request'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      ];
+      if (!widget.collapsible) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [summary, const SizedBox(height: 8), ...entries],
+        );
+      }
       return Card(
         child: ExpansionTile(
           key: ValueKey('student-record-history-${widget.student}'),
           initiallyExpanded: pending > 0,
           title: const Text('Change history'),
-          subtitle: Text(
-            '$pending pending changes · ${history.length} recorded changes',
-          ),
-          children: [
-            if (history.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'No changes recorded yet. History starts when this workflow is enabled.',
-                ),
-              ),
-            ...history.map(
-              (change) => ExpansionTile(
-                title: Text('${change['status']} · ${change['requesterName']}'),
-                subtitle: Text('${change['createdAt']}\n${change['reason']}'),
-                children: [
-                  if (change['approverName'] != null)
-                    ListTile(
-                      title: Text('Approver: ${change['approverName']}'),
-                      subtitle: Text(
-                        '${change['decisionReason'] ?? 'Awaiting decision'}',
-                      ),
-                    ),
-                  StudentRecordDiff(
-                    before: Map<String, dynamic>.from(
-                      change['before'] as Map? ?? {},
-                    ),
-                    proposed: Map<String, dynamic>.from(
-                      change['proposed'] as Map? ?? {},
-                    ),
-                  ),
-                  for (final event
-                      in (change['events'] as List? ?? []).whereType<Map>())
-                    ListTile(
-                      title: Text('${event['action']} · ${event['actorName']}'),
-                      subtitle: Text(
-                        '${event['occurredAt']}\n${event['reason']}\n${(event['notifications'] as List? ?? []).whereType<Map>().map((n) => '${n['recipient']}: ${n['readAt'] == null ? 'Delivered, not acknowledged' : 'Acknowledged ${n['readAt']}'}').join('\n')}',
-                      ),
-                    ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (change['canApprove'] == true) ...[
-                        FilledButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _decide(change, 'APPROVE'),
-                          child: const Text('Approve'),
-                        ),
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _decide(change, 'REJECT'),
-                          child: const Text('Reject'),
-                        ),
-                      ],
-                      if (change['canWithdraw'] == true)
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _decide(change, 'WITHDRAW'),
-                          child: const Text('Withdraw request'),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                ],
-              ),
-            ),
-          ],
+          subtitle: summary,
+          children: entries,
         ),
       );
     },

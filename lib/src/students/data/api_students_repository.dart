@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../admissions/data/admissions_api_client.dart';
+import '../../admissions/domain/student_health_answers.dart';
 import '../../config/api_config.dart';
 import '../../fees/data/fee_api_client.dart';
 import '../../fees/domain/class_requirement_models.dart';
@@ -17,6 +18,7 @@ class ApiStudentsRepository implements StudentsRepository {
     required String? accessToken,
     this.onRefreshAccessToken,
     http.Client? client,
+    FeeApiClient? feeApi,
   }) : _client = client ?? http.Client(),
        _accessToken = accessToken,
        _admissions = AdmissionsApiClient(
@@ -24,11 +26,13 @@ class ApiStudentsRepository implements StudentsRepository {
          onRefreshAccessToken: onRefreshAccessToken,
          client: client,
        ),
-       _fees = FeeApiClient(
-         accessToken: accessToken,
-         onRefreshAccessToken: onRefreshAccessToken,
-         client: client,
-       );
+       _fees =
+           feeApi ??
+           FeeApiClient(
+             accessToken: accessToken,
+             onRefreshAccessToken: onRefreshAccessToken,
+             client: client,
+           );
 
   final String customSchoolId;
   final String? viewerRole;
@@ -258,6 +262,20 @@ class ApiStudentsRepository implements StudentsRepository {
   @override
   Future<List<FeeAdjustmentApprover>> getFeeAdjustmentApprovers() =>
       _fees.getFeeAdjustmentApprovers(customSchoolId);
+
+  @override
+  Future<PaymentReversal> createPaymentReversal({
+    required int paymentId,
+    required String reason,
+    int? approverId,
+    required bool submitForApproval,
+  }) => _fees.createPaymentReversal(
+    customSchoolId: customSchoolId,
+    paymentId: paymentId,
+    reason: reason,
+    approverId: approverId,
+    submitForApproval: submitForApproval,
+  );
 
   @override
   Future<StudentFeeAdjustment> createFeeAdjustment({
@@ -508,7 +526,10 @@ class ApiStudentsRepository implements StudentsRepository {
               ...termAdjustments
                   .where((item) => item.customStudentId == studentId)
                   .map(_studentAdjustment),
-              ..._feeAdjustments(feeAccount, onlyWaivers: true),
+              ...studentFeeAdjustmentsFromAccount(
+                feeAccount,
+                onlyWaivers: true,
+              ),
             ],
       paymentReversals: _paymentReversals(
         reversals.where(
@@ -545,6 +566,13 @@ class ApiStudentsRepository implements StudentsRepository {
     );
     return _collectionReceipt(Map<String, dynamic>.from(value as Map));
   }
+
+  @override
+  Future<List<int>> downloadFeePaymentReceipt(int paymentId) =>
+      _fees.downloadPaymentReceipts(
+        customSchoolId: customSchoolId,
+        paymentIds: [paymentId],
+      );
 
   @override
   Future<List<int>> downloadStudentItemReceipt({
@@ -599,6 +627,101 @@ class ApiStudentsRepository implements StudentsRepository {
   }
 
   @override
+  Future<List<StudentRequirementAdjustment>> getItemAdjustmentHistory({
+    required String studentId,
+    required String requirementId,
+  }) async {
+    final value = await _json(
+      'GET',
+      '/api/schools/$customSchoolId/students/$studentId/requirement-collections/items/$requirementId/adjustments',
+    );
+    return (value as List? ?? const [])
+        .whereType<Map>()
+        .map(
+          (item) => StudentRequirementAdjustment.fromJson(
+            Map<String, dynamic>.from(item),
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<void> saveStudentRequirement({
+    required StudentCustomRequirement requirement,
+    required int academicTermId,
+    required bool editing,
+  }) async {
+    if (editing) {
+      await _fees.updateStudentCustomRequirement(
+        customSchoolId: customSchoolId,
+        requirementId: int.parse(requirement.id),
+        academicTermId: academicTermId,
+        requirement: requirement,
+      );
+    } else {
+      await _fees.addStudentCustomRequirement(
+        customSchoolId: customSchoolId,
+        customStudentId: requirement.studentId,
+        academicTermId: academicTermId,
+        requirement: requirement,
+      );
+    }
+  }
+
+  @override
+  Future<List<FeeApprover>> getStudentRequirementApprovers() =>
+      _fees.getStudentRequirementApprovers(customSchoolId);
+
+  @override
+  Future<void> submitStudentRequirement(
+    String requirementId,
+    int approverId, {
+    String note = '',
+  }) async {
+    await _fees.submitStudentCustomRequirement(
+      customSchoolId: customSchoolId,
+      requirementId: int.parse(requirementId),
+      approverId: approverId,
+      note: note,
+    );
+  }
+
+  @override
+  Future<void> withdrawStudentRequirement(String requirementId) async {
+    await _fees.withdrawStudentCustomRequirement(
+      customSchoolId: customSchoolId,
+      requirementId: int.parse(requirementId),
+    );
+  }
+
+  @override
+  Future<void> approveStudentRequirement(String requirementId) async {
+    await _fees.approveStudentCustomRequirement(
+      customSchoolId: customSchoolId,
+      requirementId: int.parse(requirementId),
+    );
+  }
+
+  @override
+  Future<void> rejectStudentRequirement(
+    String requirementId,
+    String reason,
+  ) async {
+    await _fees.rejectStudentCustomRequirement(
+      customSchoolId: customSchoolId,
+      requirementId: int.parse(requirementId),
+      reason: reason,
+    );
+  }
+
+  @override
+  Future<void> deleteStudentRequirement(String requirementId) =>
+      _fees.deleteStudentCustomRequirement(
+        customSchoolId: customSchoolId,
+        requirementId: int.parse(requirementId),
+      );
+
+  @override
   Future<void> exemptStudentFromItem({
     required String studentId,
     required String requirementId,
@@ -610,6 +733,27 @@ class ApiStudentsRepository implements StudentsRepository {
       'POST',
       '/api/schools/$customSchoolId/students/$studentId/requirement-collections/items/$requirementId/exemption',
       body: {
+        'reason': reason.trim(),
+        'submit': submit,
+        if (approverId != null) 'approverId': approverId,
+      },
+    );
+  }
+
+  @override
+  Future<void> adjustStudentItemQuantity({
+    required String studentId,
+    required String requirementId,
+    required int adjustedQuantity,
+    required String reason,
+    int? approverId,
+    required bool submit,
+  }) async {
+    await _json(
+      'POST',
+      '/api/schools/$customSchoolId/students/$studentId/requirement-collections/items/$requirementId/quantity-adjustment',
+      body: {
+        'adjustedQuantity': adjustedQuantity,
         'reason': reason.trim(),
         'submit': submit,
         if (approverId != null) 'approverId': approverId,
@@ -631,8 +775,6 @@ class ApiStudentsRepository implements StudentsRepository {
       ),
       const <ClassRequirementGroup>[],
     );
-    if (groups.isEmpty) return const [];
-
     final progress = await _optional<StudentRequirementProgress?>(
       _fees.getStudentRequirements(
         customSchoolId: customSchoolId,
@@ -641,31 +783,43 @@ class ApiStudentsRepository implements StudentsRepository {
       ),
       null,
     );
-    if (progress == null) {
-      final normalizedGradeName = gradeLevelName.trim().toLowerCase();
-      final approved = groups.where(
-        (item) =>
-            item.status == RequirementStatus.approved &&
-            ((gradeLevelId > 0 && item.gradeLevelId == gradeLevelId) ||
-                (normalizedGradeName.isNotEmpty &&
-                    item.className.trim().toLowerCase() ==
-                        normalizedGradeName)),
-      );
-      if (approved.isEmpty) return const [];
-      return approved.first.items
-          .map(
-            (item) => StudentRequirement(
-              id: '',
-              name: item.name,
-              requiredQuantity: item.quantity,
-              receivedQuantity: 0,
-              unit: item.unit,
-              status: StudentRequirementStatus.awaitingPublication,
-              note: item.instructions,
-            ),
-          )
-          .toList();
-    }
+    final normalizedGradeName = gradeLevelName.trim().toLowerCase();
+    final approved = groups
+        .where(
+          (item) =>
+              item.status == RequirementStatus.approved &&
+              ((gradeLevelId > 0 && item.gradeLevelId == gradeLevelId) ||
+                  (normalizedGradeName.isNotEmpty &&
+                      item.className.trim().toLowerCase() ==
+                          normalizedGradeName)),
+        )
+        .firstOrNull;
+    final publishedKeys = <String>{
+      for (final item
+          in approved?.publishedChecklistItems ??
+              const <ClassRequirementItem>[])
+        item.identityKey,
+      for (final item
+          in progress?.items ?? const <StudentRequirementItemProgress>[])
+        item.itemKey.isEmpty ? item.itemId : item.itemKey,
+    };
+    final awaitingPublication =
+        approved?.items
+            .where((item) => !publishedKeys.contains(item.identityKey))
+            .map(
+              (item) => StudentRequirement(
+                id: '',
+                name: item.name,
+                requiredQuantity: item.quantity,
+                receivedQuantity: 0,
+                unit: item.unit,
+                status: StudentRequirementStatus.awaitingPublication,
+                note: item.instructions,
+              ),
+            )
+            .toList() ??
+        const <StudentRequirement>[];
+    if (progress == null) return awaitingPublication;
     final group = groups.where((item) => item.id == progress.classGroupId);
     final classItems = group.isEmpty
         ? const <ClassRequirementItem>[]
@@ -676,37 +830,19 @@ class ApiStudentsRepository implements StudentsRepository {
       ...progress.items.map((item) {
         final definition = byId[item.itemId];
         final adjustment = progress.adjustments[item.itemId];
-        final exemption =
-            adjustment?.type == RequirementAdjustmentType.fullWaiver &&
-                adjustment?.workflowStatus != null
-            ? adjustment
-            : null;
-        return StudentRequirement(
+        return _studentRequirement(
           id: item.obligationId,
           name: definition?.name ?? item.itemKey,
           requiredQuantity: item.requiredQuantity,
           receivedQuantity: item.receivedQuantity,
           unit: definition?.unit ?? '',
           status: _requirementStatus(item.status),
-          note: exemption?.reason ?? adjustment?.notes ?? '',
-          exemptionRequestId: exemption?.adjustmentId ?? 0,
-          exemptionStatus: switch (exemption?.workflowStatus) {
-            StudentSpecificRequirementStatus.draft =>
-              StudentItemExemptionStatus.draft,
-            StudentSpecificRequirementStatus.pendingApproval =>
-              StudentItemExemptionStatus.pendingApproval,
-            StudentSpecificRequirementStatus.changesRequested =>
-              StudentItemExemptionStatus.changesRequested,
-            StudentSpecificRequirementStatus.active =>
-              StudentItemExemptionStatus.approved,
-            _ => null,
-          },
-          exemptionApproverName: exemption?.assignedApproverName ?? '',
-          exemptionRejectionReason: exemption?.rejectionReason ?? '',
+          adjustment: adjustment,
+          quantityAdjusted: item.quantityAdjusted,
         );
       }),
       ...progress.customRequirements.map(
-        (item) => StudentRequirement(
+        (item) => _studentRequirement(
           id: item.id,
           name: item.name,
           requiredQuantity: item.quantity,
@@ -714,7 +850,9 @@ class ApiStudentsRepository implements StudentsRepository {
           unit: item.unit,
           status: switch (item.status) {
             StudentSpecificRequirementStatus.active =>
-              item.receivedQuantity >= item.quantity
+              item.requirementStatus.isNotEmpty
+                  ? _requirementStatus(item.requirementStatus)
+                  : item.receivedQuantity >= item.quantity
                   ? StudentRequirementStatus.complete
                   : item.receivedQuantity > 0
                   ? StudentRequirementStatus.partial
@@ -728,9 +866,60 @@ class ApiStudentsRepository implements StudentsRepository {
           },
           note: item.notes,
           studentSpecific: true,
+          customRequirement: item,
+          adjustment: item.adjustment,
+          quantityAdjusted: item.quantityAdjusted,
         ),
       ),
+      ...awaitingPublication,
     ];
+  }
+
+  StudentRequirement _studentRequirement({
+    required String id,
+    required String name,
+    required int requiredQuantity,
+    required int receivedQuantity,
+    required String unit,
+    required StudentRequirementStatus status,
+    String note = '',
+    bool studentSpecific = false,
+    StudentCustomRequirement? customRequirement,
+    StudentRequirementAdjustment? adjustment,
+    bool quantityAdjusted = false,
+  }) {
+    final exemption =
+        adjustment?.type == RequirementAdjustmentType.fullWaiver &&
+            adjustment?.workflowStatus != null
+        ? adjustment
+        : null;
+    return StudentRequirement(
+      id: id,
+      name: name,
+      requiredQuantity: requiredQuantity,
+      receivedQuantity: receivedQuantity,
+      unit: unit,
+      status: status,
+      note: exemption?.reason ?? note,
+      studentSpecific: studentSpecific,
+      customRequirement: customRequirement,
+      exemptionRequestId: exemption?.adjustmentId ?? 0,
+      exemptionStatus: switch (exemption?.workflowStatus) {
+        StudentSpecificRequirementStatus.draft =>
+          StudentItemExemptionStatus.draft,
+        StudentSpecificRequirementStatus.pendingApproval =>
+          StudentItemExemptionStatus.pendingApproval,
+        StudentSpecificRequirementStatus.changesRequested =>
+          StudentItemExemptionStatus.changesRequested,
+        StudentSpecificRequirementStatus.active =>
+          StudentItemExemptionStatus.approved,
+        _ => null,
+      },
+      exemptionApproverName: exemption?.assignedApproverName ?? '',
+      exemptionRejectionReason: exemption?.rejectionReason ?? '',
+      adjustment: adjustment,
+      quantityAdjusted: quantityAdjusted,
+    );
   }
 
   EnrolledStudent _mapStudent({
@@ -754,6 +943,7 @@ class ApiStudentsRepository implements StudentsRepository {
         ? null
         : guardians.first;
     final medical = _map(json['medicalCondition']);
+    final medicalConditions = _medicalConditions(medical);
     final feeBalance = feeAccount?.balance ?? feeRow?.balance ?? 0;
     final enrolledOn = _date(json['enrolledOn'] ?? json['createdAt']);
     final termStart = _date(term.startDate);
@@ -799,6 +989,7 @@ class ApiStudentsRepository implements StudentsRepository {
       householdId: detail.householdId == null
           ? ''
           : 'Household ${detail.householdId}',
+      householdRecordId: detail.householdId,
       status: _studentStatus(detail.status),
       enrolledOn: enrolledOn,
       newThisTerm: newThisTerm,
@@ -817,8 +1008,11 @@ class ApiStudentsRepository implements StudentsRepository {
       religion: _namedValue(json['religion']),
       address: _address(json['address']),
       bloodGroup: _namedValue(medical?['bloodGroup']),
-      medicalAlerts: _medicalAlerts(medical),
-      medicalConditions: _medicalConditions(medical),
+      medicalAlerts: medicalConditions
+          .where((condition) => condition.hasCondition == true)
+          .map((condition) => condition.name)
+          .toList(),
+      medicalConditions: medicalConditions,
       allergies: StudentAllergies(
         food: _names(medical?['foodAllergies']),
         medication: _names(medical?['medicalAllergies']),
@@ -827,8 +1021,9 @@ class ApiStudentsRepository implements StudentsRepository {
       vaccinations: _vaccinations(json['vaccinationRecords']),
       householdMembers: householdMembers,
       attendance: attendance.records,
-      fees: _feeItems(feeAccount),
-      feeAdjustments: feeAdjustments ?? _feeAdjustments(feeAccount),
+      fees: studentFeeItemsFromAccount(feeAccount),
+      feeAdjustments:
+          feeAdjustments ?? studentFeeAdjustmentsFromAccount(feeAccount),
       payments: _payments(feeAccount),
       paymentReversals: paymentReversals,
       requirements: requirements,
@@ -1004,46 +1199,42 @@ List<StudentMedicalCondition> _medicalConditions(
   if (raw is! List) return const [];
   return raw.whereType<Map>().map((item) {
     final map = Map<String, dynamic>.from(item);
-    final value = '${map['value'] ?? ''}'.toUpperCase();
-    final description = '${map['valueDescription'] ?? ''}'.toUpperCase();
     return StudentMedicalCondition(
-      name: '${map['conditionName'] ?? ''}',
-      hasCondition: value == '1' || description == 'YES',
+      conditionTypeId: int.tryParse('${map['conditionTypeId'] ?? map['id']}'),
+      name: '${map['conditionName'] ?? ''}'.trim(),
+      hasCondition: medicalConditionAnswer(
+        map['value'],
+        map['valueDescription'],
+      ),
       notes: '${map['notes'] ?? ''}',
     );
   }).toList();
-}
-
-List<String> _medicalAlerts(Map<String, dynamic>? medical) {
-  return _medicalConditions(
-    medical,
-  ).where((item) => item.hasCondition).map((item) => item.name).toList();
 }
 
 List<StudentVaccination> _vaccinations(Object? value) {
   if (value is! List) return const [];
   return value.whereType<Map>().map((raw) {
     final item = Map<String, dynamic>.from(raw);
-    final status = '${item['status'] ?? ''}'.toUpperCase();
+    final status = '${item['status'] ?? ''}'.trim().toUpperCase();
     return StudentVaccination(
+      id: int.tryParse('${item['vaccinationId'] ?? item['id']}'),
       name: '${item['name'] ?? ''}',
-      status: switch (status) {
-        'YES' ||
-        'RECEIVED' ||
-        'VACCINATED' => StudentVaccinationStatus.received,
-        'NO' ||
-        'NOT_RECEIVED' ||
-        'NOT VACCINATED' => StudentVaccinationStatus.notReceived,
-        _ => StudentVaccinationStatus.pending,
+      status: switch (vaccinationAnswer(status)) {
+        true => StudentVaccinationStatus.received,
+        false => StudentVaccinationStatus.notReceived,
+        null =>
+          status == 'PENDING'
+              ? StudentVaccinationStatus.pending
+              : StudentVaccinationStatus.unanswered,
       },
-      required: item['required'] == true,
+      required: item['required'] == true || item['isRequired'] == true,
       receivedOn: _date(item['dateReceived']),
       notes: '${item['notes'] ?? ''}',
     );
   }).toList();
 }
 
-List<StudentFeeItem> _feeItems(FeeStudentAccount? account) {
+List<StudentFeeItem> studentFeeItemsFromAccount(FeeStudentAccount? account) {
   if (account == null) return const [];
   return account.assessments
       .map(
@@ -1051,27 +1242,31 @@ List<StudentFeeItem> _feeItems(FeeStudentAccount? account) {
           id: item.assessmentId,
           name: item.feeName,
           amount: item.amount,
-          paid: 0,
+          paid: account.payments
+              .expand((payment) => payment.allocations)
+              .where((line) => line.assessmentId == item.assessmentId)
+              .fold(0.0, (sum, line) => sum + line.appliedAmount),
+          category: item.categoryName,
+          description: item.description,
+          dueDate: item.dueDate,
         ),
       )
       .toList();
 }
 
-List<StudentFeeAdjustment> _feeAdjustments(
+List<StudentFeeAdjustment> studentFeeAdjustmentsFromAccount(
   FeeStudentAccount? account, {
   bool onlyWaivers = false,
 }) {
   if (account == null) return const [];
   return account.adjustments
-      .where(
-        (item) =>
-            !onlyWaivers ||
-            item.adjustmentType.toUpperCase().startsWith('WAIVER:'),
-      )
+      .where((item) => !onlyWaivers || item.isTemplateAdjustment)
       .map((item) {
         final type = item.adjustmentType.toUpperCase();
         return StudentFeeAdjustment(
-          id: '${item.adjustmentId}',
+          id: item.isTemplateAdjustment
+              ? 'WAIVER-${item.adjustmentId}'
+              : '${item.adjustmentId}',
           feeName: item.feeName.isEmpty ? 'Overall fee account' : item.feeName,
           type: type.contains('SURCHARGE') || item.amount > 0
               ? StudentFeeAdjustmentType.surcharge
@@ -1112,7 +1307,10 @@ List<StudentPayment> _payments(FeeStudentAccount? account) {
   if (account == null) return const [];
   return account.payments.map((item) {
     final status = item.status.toUpperCase();
-    final amountApplied = status == 'COMPLETED' ? item.netAmount : 0.0;
+    final amountApplied =
+        const {'COMPLETED', 'PARTIALLY_REFUNDED'}.contains(status)
+        ? item.netAmount
+        : 0.0;
     return StudentPayment(
       id: item.id,
       date:
@@ -1130,6 +1328,7 @@ List<StudentPayment> _payments(FeeStudentAccount? account) {
       receivedBy: item.receivedBy,
       overpaymentAmount: item.overpaymentAmount,
       overpaymentReason: item.overpaymentReason,
+      allocations: item.allocations,
     );
   }).toList();
 }
@@ -1209,7 +1408,8 @@ StudentRequirementStatus _requirementStatus(String status) => switch (status
     .toUpperCase()) {
   'FULFILLED' || 'COMPLETE' || 'RECEIVED' => StudentRequirementStatus.complete,
   'PARTIAL' => StudentRequirementStatus.partial,
-  'WAIVED' => StudentRequirementStatus.waived,
+  'WAIVED' || 'CASH_EQUIVALENT' => StudentRequirementStatus.waived,
+  'INACTIVE' => StudentRequirementStatus.inactive,
   _ => StudentRequirementStatus.outstanding,
 };
 

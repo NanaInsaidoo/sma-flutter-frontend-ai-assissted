@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../common/approver_picker.dart';
 import '../data/assessment_api_client.dart';
 import '../domain/teacher_assessment_scope.dart';
 import '../../dashboard/data/teacher_workspace_api_client.dart';
@@ -5674,6 +5675,11 @@ class _CompleteAssessmentWorkflowState
                 controller: controller,
                 autofocus: true,
                 maxLines: 3,
+                onChanged: (value) {
+                  if (validation != null && value.trim().length >= 5) {
+                    setDialogState(() => validation = null);
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: 'Reason for generating reports early',
                   errorText: validation,
@@ -7460,14 +7466,14 @@ class _CompleteAssessmentWorkflowState
                       ),
                     ),
                   ),
-                  DropdownButtonFormField<String>(
+                  ApproverFormField<String>(
                     key: const ValueKey('source-correction-approver'),
                     value: approver,
                     decoration: const InputDecoration(
                       labelText: 'Approver',
                       hintText: 'Choose who will approve this correction',
                     ),
-                    items: _correctionApproverItems(approvers),
+                    options: usernameApproverOptions(approvers),
                     onChanged: (value) =>
                         setDialogState(() => approver = value),
                   ),
@@ -7608,13 +7614,13 @@ class _CompleteAssessmentWorkflowState
                       onChanged: (value) => proposed = value,
                     ),
                   const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
+                  ApproverFormField<String>(
                     value: approver,
                     decoration: const InputDecoration(
                       labelText: 'Approver',
                       hintText: 'Choose who will approve this correction',
                     ),
-                    items: _correctionApproverItems(approvers),
+                    options: usernameApproverOptions(approvers),
                     onChanged: (value) =>
                         setDialogState(() => approver = value),
                   ),
@@ -7733,23 +7739,6 @@ class _CompleteAssessmentWorkflowState
     await _openStudentCorrectionWorkflow(student);
     return true;
   }
-
-  List<DropdownMenuItem<String>> _correctionApproverItems(
-    List<Map<String, dynamic>> approvers,
-  ) => approvers
-      .map((entry) {
-        final username = '${entry['username'] ?? ''}'.trim();
-        final name = '${entry['name'] ?? username}'.trim();
-        final role = '${entry['role'] ?? ''}'
-            .replaceAll('_', ' ')
-            .toLowerCase();
-        return DropdownMenuItem(
-          value: username,
-          child: Text(role.isEmpty ? name : '$name · $role'),
-        );
-      })
-      .where((item) => item.value?.isNotEmpty == true)
-      .toList();
 
   String? _evaluationCriterionKey(String value) {
     final normalized = value
@@ -11433,6 +11422,8 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                               labelText: 'Title',
                               hintText: 'Enter assessment title',
                             ),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
                                 ? 'Enter the assessment title'
@@ -11505,6 +11496,8 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                                     ? 'Reset entered scores before changing this value.'
                                     : null,
                               ),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) {
                                 final score = int.tryParse(value ?? '');
                                 return score == null || score <= 0
@@ -11953,6 +11946,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                   labelText: 'Assessment Title *',
                   hintText: 'e.g., Fractions Exercise 1',
                 ),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'Enter the assessment title'
                     : null,
@@ -11968,6 +11962,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                       ? 'Reset entered scores before changing this value.'
                       : null,
                 ),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) {
                   final score = int.tryParse(value ?? '');
                   return score == null || score <= 0
@@ -12319,6 +12314,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
           )
           .toList(),
       onChanged: onChanged,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       validator: (selected) =>
           selected == null || selected.isEmpty ? 'Select $label' : null,
     );
@@ -12327,6 +12323,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
   Widget _dateField() {
     return FormField<DateTime>(
       initialValue: _dateGiven,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       validator: (_) => _dateGiven == null ? 'Select a date' : null,
       builder: (field) {
         return InkWell(
@@ -12574,6 +12571,11 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                 autofocus: true,
                 minLines: 3,
                 maxLines: 5,
+                onChanged: (value) {
+                  if (validation != null && value.trim().length >= 5) {
+                    setDialogState(() => validation = null);
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: 'Reason for change',
                   hintText: 'Enter a clear reason',
@@ -12625,6 +12627,11 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                 controller: controller,
                 autofocus: true,
                 maxLines: 3,
+                onChanged: (value) {
+                  if (validation != null && value.trim().length >= 5) {
+                    setDialogState(() => validation = null);
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: 'Reason for recording this early',
                   errorText: validation,
@@ -13639,6 +13646,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Request score correction'),
+          scrollable: true,
           content: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 540),
             child: Column(
@@ -13684,29 +13692,14 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
+                ApproverFormField<String>(
                   key: const ValueKey('score-correction-approver'),
                   value: selectedApprover,
                   decoration: const InputDecoration(
                     labelText: 'Approver',
                     hintText: 'Choose approver',
                   ),
-                  items: approvers.map((approver) {
-                    final username = '${approver['username'] ?? ''}'.trim();
-                    final name = '${approver['name'] ?? username}'.trim();
-                    final role = '${approver['role'] ?? ''}'
-                        .replaceAll('_', ' ')
-                        .toLowerCase();
-                    final roleLabel = role.isEmpty
-                        ? ''
-                        : '${role[0].toUpperCase()}${role.substring(1)}';
-                    return DropdownMenuItem(
-                      value: username,
-                      child: Text(
-                        roleLabel.isEmpty ? name : '$name · $roleLabel',
-                      ),
-                    );
-                  }).toList(),
+                  options: usernameApproverOptions(approvers),
                   onChanged: approvers.isEmpty
                       ? null
                       : (value) =>

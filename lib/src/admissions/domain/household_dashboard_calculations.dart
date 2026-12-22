@@ -16,6 +16,39 @@ HouseholdFeeState householdFeeState(FeeStudentAccount? account) {
   return HouseholdFeeState.settled;
 }
 
+({double surcharge, double discount, double waiver}) householdFeeAdjustments(
+  FeeStudentAccount account,
+) {
+  var surcharge = 0.0;
+  var discount = 0.0;
+  var waiver = 0.0;
+  for (final adjustment in account.adjustments) {
+    final isWaiver = adjustment.isTemplateAdjustment;
+    final status = adjustment.status.trim().toUpperCase();
+    final posted =
+        const {'APPROVED', 'COMPLETE', 'COMPLETED'}.contains(status) ||
+        (isWaiver && status == 'ACTIVE');
+    if (!posted) continue;
+    if (adjustment.amount > 0) {
+      surcharge += adjustment.amount;
+    } else if (isWaiver) {
+      waiver -= adjustment.amount;
+    } else {
+      discount -= adjustment.amount;
+    }
+  }
+  final net = account.totalAdjustments;
+  // Older fee-account responses may only contain the net amount.
+  if (((surcharge - discount - waiver - net) * 100).round() != 0) {
+    return (
+      surcharge: net > 0 ? net : 0,
+      discount: net < 0 ? -net : 0,
+      waiver: 0,
+    );
+  }
+  return (surcharge: surcharge, discount: discount, waiver: waiver);
+}
+
 double householdOutstandingTotal(Iterable<FeeStudentAccount> accounts) {
   return accounts.fold<double>(
     0,

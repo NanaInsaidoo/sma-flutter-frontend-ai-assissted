@@ -8,12 +8,32 @@ import 'package:school_management_app/src/staff/data/staff_api_client.dart';
 import 'package:school_management_app/src/staff/presentation/staff_screen.dart';
 import 'package:school_management_app/src/theme/app_theme.dart';
 
+Map<String, dynamic> _reference(
+  int id,
+  String name, {
+  String relationship = 'Former supervisor',
+  String duration = '3 years',
+}) => {
+  'id': id,
+  'referenceName': name,
+  'referenceJobTitle': 'Manager',
+  'referenceOrganization': 'Example Company',
+  'referencePhoneNumber': '+233241234567',
+  'referenceEmail': 'ama@example.test',
+  'relationshipToApplicant': relationship,
+  'durationKnown': duration,
+  'canBeContacted': true,
+};
+
 void main() {
   Future<void> pumpStaffDirectory(
     WidgetTester tester, {
     List<http.Request>? requests,
     String nanaAccountStatus = 'ACTIVE',
     bool includeResume = false,
+    List<Map<String, dynamic>>? references,
+    bool invitationSmsAvailable = false,
+    String resendStatus = 'SENT',
   }) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
@@ -22,6 +42,55 @@ void main() {
 
     final client = MockClient((request) async {
       requests?.add(request);
+      if (request.url.path.endsWith('/invitation-delivery-options')) {
+        return http.Response(
+          jsonEncode({
+            'smsAvailable': invitationSmsAvailable,
+            'phoneNumber': '+233240000002',
+            'email': 'nana@example.com',
+            'dateOfBirthAvailable': true,
+          }),
+          200,
+        );
+      }
+      if (request.url.path.endsWith('/invitations/invitation-7/resend-code')) {
+        return http.Response(
+          jsonEncode({
+            'deliveryStatus': resendStatus,
+            'deliveryChannel': jsonDecode(request.body)['deliveryChannel'],
+            'maskedDestination': 'n***@example.com',
+          }),
+          200,
+        );
+      }
+      const referencePath = '/staff-management/STAFF-7/employment-reference';
+      if (references != null && request.url.path.endsWith(referencePath)) {
+        if (request.method == 'POST') {
+          references.add({
+            'id': 90,
+            ...jsonDecode(request.body) as Map<String, dynamic>,
+          });
+          return http.Response('{}', 200);
+        }
+        return http.Response(jsonEncode(references), 200);
+      }
+      if (references != null && request.url.path.contains('$referencePath/')) {
+        final referenceId = int.parse(request.url.pathSegments.last);
+        if (request.method == 'DELETE') {
+          references.removeWhere((reference) => reference['id'] == referenceId);
+          return http.Response('', 204);
+        }
+        if (request.method == 'PUT') {
+          final index = references.indexWhere(
+            (reference) => reference['id'] == referenceId,
+          );
+          references[index] = {
+            'id': referenceId,
+            ...jsonDecode(request.body) as Map<String, dynamic>,
+          };
+          return http.Response('{}', 200);
+        }
+      }
       if (request.url.path.endsWith('/api/lookup/departments')) {
         return http.Response(
           jsonEncode([
@@ -101,7 +170,9 @@ void main() {
       if (request.url.path.contains('/staff-management/schools/')) {
         return http.Response(
           jsonEncode(
-            includeResume
+            includeResume ||
+                    references != null ||
+                    nanaAccountStatus == 'INVITED'
                 ? [
                     {
                       'staffId': 'STAFF-7',
@@ -110,14 +181,20 @@ void main() {
                       'departmentName': 'Academic',
                       'employmentType': 'Permanent',
                       'startDate': '2026-08-02',
+                      if (nanaAccountStatus == 'INVITED') ...{
+                        'invitationToken': 'invitation-7',
+                        'invitationStatus': 'CODE_SENT',
+                        'invitationDeliveryStatus': 'SENT',
+                      },
                       'resumeDocuments': [
-                        {
-                          'documentId': 'DOC-7',
-                          'fileName': 'nana-resume.pdf',
-                          'fileType': 'application/pdf',
-                          'fileSize': 2048,
-                          'status': 'ACTIVE',
-                        },
+                        if (includeResume)
+                          {
+                            'documentId': 'DOC-7',
+                            'fileName': 'nana-resume.pdf',
+                            'fileType': 'application/pdf',
+                            'fileSize': 2048,
+                            'status': 'ACTIVE',
+                          },
                       ],
                     },
                   ]
@@ -277,6 +354,10 @@ void main() {
     await tester.enterText(textField('First name *'), 'Ama');
     await tester.enterText(textField('Last name *'), 'Boateng');
     await tester.enterText(textField('Phone *'), '0240000004');
+    await tester.tap(textField('Date of birth *'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('staff-job-title')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Teacher').last);
@@ -294,6 +375,58 @@ void main() {
     expect(find.text('Employment type (optional)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final smsAvailable in [true, false]) {
+    testWidgets(
+      'resending displays the actual contact and chooses the available channel: SMS=$smsAvailable',
+      (tester) async {
+        final requests = <http.Request>[];
+        await pumpStaffDirectory(
+          tester,
+          nanaAccountStatus: 'INVITED',
+          invitationSmsAvailable: smsAvailable,
+          resendStatus: smsAvailable ? 'SENT' : 'FAILED',
+          requests: requests,
+        );
+        await tester.tap(find.text('Onboarding'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Nana Boateng'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Account actions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resend invitation'));
+        await tester.pumpAndSettle();
+        expect(find.text('Resend activation code'), findsOneWidget);
+        expect(find.text('+233240000002'), findsOneWidget);
+        expect(find.text('nana@example.com'), findsWidgets);
+        final sms = find.widgetWithText(RadioListTile<String>, 'Phone (SMS)');
+        expect(
+          tester.widget<RadioListTile<String>>(sms).groupValue,
+          smsAvailable ? 'SMS' : 'EMAIL',
+        );
+        if (smsAvailable) {
+          await tester.tap(find.text('Email').last);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('Resend code'));
+        await tester.pumpAndSettle();
+        final resend = requests.singleWhere(
+          (request) => request.url.path.endsWith(
+            '/invitations/invitation-7/resend-code',
+          ),
+        );
+        expect(jsonDecode(resend.body), {'deliveryChannel': 'EMAIL'});
+        expect(
+          find.text(
+            smsAvailable
+                ? 'Activation code sent to n***@example.com.'
+                : 'The activation code could not be delivered. You can try again.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+  }
 
   testWidgets('staff status badges hug their labels in table columns', (
     tester,
@@ -453,6 +586,164 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('staff references can be viewed, edited, added and removed', (
+    tester,
+  ) async {
+    final requests = <http.Request>[];
+    final references = [
+      _reference(
+        12,
+        'Ama Mensah',
+        relationship: 'Former team lead',
+        duration: '3 and a half years',
+      ),
+    ];
+    await pumpStaffDirectory(
+      tester,
+      requests: requests,
+      references: references,
+    );
+
+    expect(
+      requests.any(
+        (request) => request.url.path.contains('/employment-reference'),
+      ),
+      isFalse,
+    );
+    await tester.tap(find.text('Nana Boateng'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('References'));
+    await tester.pumpAndSettle();
+    expect(find.text('Employment references (1)'), findsOneWidget);
+    expect(find.text('Ama Mensah'), findsOneWidget);
+    expect(find.text('Former team lead'), findsOneWidget);
+    expect(find.text('3 and a half years'), findsOneWidget);
+    expect(find.text('ama@example.test'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('staff-reference-actions-12')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit reference'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    Finder field(String label) => find.descendant(
+      of: dialog,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == label,
+      ),
+    );
+    Finder dialogText(String text) =>
+        find.descendant(of: dialog, matching: find.text(text));
+    expect(
+      tester
+          .widget<TextField>(field('Relationship details (optional)'))
+          .controller
+          ?.text,
+      'Former team lead',
+    );
+    expect(dialogText('3 and a half years'), findsOneWidget);
+    await tester.enterText(field('Full name *'), 'Ama Boateng');
+    await tester.tap(dialogText('Save reference'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ama Boateng'), findsOneWidget);
+    expect(find.text('Ama Mensah'), findsNothing);
+    expect(references.single['relationshipToApplicant'], 'Former team lead');
+    expect(references.single['durationKnown'], '3 and a half years');
+
+    await tester.tap(find.text('Add reference'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogText('Save reference'));
+    await tester.pumpAndSettle();
+    expect(dialogText('Full name is required.'), findsOneWidget);
+    expect(references, hasLength(1));
+    await tester.enterText(field('Full name *'), 'Kofi Mensah');
+    await tester.enterText(field('Job title *'), 'Manager');
+    await tester.enterText(field('Organization *'), 'Example Company');
+    await tester.enterText(field('Phone *'), '+233241234567');
+    await tester.enterText(field('Email *'), 'kofi@example.test');
+    final relationship = find.byKey(const ValueKey('reference-relationship-0'));
+    await tester.ensureVisible(relationship);
+    await tester.tap(relationship);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Former supervisor').last);
+    await tester.pumpAndSettle();
+    final duration = find.byKey(const ValueKey('reference-duration-0'));
+    await tester.ensureVisible(duration);
+    await tester.tap(duration);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3 years').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(dialogText('No'));
+    await tester.tap(dialogText('No'));
+    await tester.pumpAndSettle();
+    await tester.tap(dialogText('Save reference'));
+    await tester.pumpAndSettle();
+    expect(find.text('Employment references (2)'), findsOneWidget);
+    expect(find.text('Kofi Mensah'), findsOneWidget);
+    expect(references.last['canBeContacted'], isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('staff-reference-actions-12')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove reference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ama Boateng'), findsNothing);
+    expect(find.text('Employment references (1)'), findsOneWidget);
+    expect(find.text('Kofi Mensah'), findsOneWidget);
+    final mutations = requests.where(
+      (request) =>
+          request.url.path.contains('/employment-reference') &&
+          request.method != 'GET',
+    );
+    expect(mutations.map((request) => request.method), [
+      'PUT',
+      'POST',
+      'DELETE',
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'staff profile allows no references and retains the five reference cap',
+    (tester) async {
+      final references = [
+        for (var index = 1; index <= 5; index++)
+          _reference(index, 'Reference $index'),
+      ];
+      await pumpStaffDirectory(tester, references: references);
+      await tester.tap(find.text('Nana Boateng'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('References'));
+      await tester.pumpAndSettle();
+      final addReference = find
+          .ancestor(
+            of: find.text('Add reference'),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is FilledButton,
+            ),
+          )
+          .first;
+      expect(find.text('Employment references (5)'), findsOneWidget);
+      expect(tester.widget<FilledButton>(addReference).onPressed, isNull);
+
+      for (var index = 1; index <= 5; index++) {
+        final actions = find.byKey(ValueKey('staff-reference-actions-$index'));
+        await tester.ensureVisible(actions);
+        await tester.tap(actions);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove reference'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('No employment references'), findsOneWidget);
+      expect(tester.widget<FilledButton>(addReference).onPressed, isNotNull);
+      expect(references, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('managing a subject-only teacher preserves technical access', (
     tester,

@@ -6,6 +6,57 @@ import 'package:http/testing.dart';
 import 'package:school_management_app/src/attendance/data/attendance_api_client.dart';
 
 void main() {
+  test('loads correction history for the selected class and date', () async {
+    final api = AttendanceApiClient(
+      accessToken: 'test-token',
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(
+          request.url.path,
+          endsWith('/api/schools/SCH-1/attendance/streams/22/change-history'),
+        );
+        expect(request.url.queryParameters['date'], '2026-12-18');
+        return http.Response(
+          jsonEncode([
+            {
+              'action': 'BULK_CORRECTION',
+              'changedBy': 'Ama Mensah',
+              'changedAt': '2026-12-18T13:47:05',
+              'reason': 'Checked signed register',
+              'recordCount': 1,
+              'detailsRecorded': true,
+              'changes': [
+                {
+                  'personId': 'STU-1',
+                  'personName': 'Kofi Agyemang',
+                  'fields': [
+                    {
+                      'field': 'Attendance',
+                      'before': 'Present',
+                      'after': 'Absent',
+                    },
+                  ],
+                },
+              ],
+            },
+          ]),
+          200,
+        );
+      }),
+    );
+
+    final history = await api.getChangeHistory(
+      customSchoolId: 'SCH-1',
+      streamId: 22,
+      date: DateTime(2026, 12, 18),
+    );
+    expect(history.single.changedAt, DateTime(2026, 12, 18, 13, 47, 5));
+    expect(history.single.changedBy, 'Ama Mensah');
+    expect(history.single.reason, 'Checked signed register');
+    expect(history.single.changes.single.personName, 'Kofi Agyemang');
+    expect(history.single.changes.single.fields.single.after, 'Absent');
+  });
+
   test('term history reads the recorded-by name and timestamp', () async {
     final api = AttendanceApiClient(
       accessToken: 'test-token',

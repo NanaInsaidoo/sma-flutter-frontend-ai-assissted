@@ -22,6 +22,9 @@ abstract class ClassRequirementsRepository extends ChangeNotifier {
   Future<void> loadPriorTermRequirements();
   Future<void> loadStudentsForClass(String classGroupId);
   Future<ClassRequirementGroup> addClass(ClassRequirementGroup group);
+  Future<ClassRequirementGroup> startRevision(String officialId);
+  Future<ClassRequirementGroup> rebaseDraft(String draftId);
+  Future<void> deleteDraft(String draftId);
   Future<ClassRequirementGroup> addRequirement(
     String classGroupId,
     ClassRequirementItem item, {

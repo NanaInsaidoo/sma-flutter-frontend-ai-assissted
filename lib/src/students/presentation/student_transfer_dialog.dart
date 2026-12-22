@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../common/approver_picker.dart';
 import '../../theme/app_theme.dart';
 import '../domain/student_models.dart';
 
@@ -509,20 +511,20 @@ class _StudentTransferDialogState extends State<StudentTransferDialog> {
     ),
   );
 
-  Widget _approverField() => DropdownButtonFormField<StudentTransferApprover>(
+  Widget _approverField() => ApproverFormField<StudentTransferApprover>(
     key: const Key('transfer-approver'),
     value: approver,
-    isExpanded: true,
     decoration: const InputDecoration(
       labelText: 'Approver *',
       helperText: 'A different administrator or headmaster must approve.',
       prefixIcon: Icon(Icons.verified_user_outlined),
     ),
-    items: approvers
+    options: approvers
         .map(
-          (item) => DropdownMenuItem(
+          (item) => ApproverOption(
             value: item,
-            child: Text(item.label, overflow: TextOverflow.ellipsis),
+            name: item.name,
+            role: item.role,
           ),
         )
         .toList(),

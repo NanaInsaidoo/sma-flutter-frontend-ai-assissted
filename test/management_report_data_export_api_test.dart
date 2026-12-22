@@ -21,6 +21,16 @@ void main() {
                   'code': 'FEES_PAYMENTS',
                   'label': 'Fees and payments',
                   'description': 'Recorded fee rows',
+                  'exports': [
+                    {
+                      'code': 'fee-payments.csv',
+                      'fileName': 'fee-payments.csv',
+                      'label': 'Fee-payment receipts',
+                      'description': 'One row per receipt',
+                      'fields': ['receipt_number', 'amount'],
+                      'supportsPeriod': true,
+                    },
+                  ],
                 },
               ],
               'terms': [
@@ -52,6 +62,7 @@ void main() {
         expect(request.headers['authorization'], 'Bearer token-1');
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         expect(body['datasets'], ['FEES_PAYMENTS']);
+        expect(body['exportFile'], 'fee-payments.csv');
         expect(body['termIds'], [4]);
         expect(body['classIds'], [8]);
         expect(body['paymentMethodIds'], [3]);
@@ -86,27 +97,29 @@ void main() {
           anonymized: true,
           includeAnalysisColumns: true,
           includeDataDictionary: true,
+          exportFile: 'fee-payments.csv',
         ),
       );
 
       expect(options.datasets.single.label, 'Fees and payments');
+      expect(options.datasets.single.exports.single.fields, hasLength(2));
       expect(options.terms.single.current, isTrue);
       expect(preview.totalRecords, 27);
       expect(requests, hasLength(2));
     },
   );
 
-  test('downloads a generated ZIP using the server filename', () async {
+  test('downloads a generated CSV using the server filename', () async {
     final client = MockClient((request) async {
       expect(request.url.path, endsWith('/data-exports'));
-      expect(request.headers['accept'], 'application/zip');
+      expect(request.headers['accept'], 'text/csv, application/zip');
       return http.Response.bytes(
-        const [80, 75, 3, 4],
+        const [105, 100, 44, 97, 109, 111, 117, 110, 116],
         200,
         headers: {
-          'content-type': 'application/zip',
+          'content-type': 'text/csv',
           'content-disposition':
-              'attachment; filename="school-analysis-data-20261015-120000.zip"',
+              'attachment; filename="incidents-20261015-120000.csv"',
         },
       );
     });
@@ -126,11 +139,12 @@ void main() {
         allAvailable: false,
         anonymized: true,
         includeAnalysisColumns: true,
-        includeDataDictionary: true,
+        includeDataDictionary: false,
+        exportFile: 'incidents.csv',
       ),
     );
 
-    expect(result.fileName, 'school-analysis-data-20261015-120000.zip');
-    expect(result.bytes, [80, 75, 3, 4]);
+    expect(result.fileName, 'incidents-20261015-120000.csv');
+    expect(result.bytes, [105, 100, 44, 97, 109, 111, 117, 110, 116]);
   });
 }

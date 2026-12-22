@@ -166,8 +166,17 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: details, matching: find.text('Class only')),
+        find.descendant(
+          of: details,
+          matching: find.textContaining(
+            'has been marked as a non-school day for Basic 1 - Section 1 only. Attendance is not required.',
+          ),
+        ),
         findsOneWidget,
+      );
+      expect(
+        find.descendant(of: details, matching: find.text('Class only')),
+        findsNothing,
       );
       expect(
         find.descendant(of: details, matching: find.text('Reason')),
@@ -181,11 +190,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: details, matching: find.text('Recorded by')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: details, matching: find.text('Ama Mensah')),
+        find.descendant(
+          of: details,
+          matching: find.text('Recorded by Ama Mensah on 18 Dec 2026'),
+        ),
         findsOneWidget,
       );
       expect(

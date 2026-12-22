@@ -76,6 +76,7 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
         final signedIn = _session != null;
         final onLogin = state.matchedLocation == '/login';
         final publicAccountFlow =
+            state.matchedLocation == '/activate' ||
             state.matchedLocation.startsWith('/activate/') ||
             state.matchedLocation == '/recover-username' ||
             state.matchedLocation == '/reset-password';
@@ -121,6 +122,7 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
             AuthScreen(
               onForgotUsername: () => _router.go('/recover-username'),
               onForgotPassword: () => _router.go('/reset-password'),
+              onActivateAccount: () => _router.go('/activate'),
               onAuthenticated: (session) {
                 if (session.isBlockedFromLogin) {
                   _sessionStore.clear();
@@ -138,6 +140,16 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
                 _restartRoleRefreshTimer();
                 _router.go(_routeForSession(session));
               },
+            ),
+          ),
+        ),
+        GoRoute(
+          path: '/activate',
+          builder: (context, state) => _selectable(
+            AccountActivationScreen(
+              key: const ValueKey('staff-code-activation'),
+              token: '',
+              onGoToLogin: () => _router.go('/login'),
             ),
           ),
         ),

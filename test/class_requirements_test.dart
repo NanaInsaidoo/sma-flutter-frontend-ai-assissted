@@ -359,55 +359,118 @@ void main() {
     },
   );
 
-  testWidgets('class requirements overview opens class student tracker', (
-    tester,
-  ) async {
-    final repository = FakeClassRequirementsRepository();
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light,
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: ClassRequirementsScreen(
-                repository: repository,
-                termName: 'Term 2 · 2025/26',
+  testWidgets(
+    'class requirements show the checklist and aggregate completion',
+    (tester) async {
+      final repository = FakeClassRequirementsRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: ClassRequirementsScreen(
+                  repository: repository,
+                  termName: 'Term 2 · 2025/26',
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.text('Items & Supplies'), findsOneWidget);
-    expect(find.text('Add class'), findsOneWidget);
-    expect(find.text('Basic 1'), findsOneWidget);
-    expect(find.text('OVERALL COMPLETION'), findsOneWidget);
-    expect(find.text('53%'), findsOneWidget);
-    expect(
-      find.text('3 of 8 fully resolved · partial receipts included'),
-      findsOneWidget,
-    );
+      expect(find.text('Items & Supplies'), findsOneWidget);
+      expect(find.text('Add class'), findsOneWidget);
+      expect(find.text('Basic 1'), findsOneWidget);
+      expect(find.text('OVERALL COMPLETION'), findsOneWidget);
+      expect(find.text('53%'), findsOneWidget);
+      expect(
+        find.text('3 of 8 fully resolved · partial receipts included'),
+        findsOneWidget,
+      );
 
-    await tester.ensureVisible(find.text('Basic 1'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Basic 1'));
-    await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Basic 1'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Basic 1'));
+      await tester.pumpAndSettle();
 
-    expect(find.text('Basic 1 requirements'), findsOneWidget);
-    expect(find.text('Add class item'), findsOneWidget);
-    expect(find.text('REQUIRED QUANTITY'), findsOneWidget);
-    expect(find.text('ESTIMATED PRICE'), findsOneWidget);
-    expect(find.text('TOTAL / STUDENT'), findsNothing);
-    expect(find.text('ACTIONS'), findsOneWidget);
-    expect(find.byTooltip('Edit requirement'), findsNWidgets(3));
-    expect(find.byTooltip('Delete requirement'), findsNWidgets(3));
-    expect(find.text('Published'), findsNWidgets(3));
-    expect(find.text('Draft'), findsNothing);
-    expect(find.text('Ama Mensah'), findsOneWidget);
-    expect(find.text('Student progress'), findsOneWidget);
-  });
+      expect(find.text('Basic 1 requirements'), findsOneWidget);
+      expect(find.text('Add class item'), findsOneWidget);
+      expect(find.text('REQUIRED QUANTITY'), findsOneWidget);
+      expect(find.text('ESTIMATED PRICE'), findsOneWidget);
+      expect(find.text('TOTAL / STUDENT'), findsNothing);
+      expect(find.text('ACTIONS'), findsOneWidget);
+      expect(find.byTooltip('Edit requirement'), findsNWidgets(3));
+      expect(find.byTooltip('Delete requirement'), findsNWidgets(3));
+      expect(find.text('Published'), findsNWidgets(3));
+      expect(find.text('Draft'), findsNothing);
+      expect(
+        find.textContaining(RegExp(r'3 items · \d+ students · \d+% complete')),
+        findsOneWidget,
+      );
+      expect(find.text('Ama Mensah'), findsNothing);
+      expect(find.text('Student progress'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'empty class checklist has one add action before the first item',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final repository = FakeClassRequirementsRepository();
+      repository.addClass(
+        const ClassRequirementGroup(
+          id: 'empty-class',
+          className: 'Nursery 1',
+          studentCount: 4,
+          items: [],
+          status: RequirementStatus.draft,
+          creatorOwned: true,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ClassRequirementsScreen(
+                repository: repository,
+                termName: 'First Term',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.text('Nursery 1'));
+      await tester.tap(find.text('Nursery 1'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add first item'), findsOneWidget);
+      expect(find.text('Add class item'), findsNothing);
+      expect(find.text('Add items first'), findsNothing);
+      expect(find.text('Draft items'), findsNothing);
+
+      await tester.tap(find.text('Add first item'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add item to Nursery 1'), findsOneWidget);
+      await tester.tap(find.text('Exercise books').last);
+      final price = find.widgetWithText(
+        TextFormField,
+        'Estimated price / unit *',
+      );
+      await tester.ensureVisible(price);
+      await tester.enterText(price, '12.50');
+      await tester.tap(find.text('Save draft'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add first item'), findsNothing);
+      expect(find.text('Add class item'), findsOneWidget);
+      expect(find.text('Submit for approval'), findsOneWidget);
+      expect(find.text('Exercise books'), findsOneWidget);
+    },
+  );
 
   testWidgets('warns when a published item list has draft changes', (
     tester,
@@ -559,11 +622,18 @@ void main() {
 
     await tester.tap(find.byKey(const Key('approve-requirement-list')));
     await tester.pumpAndSettle();
-    expect(find.text('Approved — publication required'), findsOneWidget);
-    expect(find.textContaining('The creator must publish'), findsOneWidget);
+    expect(find.text('Approved and unpublished'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('working-requirements-section')),
+        matching: find.text('Unpublished'),
+      ),
+      findsNWidgets(3),
+    );
+    expect(find.textContaining('Select Publish items'), findsOneWidget);
   });
 
-  testWidgets('approved creator sees the publish-items next step', (
+  testWidgets('approved checklist stays available while the creator opens and deletes a draft', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1400, 1000));
@@ -608,9 +678,12 @@ void main() {
     );
 
     await tester.ensureVisible(find.text('Nursery 1'));
+    expect(find.text('Unpublished'), findsOneWidget);
     await tester.tap(find.text('Nursery 1'));
     await tester.pumpAndSettle();
-    expect(find.text('Approved — publication required'), findsOneWidget);
+    expect(find.text('Approved and unpublished'), findsOneWidget);
+    expect(find.text('Unpublished'), findsOneWidget);
+    expect(find.text('Approved'), findsNothing);
     expect(
       find.byKey(const Key('publish-approved-requirements')),
       findsOneWidget,
@@ -622,25 +695,38 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.textContaining('Next step: publish'), findsOneWidget);
+    expect(find.textContaining('Select Publish items'), findsOneWidget);
     expect(find.text('Publish approved items'), findsNothing);
     expect(find.text('Add class item'), findsOneWidget);
     expect(find.byTooltip('Edit requirement'), findsOneWidget);
     expect(find.byTooltip('Delete requirement'), findsOneWidget);
 
-    await tester.ensureVisible(find.byTooltip('Edit requirement'));
-    await tester.tap(find.byTooltip('Edit requirement'));
+    await tester.tap(find.text('Start a draft'));
     await tester.pumpAndSettle();
-    expect(find.text('Edit Colouring crayons'), findsOneWidget);
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Quantity *'),
-      '3',
-    );
-    await tester.tap(find.text('Save changes'));
-    await tester.pumpAndSettle();
-
+    expect(find.textContaining('Private draft'), findsOneWidget);
+    expect(find.text('View approved list'), findsOneWidget);
     expect(find.text('Submit for approval'), findsOneWidget);
-    expect(find.text('Approved — publication required'), findsNothing);
+    expect(find.text('Approved and unpublished'), findsNothing);
+
+    await tester.tap(find.text('View approved list'));
+    await tester.pumpAndSettle();
+    expect(find.text('Approved and unpublished'), findsOneWidget);
+    await tester.tap(find.text('Continue editing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete draft'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete your draft?'), findsOneWidget);
+    await tester.tap(find.text('Keep draft'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Private draft'), findsOneWidget);
+
+    await tester.tap(find.text('Delete draft'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete draft').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Approved and unpublished'), findsOneWidget);
+    expect(find.text('Continue editing'), findsNothing);
+    expect(find.text('Start a draft'), findsOneWidget);
   });
 
   testWidgets('class cards preview only three items and show the remainder', (
@@ -719,7 +805,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Currently published'), findsOneWidget);
-      expect(find.text('Changes in progress'), findsOneWidget);
+      expect(find.text('Draft items'), findsOneWidget);
       expect(find.text('Disinfectant'), findsOneWidget);
       expect(find.text('New item'), findsOneWidget);
       expect(
@@ -743,8 +829,42 @@ void main() {
         ),
         findsNothing,
       );
+
+      expect(
+        find.textContaining(RegExp(r'\d+ students · \d+% complete')),
+        findsOneWidget,
+      );
+      expect(find.text('Yaw Darko'), findsNothing);
+      expect(find.text('Student progress'), findsNothing);
     },
   );
+
+  testWidgets('approved unpublished items have no collection progress', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _UnpublishedChecklistRepository();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ClassRequirementsScreen(
+              repository: repository,
+              termName: 'Term 2 · 2025/26',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Basic 1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Awaiting publication'), findsOneWidget);
+    expect(find.text('Ama Mensah'), findsNothing);
+    expect(find.text('Student progress'), findsNothing);
+    expect(find.textContaining('received'), findsNothing);
+  });
 
   testWidgets('approved requirement revision opens publication review panel', (
     tester,
@@ -902,8 +1022,8 @@ void main() {
         ),
       );
 
-      expect(find.text('Class requirements'), findsOneWidget);
-      expect(find.text('Student-specific requirements'), findsOneWidget);
+      expect(find.text('Class requirements (3)'), findsOneWidget);
+      expect(find.text('Student-specific requirements (1)'), findsOneWidget);
       expect(
         find.byKey(
           const Key('requirements-unpublished-Student-specific requirements'),
@@ -911,7 +1031,7 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.text('Student-specific requirements'));
+      await tester.tap(find.text('Student-specific requirements (1)'));
       await tester.pumpAndSettle();
 
       expect(find.text('Ama Mensah'), findsOneWidget);
@@ -920,6 +1040,33 @@ void main() {
       expect(find.text('Draft'), findsOneWidget);
       expect(find.text('Add student requirement'), findsOneWidget);
       expect(find.textContaining('total'), findsNothing);
+
+      await repository.submitStudentRequirement('custom-art', 99);
+      await repository.approveStudentRequirement('custom-art');
+      await tester.pumpAndSettle();
+      expect(find.text('Student-specific requirements (1)'), findsOneWidget);
+      expect(
+        find.byKey(
+          const Key('requirements-unpublished-Student-specific requirements'),
+        ),
+        findsNothing,
+      );
+
+      await repository.startRevision('basic-1');
+      await tester.pumpAndSettle();
+      expect(find.text('Class requirements (3)'), findsOneWidget);
     },
   );
+}
+
+class _UnpublishedChecklistRepository extends FakeClassRequirementsRepository {
+  @override
+  List<ClassRequirementGroup> get groups => super.groups.map((group) {
+    if (group.id != 'basic-1') return group;
+    return group.copyWith(
+      status: RequirementStatus.approved,
+      hasPublishedVersion: false,
+      publishedItems: const [],
+    );
+  }).toList();
 }
