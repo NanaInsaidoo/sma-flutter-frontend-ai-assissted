@@ -124,6 +124,10 @@ class ShopApiClient {
           body: body,
         ),
       );
+  Future<ShopJson> changeSellingPrice(int id, ShopJson body) async =>
+      Map<String, dynamic>.from(
+        await _send('PUT', '/items/$id/selling-price', body: body),
+      );
   Future<List<ShopJson>> purchases() async =>
       (await _send('GET', '/purchases') as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
@@ -369,12 +373,12 @@ class ShopApiClient {
       (await _send('GET', '/period-reconciliations') as List)
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-  Future<ShopJson> requestReconciliation(String reason) async =>
+  Future<ShopJson> requestReconciliation(String reason, int managerId) async =>
       Map<String, dynamic>.from(
         await _send(
           'POST',
           '/period-reconciliations/request',
-          body: {'reason': reason},
+          body: {'reason': reason, 'managerId': managerId},
         ),
       );
   Future<ShopJson> startPeriod({
@@ -409,6 +413,9 @@ class ShopApiClient {
       (await _send('GET', '/period-reconciliations/cash-handovers') as List)
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+  Future<ShopJson> availableRemittanceCash() async => Map<String, dynamic>.from(
+    await _send('GET', '/period-reconciliations/cash-handovers/available'),
+  );
   Future<ShopJson> handOverCash(ShopJson body) async =>
       Map<String, dynamic>.from(
         await _send(

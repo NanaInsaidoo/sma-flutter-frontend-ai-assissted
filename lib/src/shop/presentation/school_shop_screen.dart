@@ -12,6 +12,7 @@ import '../../assessments/presentation/report_pdf_download.dart';
 import 'shop_accounting_csv_export.dart';
 import 'shop_receipt_pdf.dart';
 import 'shop_reconciliation_screen.dart';
+import 'shop_review_summary.dart';
 import 'stock_receipt_confirmation.dart';
 
 enum _ShopPage {
@@ -26,10 +27,7 @@ enum _ShopPage {
   sales,
   reports,
   returns,
-  roles,
-  cashiers,
-  managers,
-  personalAccounts,
+  staff,
   personalRemittances,
   audit,
 }
@@ -40,7 +38,60 @@ enum _SalesSection { history, performance }
 
 enum _ReturnSection { customer, staff }
 
+enum _ReconciliationSection { staff, personal }
+
 enum _ShopWorkspace { manager, seller }
+
+const _shopReportTypes = {
+  'SUMMARY': 'Summary',
+  'SALES_PAYMENTS': 'Sales and payment entries',
+  'DAILY_SALES': 'Sales activity',
+  'ITEM_PERFORMANCE': 'Item performance',
+  'INVENTORY': 'Inventory position',
+  'ADJUSTMENTS': 'Inventory adjustments',
+  'STAFF_STOCK': 'Stock held by staff',
+  'RETURNS': 'Returns and refunds',
+  'RECONCILIATIONS': 'Reconciliation decisions',
+  'REMITTANCES': 'Cash remittances',
+  'CASH_HELD': 'Current cash responsibility',
+};
+
+const _shopPermissionCodes = [
+  'SELLER',
+  'STOCK_HOLDER',
+  'CASHIER',
+  'SHOP_MANAGER',
+];
+
+String _shopPermissionLabel(String role) => switch (role) {
+  'SELLER' => 'Seller',
+  'STOCK_HOLDER' => 'Release only',
+  'CASHIER' => 'Cashier',
+  'SHOP_MANAGER' => 'Office manager',
+  _ => _status(role),
+};
+
+bool _managementFromSchoolRole(ShopJson person) =>
+    person['schoolManagementAccess'] as bool? ??
+    const {
+      'ADMINISTRATOR',
+      'ADMIN',
+      'HEAD_TEACHER',
+      'HEADMASTER',
+      'OWNER',
+      'BURSAR',
+    }.contains('${person['schoolRole']}'.toUpperCase());
+
+List<String> _shopPermissionLabels(ShopJson person) {
+  final active = person['activePermissions'] as Set<String>;
+  return [
+    for (final role in _shopPermissionCodes)
+      if (role == 'SHOP_MANAGER' && _managementFromSchoolRole(person))
+        'Office manager (school role)'
+      else if (active.contains(role))
+        _shopPermissionLabel(role),
+  ];
+}
 
 class SchoolShopScreen extends StatefulWidget {
   const SchoolShopScreen({super.key, required this.api, this.role});
@@ -60,6 +111,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   List<ShopJson> _releasedReceipts = [];
   List<ShopJson> _receipts = [],
       _sales = [],
+      _performanceSales = [],
       _roles = [],
       _auditEvents = [],
       _stockMovements = [],
@@ -72,10 +124,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   bool _answeringStaffReturn = false;
   bool _shopDialogOpen = false;
   bool _refreshingPendingWork = false;
+  Future<void>? _navigationRefresh;
+  int? _navigationRevision;
   int _dataRevision = 0;
+  int _reportRevision = 0;
+  int _pageVisit = 0;
   int? _salesDays = 30;
+  int? _performanceDays = 30;
   _SalesSection _salesSection = _SalesSection.history;
   _ReturnSection _returnSection = _ReturnSection.customer;
+  _ReconciliationSection _reconciliationSection = _ReconciliationSection.staff;
   int? _sellerScopeId;
   ShopJson? _report;
   bool _reportLoading = false;
@@ -84,23 +142,14 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   int? _reportDays = 30;
   late DateTime _reportFrom = DateTime.now().subtract(const Duration(days: 29));
   late DateTime _reportTo = DateTime.now();
-  final Set<String> _reportSections = {
-    'SUMMARY',
-    'SALES',
-    'INVENTORY',
-    'ADJUSTMENTS',
-    'STAFF_STOCK',
-    'RETURNS',
-    'RECONCILIATIONS',
-    'REMITTANCES',
-    'CASH_HELD',
-  };
+  String _reportView = 'SUMMARY';
   _ShopPage _page = _ShopPage.overview;
   _ShopWorkspace? _workspace;
   final _pageScroll = ScrollController();
   _InventorySection _inventorySection = _InventorySection.current;
   bool _storefrontGrid = true;
   String _storefrontSearch = '';
+  final _shopStaffSearch = TextEditingController();
 
   bool get _admin => _context?['isAdmin'] == true;
   bool get _buyer => _context?['canBuy'] == true;
@@ -132,22 +181,36 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       _context?['canManageShop'] as bool? ??
       (_admin || _managementRole || _canManageSellers);
   bool get _hasPaymentHistory => _context?['hasPaymentHistory'] == true;
+  bool get _canViewMyAccount =>
+      _cashier ||
+      _seller ||
+      _holder ||
+      _hasPaymentHistory ||
+      _context?['canRequestReconciliation'] == true ||
+      _reconciliationRecords.any((row) => row['staffId'] == _currentUserId);
+  _ReconciliationSection get _activeReconciliationSection => !_shopManagement
+      ? _ReconciliationSection.personal
+      : !_canViewMyAccount
+      ? _ReconciliationSection.staff
+      : _reconciliationSection;
   bool get _hasReleaseHistory => _context?['hasReleaseHistory'] == true;
   bool get _releaseOnly =>
       _context?['canReceiveStock'] == true && !_seller && !_hasPaymentHistory;
   bool get _canOpenManager =>
-      _shopManagement ||
-      _buyer ||
-      _returnsOfficer ||
-      _cashier ||
-      _hasPaymentHistory;
+      _shopManagement || _buyer || _returnsOfficer || _cashier;
   bool get _canOpenSeller =>
       _shopManagement ||
       _seller ||
       _holder ||
       _goods ||
       _hasReleaseHistory ||
-      (_personalHistory && !_cashier && !_hasPaymentHistory);
+      ((_personalHistory || _hasPaymentHistory) && !_cashier);
+  bool get _canSwitchWorkspace => _canOpenManager && _canOpenSeller;
+  _ShopWorkspace? get _onlyWorkspace {
+    if (_canOpenManager == _canOpenSeller) return null;
+    return _canOpenManager ? _ShopWorkspace.manager : _ShopWorkspace.seller;
+  }
+
   bool get _canAssignManagers => _context?['canAssignManagers'] == true;
   bool get _managerWorkspace => _workspace == _ShopWorkspace.manager;
   bool get _sellerWorkspace => _workspace == _ShopWorkspace.seller;
@@ -157,9 +220,23 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   bool get _personalWorkspace => _sellerWorkspace || _officePersonal;
   int? get _activityScopeId =>
       _personalWorkspace ? _currentUserId : _sellerScopeId;
+  bool get _reconciliationLocked =>
+      _context?['reconciliationInProgress'] == true;
   bool get _canCollectPayment => _sellerWorkspace ? _seller : _cashier;
+  bool _stockHolderLocked(dynamic staffId) =>
+      (staffId == _currentUserId && _reconciliationLocked) ||
+      _reconciliationRecords.any(
+        (row) =>
+            row['staffId'] == staffId &&
+            activeShopReconciliationStatuses.contains(row['status']),
+      );
   List<ShopJson> get _collectionChoices => _managerWorkspace && _cashier
       ? _availableCustody
+            .where(
+              (stock) =>
+                  !_stockHolderLocked(stock['holderId'] ?? stock['sellerId']),
+            )
+            .toList()
       : _seller
       ? _availableCustody
             .where(
@@ -173,36 +250,58 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       const {'ADMIN', 'ADMINISTRATOR', 'HEADMASTER'}.contains(_schoolRole);
   bool get _customerOnly => !_canOpenManager && !_canOpenSeller;
 
-  List<ShopJson> get _configuredSellers =>
-      <dynamic, ShopJson>{
-        for (final role in _roles.where(
-          (role) =>
-              ['SELLER', 'STOCK_HOLDER', 'CASHIER'].contains(role['roleCode']),
-        ))
-          role['userId']: role,
-      }.values.map((role) {
-        final staff = _maps(_context?['staff']);
-        final person = staff.cast<ShopJson?>().firstWhere(
-          (value) => value?['id'] == role['userId'],
-          orElse: () => null,
-        );
-        return <String, dynamic>{
-          ...role,
-          ...?person,
-          'name': person?['name'] ?? role['userName'] ?? 'Staff',
-          'active': role['active'] != false,
-        };
-      }).toList();
+  List<ShopJson> get _shopStaffRows {
+    final staff = _maps(_context?['staff']);
+    final staffById = {for (final person in staff) person['id']: person};
+    final assignments = <dynamic, List<ShopJson>>{};
+    for (final role in _roles) {
+      if (_shopPermissionCodes.contains(role['roleCode'])) {
+        assignments.putIfAbsent(role['userId'], () => []).add(role);
+      }
+    }
+    final ids = {
+      ...assignments.keys,
+      for (final person in staff)
+        if (_managementFromSchoolRole(person)) person['id'],
+    };
+    final rows = <ShopJson>[];
+    for (final id in ids) {
+      final person = staffById[id];
+      final roles = assignments[id] ?? [];
+      final permissions = <String>{
+        for (final role in roles)
+          if (role['active'] != false) '${role['roleCode']}',
+      };
+      final builtIn = person != null && _managementFromSchoolRole(person);
+      rows.add({
+        ...?person,
+        'id': id,
+        'userId': id,
+        'name':
+            person?['name'] ??
+            (roles.isEmpty ? null : roles.first['userName']) ??
+            'Staff',
+        'activePermissions': permissions,
+        'schoolManagementAccess': builtIn,
+        'activeStaff': person != null,
+        'active': person != null && (permissions.isNotEmpty || builtIn),
+      });
+    }
+    rows.sort(
+      (left, right) => '${left['name']}'.toLowerCase().compareTo(
+        '${right['name']}'.toLowerCase(),
+      ),
+    );
+    return rows;
+  }
 
-  ShopJson? get _scopedSeller =>
-      _configuredSellers.cast<ShopJson?>().firstWhere(
-        (seller) => seller?['userId'] == _sellerScopeId,
-        orElse: () => null,
-      );
+  ShopJson? get _scopedSeller => _shopStaffRows.cast<ShopJson?>().firstWhere(
+    (seller) => seller?['userId'] == _sellerScopeId,
+    orElse: () => null,
+  );
 
   bool get _sellerScopedPage => {
     _ShopPage.consignments,
-    _ShopPage.accounts,
     _ShopPage.remittances,
     _ShopPage.sales,
     _ShopPage.returns,
@@ -220,12 +319,14 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             )
             .toList();
 
-  List<ShopJson> get _scopedSales =>
+  List<ShopJson> get _scopedSales => _scopeSales(_sales);
+
+  List<ShopJson> _scopeSales(List<ShopJson> sales) =>
       _personalWorkspace && _currentUserId == null
       ? []
       : _activityScopeId == null
-      ? _sales
-      : _sales.where((row) => row['processedBy'] == _activityScopeId).toList();
+      ? sales
+      : sales.where((row) => row['processedBy'] == _activityScopeId).toList();
 
   List<ShopJson> get _scopedCustomerReturns {
     if (_personalWorkspace && _currentUserId == null) return [];
@@ -367,6 +468,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   @override
   void dispose() {
     _pageScroll.dispose();
+    _shopStaffSearch.dispose();
     super.dispose();
   }
 
@@ -410,10 +512,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     final refreshSales = _page == _ShopPage.sales;
     final refreshReleased = _page == _ShopPage.release;
     final salesFrom = _salesFromDate;
-    final isCounting = {
-      _ShopPage.accounts,
-      _ShopPage.personalAccounts,
-    }.contains(_page);
+    final performanceFrom = _performanceFromDate;
+    final isCounting = _page == _ShopPage.accounts;
     final isRemitting = {
       _ShopPage.remittances,
       _ShopPage.personalRemittances,
@@ -442,6 +542,15 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           Future<List<ShopJson>?>.value(),
         if (refreshReleased)
           _readPendingRecords(widget.api.releasedReceipts)
+        else
+          Future<List<ShopJson>?>.value(),
+        if (refreshSales && performanceFrom != salesFrom)
+          _readPendingRecords(
+            () => widget.api.sales(
+              from: performanceFrom,
+              to: _ymd(DateTime.now()),
+            ),
+          )
         else
           Future<List<ShopJson>?>.value(),
       ]);
@@ -479,6 +588,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           _receipts = records[5] ?? _receipts;
           _dashboard = refreshedDashboard ?? _dashboard;
         }
+        if (refreshSales &&
+            _page == _ShopPage.sales &&
+            _performanceFromDate == performanceFrom) {
+          _performanceSales =
+              (performanceFrom == salesFrom ? records[4] : records[7]) ??
+              _performanceSales;
+        }
         if (refreshReleased && _page == _ShopPage.release) {
           _releasedReceipts = records[6] ?? _releasedReceipts;
         }
@@ -489,13 +605,14 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   Future<void> _load() async {
-    _dataRevision++;
+    final revision = ++_dataRevision;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final context = await widget.api.context();
+      if (!mounted || revision != _dataRevision) return;
       final management =
           context['canManageShop'] as bool? ??
           (context['isAdmin'] == true ||
@@ -514,70 +631,78 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       final dashboard = operational
           ? await widget.api.dashboard()
           : <String, dynamic>{};
-      final items = await widget.api.items(
-        includeInactive: context['canBuy'] == true,
-      );
-      final purchases = context['canBuy'] == true
-          ? await widget.api.purchases()
-          : <ShopJson>[];
-      final inventoryAdjustments = context['canAdjustInventory'] == true
-          ? await widget.api.inventoryAdjustments()
-          : <ShopJson>[];
-      final stockMovements = context['canBuy'] == true
-          ? await widget.api.stockMovements()
-          : <ShopJson>[];
-      final consignments =
-          context['canConsign'] == true ||
-              context['canSell'] == true ||
-              context['canHoldStock'] == true
-          ? await widget.api.consignments(mine: context['canConsign'] != true)
-          : <ShopJson>[];
-      final availableCustody =
-          context['canSell'] == true ||
-              context['canSellAnyStock'] == true ||
-              (context['roles'] as List? ?? []).contains('CASHIER')
-          ? await widget.api.availableCustody()
-          : <ShopJson>[];
-      final receipts =
-          management ||
-              context['isAdmin'] == true ||
-              context['canSell'] == true ||
-              context['canTakePayment'] == true ||
-              context['canViewPersonalActivity'] == true ||
-              context['canRelease'] == true ||
-              context['canHoldStock'] == true
-          ? await widget.api.receipts()
-          : <ShopJson>[];
-      final releasedReceipts =
-          context['canRelease'] == true ||
-              context['canHoldStock'] == true ||
-              context['canSell'] == true ||
-              context['hasReleaseHistory'] == true
-          ? await widget.api.releasedReceipts()
-          : <ShopJson>[];
-      final sales = operational
-          ? await widget.api.sales(
-              from: _salesFromDate,
-              to: _ymd(DateTime.now()),
-            )
-          : <ShopJson>[];
-      final customerReturns = operational
-          ? await widget.api.customerReturns()
-          : <ShopJson>[];
-      final staffReturns = operational
-          ? await widget.api.staffReturns()
-          : <ShopJson>[];
-      final roles = context['canManageRoles'] == true
-          ? await widget.api.roles()
-          : <ShopJson>[];
-      final audit = management ? await widget.api.audit() : <ShopJson>[];
+      if (!mounted || revision != _dataRevision) return;
+      final empty = Future<List<ShopJson>>.value(const []);
+      final salesFrom = _salesFromDate;
+      final performanceFrom = _performanceFromDate;
+      final today = _ymd(DateTime.now());
+      final [
+        items,
+        purchases,
+        inventoryAdjustments,
+        stockMovements,
+        consignments,
+        availableCustody,
+        receipts,
+        releasedReceipts,
+        sales,
+        separatePerformanceSales,
+        customerReturns,
+        staffReturns,
+        roles,
+        audit,
+      ] = await Future.wait([
+        widget.api.items(includeInactive: context['canBuy'] == true),
+        context['canBuy'] == true ? widget.api.purchases() : empty,
+        context['canAdjustInventory'] == true
+            ? widget.api.inventoryAdjustments()
+            : empty,
+        context['canBuy'] == true ? widget.api.stockMovements() : empty,
+        context['canConsign'] == true ||
+                context['canSell'] == true ||
+                context['canHoldStock'] == true
+            ? widget.api.consignments(mine: context['canConsign'] != true)
+            : empty,
+        context['canSell'] == true ||
+                context['canSellAnyStock'] == true ||
+                (context['roles'] as List? ?? []).contains('CASHIER')
+            ? widget.api.availableCustody()
+            : empty,
+        management ||
+                context['isAdmin'] == true ||
+                context['canSell'] == true ||
+                context['canTakePayment'] == true ||
+                context['canViewPersonalActivity'] == true ||
+                context['canRelease'] == true ||
+                context['canHoldStock'] == true
+            ? widget.api.receipts()
+            : empty,
+        context['canRelease'] == true ||
+                context['canHoldStock'] == true ||
+                context['canSell'] == true ||
+                context['hasReleaseHistory'] == true
+            ? widget.api.releasedReceipts()
+            : empty,
+        operational ? widget.api.sales(from: salesFrom, to: today) : empty,
+        operational && performanceFrom != salesFrom
+            ? widget.api.sales(from: performanceFrom, to: today)
+            : empty,
+        operational ? widget.api.customerReturns() : empty,
+        operational ? widget.api.staffReturns() : empty,
+        context['canManageRoles'] == true ? widget.api.roles() : empty,
+        management ? widget.api.audit() : empty,
+      ]);
+      final performanceSales = performanceFrom == salesFrom
+          ? sales
+          : separatePerformanceSales;
+      if (!mounted || revision != _dataRevision) return;
       final accountRecords = operational
           ? await Future.wait([
               _readPendingRecords(widget.api.periods),
               _readPendingRecords(widget.api.cashHandovers),
             ])
           : <List<ShopJson>>[[], []];
-      if (!mounted) return;
+      if (!mounted || revision != _dataRevision) return;
       setState(() {
         _context = context;
         _dashboard = dashboard;
@@ -590,6 +715,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         _receipts = receipts;
         _releasedReceipts = releasedReceipts;
         _sales = sales;
+        _performanceSales = performanceSales;
         _customerReturns = customerReturns;
         _staffReturns = staffReturns;
         _reconciliationRecords = accountRecords[0] ?? _reconciliationRecords;
@@ -603,18 +729,31 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         if (_customerOnly) {
           _workspace = null;
           _page = _ShopPage.storefront;
-        } else if ((_managerWorkspace && !_canOpenManager) ||
-            (_sellerWorkspace && !_canOpenSeller)) {
-          _workspace = null;
-          _page = _ShopPage.overview;
-        } else if (!_pages.contains(_page)) {
-          _page = _ShopPage.overview;
+        } else {
+          final permittedWorkspace = _onlyWorkspace;
+          if (permittedWorkspace != null && _workspace != permittedWorkspace) {
+            _workspace = permittedWorkspace;
+            _page = _ShopPage.overview;
+            _sellerScopeId = null;
+            _salesSection = _SalesSection.history;
+            _returnSection = _ReturnSection.customer;
+            _reconciliationSection = _ReconciliationSection.staff;
+          } else if (!_pages.contains(_page)) {
+            _page = _ShopPage.overview;
+          }
         }
       });
+      if (accountRecords[0] != null) {
+        _applyReconciliationRecords(accountRecords[0]!);
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && revision == _dataRevision) {
+        setState(() => _error = e.toString());
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _dataRevision) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -626,27 +765,21 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           if (_buyer) _ShopPage.itemTypes,
           if (_buyer) _ShopPage.catalog,
           if (_buyer || _shopManagement) _ShopPage.consignments,
-          if (_shopManagement) _ShopPage.accounts,
+          if (_shopManagement || _canViewMyAccount) _ShopPage.accounts,
           if (_shopManagement) _ShopPage.remittances,
           if (_shopManagement || _cashier || _hasPaymentHistory)
             _ShopPage.sales,
-          if (_officePersonal && (_cashier || _hasPaymentHistory)) ...[
+          if (_officePersonal && (_cashier || _hasPaymentHistory))
             _ShopPage.remittances,
-            _ShopPage.accounts,
-          ],
-          if (_shopManagement && (_cashier || _hasPaymentHistory)) ...[
+          if (_shopManagement && (_cashier || _hasPaymentHistory))
             _ShopPage.personalRemittances,
-            _ShopPage.personalAccounts,
-          ],
           if (_reportViewer) _ShopPage.reports,
           if (_shopManagement ||
               _returnsOfficer ||
               _cashier ||
               _hasPaymentHistory)
             _ShopPage.returns,
-          if (_canManageSellers || _shopManagement) _ShopPage.roles,
-          if (_canManageSellers || _shopManagement) _ShopPage.cashiers,
-          if (_canAssignManagers) _ShopPage.managers,
+          if (_canManageSellers || _shopManagement) _ShopPage.staff,
           if (_shopManagement) _ShopPage.audit,
         ]
       : [
@@ -675,7 +808,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       _pendingReleaseCollections,
     ),
     _ShopPage.accounts => _countLabel(
-      _personalWorkspace ? 'My reconciliation' : 'Reconciliation',
+      _sellerWorkspace ? 'My reconciliation' : 'Reconciliation',
       _pendingReconciliations,
     ),
     _ShopPage.remittances => _countLabel(
@@ -692,13 +825,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     ),
     _ShopPage.reports => 'Reports',
     _ShopPage.returns => _returnPageLabel,
-    _ShopPage.roles => 'Sellers',
-    _ShopPage.cashiers => 'Cashiers',
-    _ShopPage.managers => 'Office managers',
-    _ShopPage.personalAccounts => _countLabel(
-      'My reconciliation',
-      _personalPendingReconciliations,
-    ),
+    _ShopPage.staff => 'Shop staff',
     _ShopPage.personalRemittances => _countLabel(
       'My cash remittances',
       _personalPendingRemittances,
@@ -739,13 +866,21 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
               .length) +
       _myPendingReplacements.length;
 
-  int get _pendingReconciliations => _reconciliationRecords
+  int get _pendingStaffReconciliations => _reconciliationRecords
       .where(
         (row) =>
-            (!_personalWorkspace || row['staffId'] == _currentUserId) &&
-            pendingShopReconciliationStatuses.contains(row['status']),
+            row['staffId'] != _currentUserId &&
+            pendingShopReconciliationStatuses.contains(row['status']) &&
+            (row['status'] != 'REQUESTED' ||
+                row['assignedCounterId'] == null ||
+                row['assignedCounterId'] == _currentUserId),
       )
       .length;
+
+  int get _pendingReconciliations => _sellerWorkspace
+      ? _personalPendingReconciliations
+      : (_shopManagement ? _pendingStaffReconciliations : 0) +
+            (_canViewMyAccount ? _personalPendingReconciliations : 0);
 
   int get _pendingRemittances => _remittanceRecords
       .where(
@@ -813,10 +948,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     _ShopPage.sales => Icons.analytics_outlined,
     _ShopPage.reports => Icons.summarize_outlined,
     _ShopPage.returns => Icons.assignment_return_outlined,
-    _ShopPage.roles => Icons.manage_accounts_outlined,
-    _ShopPage.cashiers => Icons.point_of_sale_outlined,
-    _ShopPage.managers => Icons.manage_accounts_outlined,
-    _ShopPage.personalAccounts => Icons.balance_outlined,
+    _ShopPage.staff => Icons.manage_accounts_outlined,
     _ShopPage.personalRemittances => Icons.payments_outlined,
     _ShopPage.audit => Icons.history_outlined,
   };
@@ -836,29 +968,62 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     }
   }
 
-  Future<void> _selectPage(_ShopPage page) async {
-    if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
-    setState(() => _page = page);
-    if (page == _ShopPage.reports && _report == null) await _loadReport();
-    if ({
-      _ShopPage.returns,
-      _ShopPage.sales,
-      _ShopPage.release,
-    }.contains(page)) {
-      unawaited(_refreshPendingWork());
+  Future<void> _refreshOnNavigation() async {
+    final inFlight = _navigationRefresh;
+    if (inFlight != null && _navigationRevision == _dataRevision) {
+      await inFlight;
+      return;
+    }
+    final refresh = _load();
+    _navigationRefresh = refresh;
+    _navigationRevision = _dataRevision;
+    try {
+      await refresh;
+    } finally {
+      if (identical(_navigationRefresh, refresh)) {
+        _navigationRefresh = null;
+        _navigationRevision = null;
+      }
     }
   }
 
-  void _openWorkspace(_ShopWorkspace? workspace) {
+  Future<void> _selectPage(_ShopPage page) async {
     if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
     setState(() {
-      _workspace = workspace;
+      _page = page;
+      if (page == _ShopPage.accounts &&
+          _managerWorkspace &&
+          _sellerScopeId != null &&
+          _sellerScopeId == _currentUserId) {
+        _sellerScopeId = null;
+        if (_canViewMyAccount) {
+          _reconciliationSection = _ReconciliationSection.personal;
+        }
+      }
+      _pageVisit++;
+    });
+    await Future.wait([
+      _refreshOnNavigation(),
+      if (page == _ShopPage.reports) _loadReport(),
+    ]);
+  }
+
+  void _openWorkspace(_ShopWorkspace? workspace) {
+    if ((workspace == _ShopWorkspace.manager && !_canOpenManager) ||
+        (workspace == _ShopWorkspace.seller && !_canOpenSeller)) {
+      return;
+    }
+    final target = workspace ?? _onlyWorkspace;
+    if (_pageScroll.hasClients) _pageScroll.jumpTo(0);
+    setState(() {
+      _workspace = target;
       _page = _ShopPage.overview;
       _sellerScopeId = null;
       _salesSection = _SalesSection.history;
       _returnSection = _ReturnSection.customer;
+      _reconciliationSection = _ReconciliationSection.staff;
     });
-    if (workspace != null) unawaited(_refreshPendingWork());
+    if (target != null) unawaited(_refreshOnNavigation());
   }
 
   Widget _workspaceSelection() => LayoutBuilder(
@@ -1002,7 +1167,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     ],
                   ),
                 ),
-                if (!selectingWorkspace && !_customerOnly)
+                if (!selectingWorkspace && _canSwitchWorkspace)
                   TextButton.icon(
                     key: const ValueKey('shop-switch-workspace'),
                     onPressed: () => _openWorkspace(null),
@@ -1037,8 +1202,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     )
                     .toList(),
               ),
-              if ((_sellerWorkspace || _cashier) &&
-                  _context?['reconciliationInProgress'] == true)
+              if ((_sellerWorkspace || _cashier) && _reconciliationLocked)
                 Container(
                   key: const ValueKey('shop-reconciliation-freeze'),
                   margin: const EdgeInsets.only(top: 14),
@@ -1089,21 +1253,12 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 _ShopPage.catalog => _catalog(),
                 _ShopPage.consignments => _consignmentList(),
                 _ShopPage.release => _release(),
-                _ShopPage.accounts => _accounts(),
+                _ShopPage.accounts => _reconciliationPage(),
                 _ShopPage.remittances => _cashRemittances(),
                 _ShopPage.sales => _salesPage(),
                 _ShopPage.reports => _reportsPage(),
                 _ShopPage.returns => _returnsPage(),
-                _ShopPage.roles => Column(
-                  children: [
-                    _rolesPage(),
-                    const SizedBox(height: 16),
-                    _rolesPage(roleCode: 'STOCK_HOLDER'),
-                  ],
-                ),
-                _ShopPage.cashiers => _rolesPage(roleCode: 'CASHIER'),
-                _ShopPage.managers => _rolesPage(roleCode: 'SHOP_MANAGER'),
-                _ShopPage.personalAccounts => _accounts(personal: true),
+                _ShopPage.staff => _shopStaffPage(),
                 _ShopPage.personalRemittances => _cashRemittances(
                   personal: true,
                 ),
@@ -1152,7 +1307,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           label: Text(
             _sellerScopeId == null
                 ? 'All shop staff'
-                : '${_scopedSeller?['name'] ?? 'Selected seller'}',
+                : '${_scopedSeller?['name'] ?? 'Selected staff member'}',
           ),
         ),
         if (_sellerScopeId != null) ...[
@@ -1171,7 +1326,11 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     final selected = await showDialog<int>(
       context: context,
       builder: (_) => _SellerScopeDialog(
-        sellers: _configuredSellers,
+        sellers: _page == _ShopPage.accounts
+            ? _shopStaffRows
+                  .where((row) => row['userId'] != _currentUserId)
+                  .toList()
+            : _shopStaffRows,
         selectedSellerId: _sellerScopeId,
       ),
     );
@@ -1215,15 +1374,15 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             icon: Icons.person_add_alt_1_outlined,
             title: 'Seller access required to make sales',
             message: _shopManagement
-                ? 'Assign yourself Seller access in Shop Office → Sellers to receive and sell your own stock.'
+                ? 'Assign yourself Seller access in Shop Office → Shop staff to receive and sell your own stock.'
                 : 'Ask your shop manager to enable selling if you need to receive payments.',
             action: _shopManagement
                 ? TextButton(
                     onPressed: () {
                       _openWorkspace(_ShopWorkspace.manager);
-                      _selectPage(_ShopPage.roles);
+                      _selectPage(_ShopPage.staff);
                     },
-                    child: const Text('Manage sellers'),
+                    child: const Text('Manage shop staff'),
                   )
                 : null,
           ),
@@ -1692,8 +1851,12 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('Item type still has stock'),
-          content: Text(
-            '${item['displayName']} has $total ${item['unitOfMeasure']} on hand. Return, sell, or adjust that stock before archiving the item type.',
+          scrollable: true,
+          content: ShopReviewText(
+            prefix: '${item['displayName']} has ',
+            value: '$total ${item['unitOfMeasure']}',
+            suffix:
+                ' on hand. Return, sell, or adjust that stock before archiving the item type.',
           ),
           actions: [
             FilledButton(
@@ -1709,10 +1872,12 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       context: context,
       builder: (_) => AlertDialog(
         title: Text(active ? 'Restore item type?' : 'Archive item type?'),
-        content: Text(
-          active
-              ? '${item['displayName']} will become available for new stock receipts and sales again.'
-              : '${item['displayName']} will be hidden from new stock receipts and sales. Its history will be preserved.',
+        scrollable: true,
+        content: ShopReviewText(
+          value: '${item['displayName']}',
+          suffix: active
+              ? ' will become available for new stock receipts and sales again.'
+              : ' will be hidden from new stock receipts and sales. Its history will be preserved.',
         ),
         actions: [
           TextButton(
@@ -1984,8 +2149,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             ),
           ],
           selected: {_inventorySection},
-          onSelectionChanged: (value) =>
-              setState(() => _inventorySection = value.first),
+          onSelectionChanged: (value) {
+            setState(() => _inventorySection = value.first);
+            unawaited(_refreshOnNavigation());
+          },
         ),
       ),
       const SizedBox(height: 14),
@@ -2469,6 +2636,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     onSelected: (action) {
       if (action == 'details') {
         _showInventoryDetails(item);
+      } else if (action == 'price') {
+        _dialog(_SellingPriceDialog(api: widget.api, item: item));
       } else if (action == 'holders') {
         _showInventoryHolders(item);
       } else if (action == 'issue') {
@@ -2495,6 +2664,11 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     },
     itemBuilder: (_) => [
       const PopupMenuItem(value: 'details', child: Text('View details')),
+      if (_buyer)
+        const PopupMenuItem(
+          value: 'price',
+          child: Text('Change selling price'),
+        ),
       if (_buyer)
         PopupMenuItem(
           value: _canIssueInventoryItem(item) ? 'issue' : null,
@@ -2537,6 +2711,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       final awaitingReturn = ((item['pendingReturnQuantity'] ?? 0) as num)
           .toInt();
       final quarantined = ((item['quarantinedQuantity'] ?? 0) as num).toInt();
+      final costBatches = _maps(item['costBatches']);
       final pending = _inventoryAdjustments
           .where((request) => request['itemId'] == item['id'])
           .toList();
@@ -2618,7 +2793,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     _InventoryInfo(label: 'Unit', value: unit),
                     if (item['costPrice'] != null)
                       _InventoryInfo(
-                        label: 'Unit cost',
+                        label: 'Latest purchase cost',
                         value: _money(item['costPrice']),
                       ),
                     _InventoryInfo(
@@ -2627,7 +2802,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     ),
                     if (item['margin'] != null)
                       _InventoryInfo(
-                        label: 'Unit margin',
+                        label: 'Margin at latest cost',
                         value: _money(item['margin']),
                       ),
                     _InventoryInfo(
@@ -2641,6 +2816,56 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     ),
                   ],
                 ),
+                if (costBatches.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Stock cost batches',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Each receipt retains its own unit cost. Available quantities are allocated oldest first.',
+                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      key: ValueKey('shop-cost-batches-${item['id']}'),
+                      columnSpacing: 14,
+                      columns: const [
+                        DataColumn(label: Text('Received')),
+                        DataColumn(label: Text('Unit cost'), numeric: true),
+                        DataColumn(label: Text('Central'), numeric: true),
+                        DataColumn(label: Text('Sellers'), numeric: true),
+                        DataColumn(label: Text('Quarantine'), numeric: true),
+                        DataColumn(label: Text('Value'), numeric: true),
+                      ],
+                      rows: costBatches.map((batch) {
+                        final id = '${batch['batchId']}';
+                        final received = id.startsWith('OPENING-')
+                            ? 'Opening balance'
+                            : id.startsWith('HISTORICAL-')
+                            ? 'Previous sale return'
+                            : id.startsWith('ADJUSTMENT-')
+                            ? 'Adjustment'
+                            : _dateLabel(batch['receivedAt']);
+                        return DataRow(
+                          cells: [
+                            DataCell(Text(received)),
+                            DataCell(Text(_money(batch['unitCost']))),
+                            DataCell(Text('${batch['centralQuantity'] ?? 0}')),
+                            DataCell(Text('${batch['sellerQuantity'] ?? 0}')),
+                            DataCell(
+                              Text('${batch['quarantineQuantity'] ?? 0}'),
+                            ),
+                            DataCell(Text(_money(batch['costValue']))),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
                 if (held > 0) ...[
                   const SizedBox(height: 18),
                   OutlinedButton.icon(
@@ -2658,6 +2883,15 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           ),
         ),
         actions: [
+          if (_buyer)
+            TextButton(
+              key: ValueKey('shop-change-selling-price-${item['id']}'),
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                _dialog(_SellingPriceDialog(api: widget.api, item: item));
+              },
+              child: const Text('Change selling price'),
+            ),
           if (_context?['canAdjustInventory'] == true)
             TextButton(
               key: ValueKey('shop-request-adjustment-${item['id']}'),
@@ -2919,7 +3153,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             ? 'Stock assigned to me'
             : 'Stock handovers and custody',
         subtitle: _sellerWorkspace
-            ? 'Confirm receipt or report a problem for pending handovers. Use Return for stock already in your custody.'
+            ? 'Confirm receipt or report a problem for pending handovers. Use the stock actions menu to return items.'
             : 'Preparing a handover reserves central stock. Custody changes only after the recipient physically counts and confirms it.',
         child: _scopedConsignments.isEmpty
             ? _Empty(
@@ -2986,6 +3220,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                         row['availableQuantity'] ?? row['remainingQuantity'],
                     cell: (row) => Text(
                       '${row['availableQuantity'] ?? row['remainingQuantity']}',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),
                   if (!_sellerWorkspace)
@@ -3060,8 +3295,12 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       return _receiptRowActions(
         problemKey: ValueKey('shop-handover-problem-${row['id']}'),
         confirmKey: ValueKey('shop-handover-confirm-${row['id']}'),
-        onProblem: _answeringStockIssue ? null : () => _answerIssue(row, false),
-        onConfirm: _answeringStockIssue ? null : () => _answerIssue(row, true),
+        onProblem: _answeringStockIssue || _reconciliationLocked
+            ? null
+            : () => _answerIssue(row, false),
+        onConfirm: _answeringStockIssue || _reconciliationLocked
+            ? null
+            : () => _answerIssue(row, true),
       );
     }
     if (_hasPendingStaffReturn(row)) {
@@ -3070,10 +3309,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     if (isRecipient &&
         row['status'] == 'ACTIVE' &&
         ((row['availableQuantity'] ?? 0) as num).toInt() > 0) {
-      return OutlinedButton(
-        onPressed: () =>
+      return PopupMenuButton<String>(
+        key: ValueKey('shop-stock-actions-${row['id']}'),
+        tooltip: 'Stock actions',
+        enabled: !_reconciliationLocked,
+        icon: const Icon(Icons.more_horiz),
+        onSelected: (_) =>
             _dialog(_ReturnDialog(api: widget.api, consignment: row)),
-        child: const Text('Return'),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'return', child: Text('Return items')),
+        ],
       );
     }
     return const SizedBox.shrink();
@@ -3136,6 +3381,51 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     }
   }
 
+  Future<void> _openSaleDialog({required bool collectFromStore}) async {
+    if (_shopDialogOpen) return;
+    _shopDialogOpen = true;
+    final workspace = _workspace;
+    final page = _page;
+    try {
+      final stock = await widget.api.availableCustody();
+      if (!mounted || workspace != _workspace || page != _page) return;
+      setState(() => _availableCustody = stock);
+      final choices = collectFromStore
+          ? _collectionChoices
+          : _collectionChoices
+                .where(
+                  (row) =>
+                      (row['holderId'] ?? row['sellerId']) == _currentUserId &&
+                      row['status'] == 'ACTIVE' &&
+                      (row['availableQuantity'] as num? ?? 0) > 0,
+                )
+                .toList();
+      if (choices.isEmpty) {
+        _errorSnack(context, 'No confirmed stock is available to sell.');
+        return;
+      }
+      final itemCodes = {for (final item in _items) item['id']: item['sku']};
+      final changed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _SaleDialog(
+          api: widget.api,
+          choices: [
+            for (final choice in choices)
+              {...choice, 'sku': choice['sku'] ?? itemCodes[choice['itemId']]},
+          ],
+          contextData: _context!,
+          collectFromStore: collectFromStore,
+        ),
+      );
+      if (changed == true && mounted) await _load();
+    } catch (error) {
+      if (mounted) _errorSnack(context, error);
+    } finally {
+      _shopDialogOpen = false;
+    }
+  }
+
   Widget _sellerSaleActions() {
     final stock = _consignments
         .where(
@@ -3158,40 +3448,38 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             children: [
               FilledButton.icon(
                 key: const ValueKey('shop-sell-immediate'),
-                onPressed: _loading || !_seller || stock.isEmpty
+                onPressed:
+                    _loading ||
+                        _reconciliationLocked ||
+                        !_seller ||
+                        stock.isEmpty
                     ? null
-                    : () => _dialog(
-                        _SaleDialog(
-                          api: widget.api,
-                          choices: stock,
-                          contextData: _context!,
-                          collectFromStore: false,
-                        ),
-                      ),
+                    : () => _openSaleDialog(collectFromStore: false),
                 icon: const Icon(Icons.done_all),
                 label: const Text('Sell and hand over now'),
               ),
               FilledButton.tonalIcon(
                 key: const ValueKey('shop-sell-collection'),
-                onPressed: _loading || !_seller || _collectionChoices.isEmpty
+                onPressed:
+                    _loading ||
+                        _reconciliationLocked ||
+                        !_seller ||
+                        _collectionChoices.isEmpty
                     ? null
-                    : () => _dialog(
-                        _SaleDialog(
-                          api: widget.api,
-                          choices: _collectionChoices,
-                          contextData: _context!,
-                          collectFromStore: true,
-                        ),
-                      ),
+                    : () => _openSaleDialog(collectFromStore: true),
                 icon: const Icon(Icons.receipt_long_outlined),
                 label: const Text('Sell for later collection'),
               ),
             ],
           ),
-          if (!_seller || (stock.isEmpty && _collectionChoices.isEmpty)) ...[
+          if (_reconciliationLocked ||
+              !_seller ||
+              (stock.isEmpty && _collectionChoices.isEmpty)) ...[
             const SizedBox(height: 10),
             Text(
-              !_seller
+              _reconciliationLocked
+                  ? 'Complete the reconciliation before making sales.'
+                  : !_seller
                   ? 'Enable Seller payment access in Shop Office before making sales.'
                   : 'You need confirmed stock in your custody before making a sale.',
               style: const TextStyle(color: AppColors.muted),
@@ -3244,13 +3532,17 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           ? null
           : FilledButton.icon(
               key: const ValueKey('shop-open-release-goods'),
-              onPressed: () => _dialog(
-                _ReleaseGoodsDialog(
-                  api: widget.api,
-                  canRelease: _canReleaseReceipt,
-                  replacements: _myPendingReplacements,
-                ),
-              ),
+              onPressed: _reconciliationLocked
+                  ? null
+                  : () => _dialog(
+                      _ReleaseGoodsDialog(
+                        api: widget.api,
+                        canRelease: _canReleaseReceipt,
+                        canRequestCancellation: _canRequestCancellation,
+                        approvers: _maps(_context?['returnApprovers']),
+                        replacements: _myPendingReplacements,
+                      ),
+                    ),
               icon: const Icon(Icons.inventory_2_outlined),
               label: const Text('Release goods'),
             ),
@@ -3349,13 +3641,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 ),
                 Text('${row['reference']} · ${row['type']}'),
                 const Divider(height: 24),
-                for (final line in _maps(row['lines']))
+                for (final line in groupShopReceiptLines(_maps(row['lines'])))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text("${line['quantity']} × ${line['itemName']}"),
+                        ShopReviewText(
+                          value: '${line['quantity']}',
+                          suffix: ' × ${line['itemName']}',
+                        ),
                         if (line['returnableQuantity'] != null)
                           Text(
                             "${line['returnableQuantity']} available to return",
@@ -3365,8 +3660,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     ),
                   ),
                 const Divider(height: 24),
-                if (row['amount'] != null)
-                  Text('Receipt total ${_money(row['amount'])}'),
+                if (row['amount'] != null) ...[
+                  ShopReviewSummary(
+                    label: 'Receipt total',
+                    value: _money(row['amount']),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 if (row['cashier'] != null) Text("Sold by ${row['cashier']}"),
                 if (row['releasedBy'] != null)
                   Text("Released by ${row['releasedBy']}"),
@@ -3399,7 +3699,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             if (canReturn)
               FilledButton(
                 key: ValueKey("shop-start-return-${sale['id']}"),
-                onPressed: () => Navigator.pop(dialogContext, true),
+                onPressed: _reconciliationLocked
+                    ? null
+                    : () => Navigator.pop(dialogContext, true),
                 child: const Text('Start return'),
               ),
           ],
@@ -3419,20 +3721,68 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     }
   }
 
-  Widget _accounts({bool personal = false}) => ShopReconciliationScreen(
-    key: ValueKey('shop-${_workspace?.name}-reconciliation-$personal'),
+  Widget _reconciliationPage() {
+    if (_sellerWorkspace) return _accounts(personal: true);
+    final personal =
+        _activeReconciliationSection == _ReconciliationSection.personal;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SegmentedButton<_ReconciliationSection>(
+            key: const ValueKey('shop-reconciliation-sections'),
+            segments: [
+              if (_shopManagement)
+                ButtonSegment(
+                  value: _ReconciliationSection.staff,
+                  icon: const Icon(Icons.groups_outlined),
+                  label: Text(
+                    _countLabel('Staff accounts', _pendingStaffReconciliations),
+                  ),
+                ),
+              if (_canViewMyAccount)
+                ButtonSegment(
+                  value: _ReconciliationSection.personal,
+                  icon: const Icon(Icons.person_outline),
+                  label: Text(
+                    _countLabel('My account', _personalPendingReconciliations),
+                  ),
+                ),
+            ],
+            selected: {_activeReconciliationSection},
+            onSelectionChanged: (value) {
+              setState(() => _reconciliationSection = value.first);
+              unawaited(_refreshOnNavigation());
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (!personal && _canManageSellers) ...[
+          _sellerScopeControl(),
+          const SizedBox(height: 14),
+        ],
+        _accounts(personal: personal),
+      ],
+    );
+  }
+
+  Widget _accounts({required bool personal}) => ShopReconciliationScreen(
+    key: ValueKey(
+      'shop-${_workspace?.name}-reconciliation-$personal-$_pageVisit',
+    ),
     api: widget.api,
     contextData: _context!,
     onChanged: _load,
     onRecordsLoaded: _applyReconciliationRecords,
-    sellerFilterId: personal ? _currentUserId : _activityScopeId,
-    perspective: personal || _personalWorkspace
+    sellerFilterId: personal ? _currentUserId : _sellerScopeId,
+    perspective: personal
         ? ShopReconciliationPerspective.seller
         : ShopReconciliationPerspective.manager,
   );
 
   Widget _cashRemittances({bool personal = false}) => ShopReconciliationScreen(
-    key: ValueKey('shop-${_workspace?.name}-remittances-$personal'),
+    key: ValueKey('shop-${_workspace?.name}-remittances-$personal-$_pageVisit'),
     api: widget.api,
     contextData: _context!,
     onChanged: _load,
@@ -3446,27 +3796,46 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         : ShopReconciliationPerspective.manager,
   );
 
-  String get _salesFromDate => _salesDays == null
+  String _fromDate(int? days) => days == null
       ? '2020-01-01'
-      : _ymd(
-          DateTime.now().subtract(
-            Duration(days: _salesDays == 0 ? 0 : _salesDays! - 1),
-          ),
-        );
+      : _ymd(DateTime.now().subtract(Duration(days: days == 0 ? 0 : days - 1)));
+
+  String get _salesFromDate => _fromDate(_salesDays);
+  String get _performanceFromDate => _fromDate(_performanceDays);
+  int? get _selectedSalesDays => _salesSection == _SalesSection.performance
+      ? _performanceDays
+      : _salesDays;
 
   Future<void> _changeSalesRange(int? days) async {
+    final performance = _salesSection == _SalesSection.performance;
+    final revision = ++_dataRevision;
     setState(() {
-      _salesDays = days;
+      if (performance) {
+        _performanceDays = days;
+      } else {
+        _salesDays = days;
+      }
       _loading = true;
     });
     try {
-      final now = DateTime.now();
-      final rows = await widget.api.sales(from: _salesFromDate, to: _ymd(now));
-      if (mounted) setState(() => _sales = rows);
+      final rows = await widget.api.sales(
+        from: _fromDate(days),
+        to: _ymd(DateTime.now()),
+      );
+      if (!mounted || revision != _dataRevision) return;
+      setState(() {
+        if (performance) {
+          _performanceSales = rows;
+        } else {
+          _sales = rows;
+        }
+      });
     } catch (e) {
-      if (mounted) _errorSnack(context, e);
+      if (mounted && revision == _dataRevision) _errorSnack(context, e);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && revision == _dataRevision) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -3484,7 +3853,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         'available': item['availableQuantity'],
       };
     }
-    for (final sale in _scopedSales.where((s) => s['status'] != 'CANCELLED')) {
+    for (final sale in _scopeSales(
+      _performanceSales,
+    ).where((s) => s['status'] != 'CANCELLED')) {
       for (final line in _maps(sale['lines'])) {
         final item = _items.cast<ShopJson?>().firstWhere(
           (i) => i?['id'] == line['itemId'],
@@ -3494,23 +3865,33 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           line['itemId'] as int,
           () => {
             'name': line['itemName'],
-            'category': 'Other',
+            'category': item?['category'] ?? 'Other',
             'quantity': 0,
             'revenue': 0.0,
             'margin': 0.0,
             'available': 0,
           },
         );
-        final quantity = (line['quantity'] as num).toInt();
+        final quantity = ((line['netQuantity'] ?? line['quantity']) as num)
+            .toInt();
         row['quantity'] = (row['quantity'] as int) + quantity;
         row['revenue'] =
-            (row['revenue'] as double) + (line['lineTotal'] as num).toDouble();
-        if (item != null && item['costPrice'] != null) {
+            (row['revenue'] as double) +
+            ((line['netRevenue'] ?? line['lineTotal']) as num).toDouble();
+        if (row['margin'] == null) continue;
+        if (line['netProfit'] is num) {
+          row['margin'] =
+              (row['margin'] as double) + (line['netProfit'] as num).toDouble();
+        } else if (line['costTotal'] is num && line['netQuantity'] == null) {
           row['margin'] =
               (row['margin'] as double) +
-              ((item['sellingPrice'] as num).toDouble() -
-                      (item['costPrice'] as num).toDouble()) *
-                  quantity;
+              ((line['lineTotal'] as num).toDouble() -
+                  (line['costTotal'] as num).toDouble());
+        } else if (_maps(sale['lines']).length == 1 && sale['profit'] is num) {
+          row['margin'] =
+              (row['margin'] as double) + (sale['profit'] as num).toDouble();
+        } else {
+          row['margin'] = null;
         }
       }
     }
@@ -3572,23 +3953,19 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         if (_managerWorkspace && _canCollectPayment) ...[
           FilledButton.icon(
             key: const ValueKey('shop-receive-payment'),
-            onPressed: _loading || _collectionChoices.isEmpty
+            onPressed:
+                _loading || _reconciliationLocked || _collectionChoices.isEmpty
                 ? null
-                : () => _dialog(
-                    _SaleDialog(
-                      api: widget.api,
-                      choices: _collectionChoices,
-                      contextData: _context!,
-                      collectFromStore: true,
-                    ),
-                  ),
+                : () => _openSaleDialog(collectFromStore: true),
             icon: const Icon(Icons.payments_outlined),
             label: const Text('Receive payment'),
           ),
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 18),
             child: Text(
-              _collectionChoices.isEmpty
+              _reconciliationLocked
+                  ? 'Complete the reconciliation before receiving payments.'
+                  : _collectionChoices.isEmpty
                   ? 'No confirmed store stock is available to sell.'
                   : 'Receive payment and issue a receipt for collection from the store.',
               style: const TextStyle(color: AppColors.muted),
@@ -3609,8 +3986,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             ),
           ],
           selected: {_salesSection},
-          onSelectionChanged: (value) =>
-              setState(() => _salesSection = value.first),
+          onSelectionChanged: (value) {
+            setState(() => _salesSection = value.first);
+            unawaited(_refreshOnNavigation());
+          },
         ),
         const SizedBox(height: 14),
         if (_salesSection == _SalesSection.history) ...[
@@ -3655,22 +4034,22 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             children: [
               ChoiceChip(
                 label: const Text('Today'),
-                selected: _salesDays == 0,
+                selected: _selectedSalesDays == 0,
                 onSelected: (_) => _changeSalesRange(0),
               ),
               ChoiceChip(
                 label: const Text('Last 7 days'),
-                selected: _salesDays == 7,
+                selected: _selectedSalesDays == 7,
                 onSelected: (_) => _changeSalesRange(7),
               ),
               ChoiceChip(
                 label: const Text('Last 30 days'),
-                selected: _salesDays == 30,
+                selected: _selectedSalesDays == 30,
                 onSelected: (_) => _changeSalesRange(30),
               ),
               ChoiceChip(
                 label: const Text('All time'),
-                selected: _salesDays == null,
+                selected: _selectedSalesDays == null,
                 onSelected: (_) => _changeSalesRange(null),
               ),
             ],
@@ -3807,7 +4186,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 ? 'My item performance'
                 : 'Item performance',
             subtitle:
-                'Best sellers and slow-moving items for the selected period.',
+                'Net units and revenue for sales in the selected period, including approved returns and paid refunds.',
             child: _items.isEmpty
                 ? const _Empty('Add catalogue items to see item performance.')
                 : _ModernShopTable<ShopJson>(
@@ -3829,13 +4208,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                         cell: (row) => Text('${row['category']}'),
                       ),
                       _ShopTableColumn(
-                        label: 'Sold',
+                        label: 'Net units',
                         numeric: true,
                         sortValue: (row) => row['quantity'],
                         cell: (row) => Text('${row['quantity']}'),
                       ),
                       _ShopTableColumn(
-                        label: 'Revenue total',
+                        label: 'Net revenue',
                         numeric: true,
                         sortValue: (row) => row['revenue'],
                         cell: (row) => Text(_money(row['revenue'])),
@@ -3845,7 +4224,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                           label: 'Gross margin total',
                           numeric: true,
                           sortValue: (row) => row['margin'],
-                          cell: (row) => Text(_money(row['margin'])),
+                          cell: (row) => Text(
+                            row['margin'] == null ? '—' : _money(row['margin']),
+                          ),
                         ),
                       if (_managerWorkspace && _shopManagement)
                         _ShopTableColumn(
@@ -3862,17 +4243,22 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   Future<void> _loadReport() async {
+    final revision = ++_reportRevision;
     setState(() => _reportLoading = true);
     try {
       final report = await widget.api.reportSummary(
         from: _ymd(_reportFrom),
         to: _ymd(_reportTo),
       );
-      if (mounted) setState(() => _report = report);
+      if (mounted && revision == _reportRevision) {
+        setState(() => _report = report);
+      }
     } catch (error) {
-      if (mounted) _errorSnack(context, error);
+      if (mounted && revision == _reportRevision) _errorSnack(context, error);
     } finally {
-      if (mounted) setState(() => _reportLoading = false);
+      if (mounted && revision == _reportRevision) {
+        setState(() => _reportLoading = false);
+      }
     }
   }
 
@@ -3936,17 +4322,119 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     await _loadReport();
   }
 
-  Future<void> _downloadShopReport() async {
-    if (_reportSections.isEmpty) return;
+  Future<void> _choosePdfReportSections() async {
+    if (_shopDialogOpen || _report == null || _downloadingReport) return;
+    _shopDialogOpen = true;
+    final selected = {_reportView};
+    final contentWidth = (MediaQuery.sizeOf(context).width - 128).clamp(
+      180.0,
+      680.0,
+    );
+    final columnWidth = contentWidth >= 570
+        ? (contentWidth - 12) / 2
+        : contentWidth;
+    Set<String>? approved;
+    try {
+      approved = await showDialog<Set<String>>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Generate PDF report'),
+            scrollable: true,
+            content: SizedBox(
+              width: contentWidth,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '${_dateLabel(_reportFrom)} to ${_dateLabel(_reportTo)}',
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${selected.length} ${selected.length == 1 ? 'section' : 'sections'} selected',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setDialogState(
+                          () => selected.addAll(_shopReportTypes.keys),
+                        ),
+                        child: const Text('Select all'),
+                      ),
+                      TextButton(
+                        onPressed: () => setDialogState(selected.clear),
+                        child: const Text('Clear all'),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      for (final entry in _shopReportTypes.entries)
+                        SizedBox(
+                          width: columnWidth,
+                          child: CheckboxListTile(
+                            key: ValueKey('shop-report-section-${entry.key}'),
+                            title: Text(entry.value),
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            value: selected.contains(entry.key),
+                            onChanged: (value) => setDialogState(() {
+                              if (value == true) {
+                                selected.add(entry.key);
+                              } else {
+                                selected.remove(entry.key);
+                              }
+                            }),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.icon(
+                key: const ValueKey('shop-generate-pdf-report'),
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(dialogContext, {...selected}),
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                label: const Text('Generate PDF'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      _shopDialogOpen = false;
+    }
+    if (!mounted || approved == null || approved.isEmpty) return;
+    await _downloadShopReport(approved);
+  }
+
+  Future<void> _downloadShopReport(Set<String> sections) async {
+    if (sections.isEmpty) return;
+    final from = _ymd(_reportFrom);
+    final to = _ymd(_reportTo);
     setState(() => _downloadingReport = true);
     try {
       final bytes = await widget.api.downloadReport(
-        from: _ymd(_reportFrom),
-        to: _ymd(_reportTo),
-        sections: _reportSections,
+        from: from,
+        to: to,
+        sections: sections,
       );
       final downloaded = await downloadReportPdf(
-        'shop-report-${_ymd(_reportFrom)}-to-${_ymd(_reportTo)}.pdf',
+        'shop-report-$from-to-$to.pdf',
         bytes,
       );
       if (!downloaded && mounted) {
@@ -4169,8 +4657,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       children: [
         _Panel(
           title: 'Shop accounting report',
-          subtitle:
-              'A complete period view for the accountant: sales, refunds, count differences, cash remittances and current cash responsibility.',
+          subtitle: 'Choose a report and reporting period.',
           action: Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -4194,7 +4681,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 key: const ValueKey('shop-download-report'),
                 onPressed: _report == null || _downloadingReport
                     ? null
-                    : _downloadShopReport,
+                    : _choosePdfReportSections,
                 icon: _downloadingReport
                     ? const SizedBox.square(
                         dimension: 17,
@@ -4202,7 +4689,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       )
                     : const Icon(Icons.download_outlined),
                 label: Text(
-                  _downloadingReport ? 'Preparing PDF…' : 'Download PDF',
+                  _downloadingReport ? 'Preparing PDF…' : 'Generate PDF report',
                 ),
               ),
             ],
@@ -4251,52 +4738,25 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 ],
               ),
               const SizedBox(height: 14),
-              const Text(
-                'Include in PDF',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children:
-                    const {
-                      'SUMMARY': 'Summary',
-                      'SALES': 'Sales',
-                      'INVENTORY': 'Inventory',
-                      'ADJUSTMENTS': 'Inventory adjustments',
-                      'STAFF_STOCK': 'Staff stock',
-                      'RETURNS': 'Returns',
-                      'RECONCILIATIONS': 'Reconciliations',
-                      'REMITTANCES': 'Remittances',
-                      'CASH_HELD': 'Cash responsibility',
-                    }.entries.map((entry) {
-                      final selected = _reportSections.contains(entry.key);
-                      return FilterChip(
-                        key: ValueKey('shop-report-section-${entry.key}'),
-                        selected: selected,
-                        label: Text(entry.value),
-                        onSelected: (value) {
-                          if (!value && _reportSections.length == 1) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Keep at least one report section.',
-                                ),
-                              ),
-                            );
-                            return;
-                          }
-                          setState(() {
-                            if (value) {
-                              _reportSections.add(entry.key);
-                            } else {
-                              _reportSections.remove(entry.key);
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
+              SizedBox(
+                width: 340,
+                child: DropdownButtonFormField<String>(
+                  key: const ValueKey('shop-report-view'),
+                  value: _reportView,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Report type'),
+                  items: _shopReportTypes.entries
+                      .map(
+                        (entry) => DropdownMenuItem(
+                          value: entry.key,
+                          child: Text(entry.value),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) {
+                    if (value != null) setState(() => _reportView = value);
+                  },
+                ),
               ),
             ],
           ),
@@ -4314,602 +4774,607 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           ),
         if (_report != null) ...[
           const SizedBox(height: 14),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              _Metric(
-                'Net sales',
-                _money(summary['netSales']),
-                Icons.payments_outlined,
-                AppColors.green,
-              ),
-              _Metric(
-                'Gross profit',
-                _money(summary['grossProfit']),
-                Icons.trending_up_outlined,
-                AppColors.blue,
-              ),
-              _Metric(
-                'Refunds issued',
-                _money(summary['refunds']),
-                Icons.currency_exchange_outlined,
-                AppColors.amber,
-              ),
-              _Metric(
-                'Stock value',
-                _money(summary['stockValue']),
-                Icons.inventory_2_outlined,
-                AppColors.green,
-              ),
-              _Metric(
-                'Net cash sales',
-                _money(summary['netCashSales']),
-                Icons.payments_outlined,
-                AppColors.green,
-              ),
-              _Metric(
-                'Net Mobile Money',
-                _money(summary['netMomoSales']),
-                Icons.phone_android_outlined,
-                AppColors.blue,
-              ),
-              _Metric(
-                'Cash remitted',
-                _money(summary['confirmedRemittances']),
-                Icons.swap_horiz_outlined,
-                AppColors.blue,
-              ),
-              _Metric(
-                'Cash held by staff',
-                _money(summary['cashStillHeld']),
-                Icons.account_balance_wallet_outlined,
-                AppColors.amber,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Sales and payment entries',
-            subtitle:
-                'Every sale in the selected period, including who collected it and how it was paid.',
-            child: accountingSales.isEmpty
-                ? const _Empty('No sales in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-accounting-sales-table',
-                    rows: accountingSales,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-accounting-sale-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Date',
-                        sortValue: (row) => _dateValue(row['createdAt']),
-                        cell: (row) => Text(_dateLabel(row['createdAt'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Receipt',
-                        sortValue: (row) => row['reference'],
-                        cell: (row) => Text('${row['reference']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Buyer',
-                        sortValue: (row) => row['buyer'],
-                        cell: (row) =>
-                            Text('${row['buyer'] ?? 'Not recorded'}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Collected by',
-                        sortValue: (row) => row['seller'],
-                        cell: (row) => Text('${row['seller']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Payment',
-                        sortValue: (row) => row['paymentMethod'],
-                        cell: (row) => Text(_status(row['paymentMethod'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Status',
-                        sortValue: (row) => row['status'],
-                        cell: (row) => Text(_status(row['status'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Net amount',
-                        numeric: true,
-                        sortValue: (row) => row['net'],
-                        cell: (row) => Text(
-                          _money(row['net']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Cost of sales',
-                        numeric: true,
-                        sortValue: (row) => row['costOfSales'],
-                        cell: (row) => Text(_money(row['costOfSales'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Gross profit',
-                        numeric: true,
-                        sortValue: (row) => row['grossProfit'],
-                        cell: (row) => Text(
-                          _money(row['grossProfit']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Inventory adjustments',
-            subtitle:
-                'Approved and pending stock corrections, including their financial effect at unit cost.',
-            child: inventoryAdjustments.isEmpty
-                ? const _Empty('No inventory adjustments in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-accounting-adjustments-table',
-                    rows: inventoryAdjustments,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-accounting-adjustment-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Date',
-                        sortValue: (row) =>
-                            _dateValue(row['decidedAt'] ?? row['submittedAt']),
-                        cell: (row) => Text(
-                          _dateLabel(row['decidedAt'] ?? row['submittedAt']),
-                        ),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Item',
-                        sortValue: (row) => row['item'],
-                        cell: (row) => Text('${row['item']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Type',
-                        sortValue: (row) => row['type'],
-                        cell: (row) => Text(_status(row['type'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Quantity change',
-                        numeric: true,
-                        sortValue: (row) => row['difference'],
-                        cell: (row) {
-                          final difference =
-                              (row['difference'] as num?)?.toInt() ?? 0;
-                          return Text(
-                            '${difference > 0 ? '+' : ''}$difference ${row['unit']}',
-                          );
-                        },
-                      ),
-                      _ShopTableColumn(
-                        label: 'Value change',
-                        numeric: true,
-                        sortValue: (row) => row['inventoryValueChange'],
-                        cell: (row) => Text(
-                          _money(row['inventoryValueChange']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Status',
-                        sortValue: (row) => row['status'],
-                        cell: (row) => Text(_status(row['status'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Requested by',
-                        sortValue: (row) => row['requester'],
-                        cell: (row) => Text('${row['requester']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Approved by',
-                        sortValue: (row) => row['approver'],
-                        cell: (row) => Text('${row['approver']}'),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Reconciliation decisions',
-            subtitle:
-                'Count results and approved differences that changed recorded balances.',
-            child: reconciliations.isEmpty
-                ? const _Empty('No reconciliation activity in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-accounting-reconciliations-table',
-                    rows: reconciliations,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-accounting-recon-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Count date',
-                        sortValue: (row) => _dateValue(row['cutoff']),
-                        cell: (row) => Text(_dateLabel(row['cutoff'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Seller counted',
-                        sortValue: (row) => row['seller'],
-                        cell: (row) => Text('${row['seller']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Counted by',
-                        sortValue: (row) => row['counter'],
-                        cell: (row) => Text('${row['counter']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Status',
-                        sortValue: (row) => row['status'],
-                        cell: (row) => Text(_status(row['status'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Stock difference',
-                        numeric: true,
-                        sortValue: (row) => row['stockVarianceUnits'],
-                        cell: (row) {
-                          final value =
-                              (row['stockVarianceUnits'] as num?)?.toInt() ?? 0;
-                          return Text('${value > 0 ? '+' : ''}$value units');
-                        },
-                      ),
-                      _ShopTableColumn(
-                        label: 'Cash difference',
-                        numeric: true,
-                        sortValue: (row) => row['cashVariance'],
-                        cell: (row) => Text(_money(row['cashVariance'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Mobile Money difference',
-                        numeric: true,
-                        sortValue: (row) => row['momoVariance'],
-                        cell: (row) => Text(_money(row['momoVariance'])),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Cash remittances',
-            subtitle:
-                '${summary['pendingRemittances'] ?? 0} awaiting confirmation · Internal transfers, not additional sales income.',
-            child: remittances.isEmpty
-                ? const _Empty('No cash remittances in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-accounting-remittances-table',
-                    rows: remittances,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-accounting-remittance-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Date',
-                        sortValue: (row) => _dateValue(row['createdAt']),
-                        cell: (row) => Text(_dateLabel(row['createdAt'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Reference',
-                        sortValue: (row) => row['reference'],
-                        cell: (row) => Text('${row['reference']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'From',
-                        sortValue: (row) => row['sender'],
-                        cell: (row) => Text('${row['sender']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'To',
-                        sortValue: (row) => row['recipient'],
-                        cell: (row) => Text('${row['recipient']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Status',
-                        sortValue: (row) => row['status'],
-                        cell: (row) => Text(_status(row['status'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Amount',
-                        numeric: true,
-                        sortValue: (row) => row['amount'],
-                        cell: (row) => Text(
-                          _money(row['amount']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Current cash responsibility',
-            subtitle:
-                'Who currently holds the physical cash according to sales, refunds, confirmed differences and remittances.',
-            child: cashHeld.isEmpty
-                ? const _Empty(
-                    'No physical cash is currently assigned to staff.',
-                  )
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-accounting-cash-held-table',
-                    rows: cashHeld,
-                    initialSortColumn: 1,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-accounting-cash-${row['staffId']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Responsible person',
-                        sortValue: (row) => row['person'],
-                        cell: (row) => Text('${row['person']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Recorded cash held',
-                        numeric: true,
-                        sortValue: (row) => row['amount'],
-                        cell: (row) => Text(
-                          _money(row['amount']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Sales activity',
-            subtitle:
-                '${summary['transactions'] ?? 0} sales · ${summary['unitsSold'] ?? 0} units sold · ${summary['unitsReturned'] ?? 0} returned',
-            child: daily.isEmpty
-                ? const _Empty('No sales or refunds in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-report-sales-table',
-                    rows: daily,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-report-day-${row['date']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Date',
-                        sortValue: (row) => _dateValue(row['date']),
-                        cell: (row) => Text(_dateLabel(row['date'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Sales',
-                        numeric: true,
-                        sortValue: (row) => row['transactions'],
-                        cell: (row) => Text('${row['transactions']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Units',
-                        numeric: true,
-                        sortValue: (row) => row['units'],
-                        cell: (row) => Text('${row['units']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Gross sales',
-                        numeric: true,
-                        sortValue: (row) => row['grossSales'],
-                        cell: (row) => Text(_money(row['grossSales'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Refunds',
-                        numeric: true,
-                        sortValue: (row) => row['refunds'],
-                        cell: (row) => Text(_money(row['refunds'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Net sales',
-                        numeric: true,
-                        sortValue: (row) => row['netSales'],
-                        cell: (row) => Text(
-                          _money(row['netSales']),
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Item performance',
-            subtitle: 'Net quantities and revenue for the selected period.',
-            child: performance.isEmpty
-                ? const _Empty('No item activity in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-report-performance-table',
-                    rows: performance,
-                    initialSortColumn: 4,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-report-item-${row['item']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Item',
-                        sortValue: (row) => row['item'],
-                        cell: (row) => Text('${row['item']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Category',
-                        sortValue: (row) => row['category'],
-                        cell: (row) => Text('${row['category']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Sold',
-                        numeric: true,
-                        sortValue: (row) => row['sold'],
-                        cell: (row) => Text('${row['sold']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Returned',
-                        numeric: true,
-                        sortValue: (row) => row['returned'],
-                        cell: (row) => Text('${row['returned']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Net units',
-                        numeric: true,
-                        sortValue: (row) => row['netUnits'],
-                        cell: (row) => Text('${row['netUnits']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Net revenue',
-                        numeric: true,
-                        sortValue: (row) => row['netRevenue'],
-                        cell: (row) => Text(_money(row['netRevenue'])),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Inventory position',
-            subtitle:
-                '${summary['centralUnits'] ?? 0} central · ${summary['staffHeldUnits'] ?? 0} with staff · ${summary['reservedUnits'] ?? 0} reserved · ${summary['quarantinedUnits'] ?? 0} held for inspection',
-            child: inventory.isEmpty
-                ? const _Empty('No inventory items.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-report-inventory-table',
-                    rows: inventory,
-                    rowKey: (row) => 'shop-report-inventory-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Item',
-                        sortValue: (row) => row['item'],
-                        cell: (row) => Row(
-                          children: [
-                            if (row['lowStock'] == true)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 6),
-                                child: Icon(
-                                  Icons.warning_amber,
-                                  size: 17,
-                                  color: AppColors.amber,
-                                ),
-                              ),
-                            Text('${row['item']}'),
-                          ],
-                        ),
-                      ),
-                      for (final column in const [
-                        ('Central', 'central'),
-                        ('With staff', 'withStaff'),
-                        ('Reserved', 'reserved'),
-                        ('Held for inspection', 'quarantined'),
-                        ('Available', 'available'),
-                        ('Total', 'totalOnHand'),
-                      ])
+          if (_reportView == 'SUMMARY')
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                _Metric(
+                  'Net sales',
+                  _money(summary['netSales']),
+                  Icons.payments_outlined,
+                  AppColors.green,
+                ),
+                _Metric(
+                  'Gross profit',
+                  _money(summary['grossProfit']),
+                  Icons.trending_up_outlined,
+                  AppColors.blue,
+                ),
+                _Metric(
+                  'Refunds issued',
+                  _money(summary['refunds']),
+                  Icons.currency_exchange_outlined,
+                  AppColors.amber,
+                ),
+                _Metric(
+                  'Stock value',
+                  _money(summary['stockValue']),
+                  Icons.inventory_2_outlined,
+                  AppColors.green,
+                ),
+                _Metric(
+                  'Net cash sales',
+                  _money(summary['netCashSales']),
+                  Icons.payments_outlined,
+                  AppColors.green,
+                ),
+                _Metric(
+                  'Net Mobile Money',
+                  _money(summary['netMomoSales']),
+                  Icons.phone_android_outlined,
+                  AppColors.blue,
+                ),
+                _Metric(
+                  'Cash remitted',
+                  _money(summary['confirmedRemittances']),
+                  Icons.swap_horiz_outlined,
+                  AppColors.blue,
+                ),
+                _Metric(
+                  'Cash held by staff',
+                  _money(summary['cashStillHeld']),
+                  Icons.account_balance_wallet_outlined,
+                  AppColors.amber,
+                ),
+              ],
+            ),
+          if (_reportView == 'SALES_PAYMENTS')
+            _Panel(
+              title: 'Sales and payment entries',
+              subtitle:
+                  'Every sale in the selected period, including who collected it and how it was paid.',
+              child: accountingSales.isEmpty
+                  ? const _Empty('No sales in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-accounting-sales-table',
+                      rows: accountingSales,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-accounting-sale-${row['id']}',
+                      columns: [
                         _ShopTableColumn(
-                          label: column.$1,
-                          numeric: true,
-                          sortValue: (row) => row[column.$2],
-                          cell: (row) => Text('${row[column.$2]}'),
+                          label: 'Date',
+                          sortValue: (row) => _dateValue(row['createdAt']),
+                          cell: (row) => Text(_dateLabel(row['createdAt'])),
                         ),
-                      _ShopTableColumn(
-                        label: 'Cost value',
-                        numeric: true,
-                        sortValue: (row) => row['costValue'],
-                        cell: (row) => Text(_money(row['costValue'])),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Stock held by staff',
-            subtitle: 'Custody, availability and released stock value.',
-            child: staffStock.isEmpty
-                ? const _Empty('No stock is currently held by staff.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-report-staff-stock-table',
-                    rows: staffStock,
-                    rowKey: (row) => 'shop-report-staff-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Staff member',
-                        sortValue: (row) => row['staff'],
-                        cell: (row) => Text('${row['staff']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Item',
-                        sortValue: (row) => row['item'],
-                        cell: (row) => Text('${row['item']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Held',
-                        numeric: true,
-                        sortValue: (row) => row['held'],
-                        cell: (row) => Text('${row['held']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Reserved',
-                        numeric: true,
-                        sortValue: (row) => row['reserved'],
-                        cell: (row) => Text('${row['reserved']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Available',
-                        numeric: true,
-                        sortValue: (row) => row['available'],
-                        cell: (row) => Text('${row['available']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Released value',
-                        numeric: true,
-                        sortValue: (row) => row['cashExpected'],
-                        cell: (row) => Text(_money(row['cashExpected'])),
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 14),
-          _Panel(
-            title: 'Returns and refunds',
-            subtitle:
-                '${summary['returnRequests'] ?? 0} requests · ${summary['pendingReturns'] ?? 0} still pending',
-            child: returns.isEmpty
-                ? const _Empty('No return or refund activity in this period.')
-                : _ModernShopTable<ShopJson>(
-                    tableKey: 'shop-report-returns-table',
-                    rows: returns,
-                    initialSortColumn: 0,
-                    initialSortAscending: false,
-                    rowKey: (row) => 'shop-report-return-${row['id']}',
-                    columns: [
-                      _ShopTableColumn(
-                        label: 'Requested',
-                        sortValue: (row) => _dateValue(row['requestedAt']),
-                        cell: (row) => Text(_dateLabel(row['requestedAt'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Receipt',
-                        sortValue: (row) => row['receipt'],
-                        cell: (row) => Text('${row['receipt']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Buyer',
-                        sortValue: (row) => row['buyer'],
-                        cell: (row) => Text('${row['buyer']}'),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Request',
-                        sortValue: (row) => row['type'],
-                        cell: (row) =>
-                            Text(_returnType(row['type'], row['outcome'])),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Status',
-                        sortValue: shopReturnStatusCode,
-                        cell: (row) =>
-                            _returnStatusChip(shopReturnStatusCode(row)),
-                      ),
-                      _ShopTableColumn(
-                        label: 'Refund',
-                        numeric: true,
-                        sortValue: (row) => row['refund'],
-                        cell: (row) => Text(_money(row['refund'])),
-                      ),
-                    ],
-                  ),
-          ),
+                        _ShopTableColumn(
+                          label: 'Receipt',
+                          sortValue: (row) => row['reference'],
+                          cell: (row) => Text('${row['reference']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Buyer',
+                          sortValue: (row) => row['buyer'],
+                          cell: (row) =>
+                              Text('${row['buyer'] ?? 'Not recorded'}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Collected by',
+                          sortValue: (row) => row['seller'],
+                          cell: (row) => Text('${row['seller']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Payment',
+                          sortValue: (row) => row['paymentMethod'],
+                          cell: (row) => Text(_status(row['paymentMethod'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Status',
+                          sortValue: (row) => row['status'],
+                          cell: (row) => Text(_status(row['status'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Net amount',
+                          numeric: true,
+                          sortValue: (row) => row['net'],
+                          cell: (row) => Text(
+                            _money(row['net']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Cost of sales',
+                          numeric: true,
+                          sortValue: (row) => row['costOfSales'],
+                          cell: (row) => Text(_money(row['costOfSales'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Gross profit',
+                          numeric: true,
+                          sortValue: (row) => row['grossProfit'],
+                          cell: (row) => Text(
+                            _money(row['grossProfit']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'ADJUSTMENTS')
+            _Panel(
+              title: 'Inventory adjustments',
+              subtitle:
+                  'Approved and pending stock corrections, including their financial effect at unit cost.',
+              child: inventoryAdjustments.isEmpty
+                  ? const _Empty('No inventory adjustments in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-accounting-adjustments-table',
+                      rows: inventoryAdjustments,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) =>
+                          'shop-accounting-adjustment-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Date',
+                          sortValue: (row) => _dateValue(
+                            row['decidedAt'] ?? row['submittedAt'],
+                          ),
+                          cell: (row) => Text(
+                            _dateLabel(row['decidedAt'] ?? row['submittedAt']),
+                          ),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Item',
+                          sortValue: (row) => row['item'],
+                          cell: (row) => Text('${row['item']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Type',
+                          sortValue: (row) => row['type'],
+                          cell: (row) => Text(_status(row['type'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Quantity change',
+                          numeric: true,
+                          sortValue: (row) => row['difference'],
+                          cell: (row) {
+                            final difference =
+                                (row['difference'] as num?)?.toInt() ?? 0;
+                            return Text(
+                              '${difference > 0 ? '+' : ''}$difference ${row['unit']}',
+                            );
+                          },
+                        ),
+                        _ShopTableColumn(
+                          label: 'Value change',
+                          numeric: true,
+                          sortValue: (row) => row['inventoryValueChange'],
+                          cell: (row) => Text(
+                            _money(row['inventoryValueChange']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Status',
+                          sortValue: (row) => row['status'],
+                          cell: (row) => Text(_status(row['status'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Requested by',
+                          sortValue: (row) => row['requester'],
+                          cell: (row) => Text('${row['requester']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Approved by',
+                          sortValue: (row) => row['approver'],
+                          cell: (row) => Text('${row['approver']}'),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'RECONCILIATIONS')
+            _Panel(
+              title: 'Reconciliation decisions',
+              subtitle:
+                  'Count results and approved differences that changed recorded balances.',
+              child: reconciliations.isEmpty
+                  ? const _Empty('No reconciliation activity in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-accounting-reconciliations-table',
+                      rows: reconciliations,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-accounting-recon-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Count date',
+                          sortValue: (row) => _dateValue(row['cutoff']),
+                          cell: (row) => Text(_dateLabel(row['cutoff'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Seller counted',
+                          sortValue: (row) => row['seller'],
+                          cell: (row) => Text('${row['seller']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Counted by',
+                          sortValue: (row) => row['counter'],
+                          cell: (row) => Text('${row['counter']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Status',
+                          sortValue: (row) => row['status'],
+                          cell: (row) => Text(_status(row['status'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Stock difference',
+                          numeric: true,
+                          sortValue: (row) => row['stockVarianceUnits'],
+                          cell: (row) {
+                            final value =
+                                (row['stockVarianceUnits'] as num?)?.toInt() ??
+                                0;
+                            return Text('${value > 0 ? '+' : ''}$value units');
+                          },
+                        ),
+                        _ShopTableColumn(
+                          label: 'Cash difference',
+                          numeric: true,
+                          sortValue: (row) => row['cashVariance'],
+                          cell: (row) => Text(_money(row['cashVariance'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Mobile Money difference',
+                          numeric: true,
+                          sortValue: (row) => row['momoVariance'],
+                          cell: (row) => Text(_money(row['momoVariance'])),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'REMITTANCES')
+            _Panel(
+              title: 'Cash remittances',
+              subtitle:
+                  '${summary['pendingRemittances'] ?? 0} awaiting confirmation · Internal transfers, not additional sales income.',
+              child: remittances.isEmpty
+                  ? const _Empty('No cash remittances in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-accounting-remittances-table',
+                      rows: remittances,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) =>
+                          'shop-accounting-remittance-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Date',
+                          sortValue: (row) => _dateValue(row['createdAt']),
+                          cell: (row) => Text(_dateLabel(row['createdAt'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Reference',
+                          sortValue: (row) => row['reference'],
+                          cell: (row) => Text('${row['reference']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'From',
+                          sortValue: (row) => row['sender'],
+                          cell: (row) => Text('${row['sender']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'To',
+                          sortValue: (row) => row['recipient'],
+                          cell: (row) => Text('${row['recipient']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Status',
+                          sortValue: (row) => row['status'],
+                          cell: (row) => Text(_status(row['status'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Amount',
+                          numeric: true,
+                          sortValue: (row) => row['amount'],
+                          cell: (row) => Text(
+                            _money(row['amount']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'CASH_HELD')
+            _Panel(
+              title: 'Current cash responsibility',
+              subtitle:
+                  'Who currently holds the physical cash according to sales, refunds, confirmed differences and remittances.',
+              child: cashHeld.isEmpty
+                  ? const _Empty(
+                      'No physical cash is currently assigned to staff.',
+                    )
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-accounting-cash-held-table',
+                      rows: cashHeld,
+                      initialSortColumn: 1,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-accounting-cash-${row['staffId']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Responsible person',
+                          sortValue: (row) => row['person'],
+                          cell: (row) => Text('${row['person']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Recorded cash held',
+                          numeric: true,
+                          sortValue: (row) => row['amount'],
+                          cell: (row) => Text(
+                            _money(row['amount']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'DAILY_SALES')
+            _Panel(
+              title: 'Sales activity',
+              subtitle:
+                  '${summary['transactions'] ?? 0} sales · ${summary['unitsSold'] ?? 0} units sold · ${summary['unitsReturned'] ?? 0} returned',
+              child: daily.isEmpty
+                  ? const _Empty('No sales or refunds in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-report-sales-table',
+                      rows: daily,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-report-day-${row['date']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Date',
+                          sortValue: (row) => _dateValue(row['date']),
+                          cell: (row) => Text(_dateLabel(row['date'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Sales',
+                          numeric: true,
+                          sortValue: (row) => row['transactions'],
+                          cell: (row) => Text('${row['transactions']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Units',
+                          numeric: true,
+                          sortValue: (row) => row['units'],
+                          cell: (row) => Text('${row['units']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Gross sales',
+                          numeric: true,
+                          sortValue: (row) => row['grossSales'],
+                          cell: (row) => Text(_money(row['grossSales'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Refunds',
+                          numeric: true,
+                          sortValue: (row) => row['refunds'],
+                          cell: (row) => Text(_money(row['refunds'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Net sales',
+                          numeric: true,
+                          sortValue: (row) => row['netSales'],
+                          cell: (row) => Text(
+                            _money(row['netSales']),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'ITEM_PERFORMANCE')
+            _Panel(
+              title: 'Item performance',
+              subtitle: 'Net quantities and revenue for the selected period.',
+              child: performance.isEmpty
+                  ? const _Empty('No item activity in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-report-performance-table',
+                      rows: performance,
+                      initialSortColumn: 4,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-report-item-${row['item']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Item',
+                          sortValue: (row) => row['item'],
+                          cell: (row) => Text('${row['item']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Category',
+                          sortValue: (row) => row['category'],
+                          cell: (row) => Text('${row['category']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Sold',
+                          numeric: true,
+                          sortValue: (row) => row['sold'],
+                          cell: (row) => Text('${row['sold']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Returned',
+                          numeric: true,
+                          sortValue: (row) => row['returned'],
+                          cell: (row) => Text('${row['returned']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Net units',
+                          numeric: true,
+                          sortValue: (row) => row['netUnits'],
+                          cell: (row) => Text('${row['netUnits']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Net revenue',
+                          numeric: true,
+                          sortValue: (row) => row['netRevenue'],
+                          cell: (row) => Text(_money(row['netRevenue'])),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'INVENTORY')
+            _Panel(
+              title: 'Inventory position',
+              subtitle:
+                  '${summary['centralUnits'] ?? 0} central · ${summary['staffHeldUnits'] ?? 0} with staff · ${summary['reservedUnits'] ?? 0} reserved · ${summary['quarantinedUnits'] ?? 0} held for inspection',
+              child: inventory.isEmpty
+                  ? const _Empty('No inventory items.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-report-inventory-table',
+                      rows: inventory,
+                      rowKey: (row) => 'shop-report-inventory-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Item',
+                          sortValue: (row) => row['item'],
+                          cell: (row) => Row(
+                            children: [
+                              if (row['lowStock'] == true)
+                                const Padding(
+                                  padding: EdgeInsets.only(right: 6),
+                                  child: Icon(
+                                    Icons.warning_amber,
+                                    size: 17,
+                                    color: AppColors.amber,
+                                  ),
+                                ),
+                              Text('${row['item']}'),
+                            ],
+                          ),
+                        ),
+                        for (final column in const [
+                          ('Central', 'central'),
+                          ('With staff', 'withStaff'),
+                          ('Reserved', 'reserved'),
+                          ('Held for inspection', 'quarantined'),
+                          ('Available', 'available'),
+                          ('Total', 'totalOnHand'),
+                        ])
+                          _ShopTableColumn(
+                            label: column.$1,
+                            numeric: true,
+                            sortValue: (row) => row[column.$2],
+                            cell: (row) => Text('${row[column.$2]}'),
+                          ),
+                        _ShopTableColumn(
+                          label: 'Cost value',
+                          numeric: true,
+                          sortValue: (row) => row['costValue'],
+                          cell: (row) => Text(_money(row['costValue'])),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'STAFF_STOCK')
+            _Panel(
+              title: 'Stock held by staff',
+              subtitle: 'Custody, availability and released stock value.',
+              child: staffStock.isEmpty
+                  ? const _Empty('No stock is currently held by staff.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-report-staff-stock-table',
+                      rows: staffStock,
+                      rowKey: (row) => 'shop-report-staff-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Staff member',
+                          sortValue: (row) => row['staff'],
+                          cell: (row) => Text('${row['staff']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Item',
+                          sortValue: (row) => row['item'],
+                          cell: (row) => Text('${row['item']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Held',
+                          numeric: true,
+                          sortValue: (row) => row['held'],
+                          cell: (row) => Text('${row['held']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Reserved',
+                          numeric: true,
+                          sortValue: (row) => row['reserved'],
+                          cell: (row) => Text('${row['reserved']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Available',
+                          numeric: true,
+                          sortValue: (row) => row['available'],
+                          cell: (row) => Text('${row['available']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Released value',
+                          numeric: true,
+                          sortValue: (row) => row['cashExpected'],
+                          cell: (row) => Text(_money(row['cashExpected'])),
+                        ),
+                      ],
+                    ),
+            ),
+          if (_reportView == 'RETURNS')
+            _Panel(
+              title: 'Returns and refunds',
+              subtitle:
+                  '${summary['returnRequests'] ?? 0} requests · ${summary['pendingReturns'] ?? 0} still pending',
+              child: returns.isEmpty
+                  ? const _Empty('No return or refund activity in this period.')
+                  : _ModernShopTable<ShopJson>(
+                      tableKey: 'shop-report-returns-table',
+                      rows: returns,
+                      initialSortColumn: 0,
+                      initialSortAscending: false,
+                      rowKey: (row) => 'shop-report-return-${row['id']}',
+                      columns: [
+                        _ShopTableColumn(
+                          label: 'Requested',
+                          sortValue: (row) => _dateValue(row['requestedAt']),
+                          cell: (row) => Text(_dateLabel(row['requestedAt'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Receipt',
+                          sortValue: (row) => row['receipt'],
+                          cell: (row) => Text('${row['receipt']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Buyer',
+                          sortValue: (row) => row['buyer'],
+                          cell: (row) => Text('${row['buyer']}'),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Request',
+                          sortValue: (row) => row['type'],
+                          cell: (row) =>
+                              Text(_returnType(row['type'], row['outcome'])),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Status',
+                          sortValue: shopReturnStatusCode,
+                          cell: (row) =>
+                              _returnStatusChip(shopReturnStatusCode(row)),
+                        ),
+                        _ShopTableColumn(
+                          label: 'Refund',
+                          numeric: true,
+                          sortValue: (row) => row['refund'],
+                          cell: (row) => Text(_money(row['refund'])),
+                        ),
+                      ],
+                    ),
+            ),
         ],
       ],
     );
@@ -4945,8 +5410,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             ),
           ],
           selected: {_returnSection},
-          onSelectionChanged: (value) =>
-              setState(() => _returnSection = value.first),
+          onSelectionChanged: (value) {
+            setState(() => _returnSection = value.first);
+            unawaited(_refreshOnNavigation());
+          },
         ),
       ),
       const SizedBox(height: 14),
@@ -4964,11 +5431,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
               : _ModernShopTable<ShopJson>(
                   tableKey: 'shop-customer-returns-table',
                   rows: _scopedCustomerReturns,
-                  initialSortColumn: 0,
+                  showHorizontalScrollbar: true,
+                  initialSortColumn: 1,
                   initialSortAscending: false,
                   rowKey: (row) => 'shop-customer-return-${row['id']}',
                   onRowTap: _showCustomerReturnDetails,
                   columns: [
+                    _ShopTableColumn(
+                      label: 'Actions',
+                      cell: _customerReturnActions,
+                    ),
                     _ShopTableColumn(
                       label: 'Requested',
                       sortValue: (row) => _dateValue(row['requestedAt']),
@@ -4997,6 +5469,17 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       cell: (row) => Text('${row['buyerName']}'),
                     ),
                     _ShopTableColumn(
+                      label: 'Items',
+                      sortValue: (row) => _maps(
+                        row['lines'],
+                      ).map((line) => '${line['itemName']}').join(', '),
+                      cell: (row) => _CollectionItemsText(
+                        row['lines'],
+                        maxWidth: 260,
+                        maxLines: 2,
+                      ),
+                    ),
+                    _ShopTableColumn(
                       label: 'Request',
                       sortValue: (row) => row['requestType'],
                       cell: (row) =>
@@ -5013,10 +5496,6 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       sortValue: shopReturnStatusCode,
                       cell: (row) =>
                           _returnStatusChip(shopReturnStatusCode(row)),
-                    ),
-                    _ShopTableColumn(
-                      label: 'Actions',
-                      cell: _customerReturnActions,
                     ),
                   ],
                 ),
@@ -5119,7 +5598,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     if (_managerWorkspace &&
         row['status'] == 'PENDING_APPROVAL' &&
         row['approverId'] == current) {
-      return Wrap(
+      return Row(
+        mainAxisSize: MainAxisSize.min,
         spacing: 6,
         children: [
           TextButton(
@@ -5137,11 +5617,24 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     if (_sellerWorkspace &&
         row['status'] == 'REPLACEMENT_PENDING' &&
         row['replacementHolderId'] == _currentUserId) {
-      return FilledButton(
-        key: ValueKey('shop-replace-${row['id']}'),
-        onPressed: () =>
-            _dialog(_ReplacementReleaseDialog(api: widget.api, row: row)),
-        child: const Text('Release replacement'),
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 6,
+        children: [
+          TextButton(
+            onPressed: () => _showCustomerReturnDetails(row),
+            child: const Text('View'),
+          ),
+          FilledButton(
+            key: ValueKey('shop-replace-${row['id']}'),
+            onPressed: _reconciliationLocked
+                ? null
+                : () => _dialog(
+                    _ReplacementReleaseDialog(api: widget.api, row: row),
+                  ),
+            child: const Text('Release replacement'),
+          ),
+        ],
       );
     }
     if (row['status'] == 'REFUND_PENDING') {
@@ -5213,7 +5706,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       if (!approve) {
         reason = await _showShopReasonDialog(
           context,
-          title: 'Reject return request?',
+          title: row['requestType'] == 'UNCOLLECTED_CANCELLATION'
+              ? 'Reject cancellation request?'
+              : 'Reject return request?',
           label: 'Reason',
           submitText: 'Reject request',
           maxLength: 1000,
@@ -5223,14 +5718,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (_) => AlertDialog(
-            title: const Text('Approve return?'),
-            content: Text(
-              '${row['receiptReference']}\n\n${switch (row['outcome']) {
-                'REPLACEMENT' => 'Approve the return and reserve the replacement stock for ${row['replacementHolderName']}.',
-                'RETURN_ONLY' => 'Approve the returned stock without compensation.',
-                _ => 'Approve the return and ${_money(row['refundAmount'])} refund. Accounting will record the payment.',
-              }}',
+            title: Text(
+              row['requestType'] == 'UNCOLLECTED_CANCELLATION'
+                  ? 'Approve cancellation?'
+                  : 'Approve return?',
             ),
+            scrollable: true,
+            content: _customerReturnSummary(row, approving: true),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
@@ -5291,6 +5785,50 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       (sale['receiptReference'] ?? _receiptForSale(sale)?['reference'])
           as String?;
 
+  bool _canRequestCancellation(ShopJson receipt) =>
+      _awaitingCollection(receipt) &&
+      (_issuedByMe(receipt) ||
+          _canReleaseReceipt(receipt) ||
+          (_managerWorkspace && _shopManagement));
+
+  bool _canRequestSaleCancellation(ShopJson sale) {
+    final receipt = _receiptForSale(sale);
+    if (receipt != null) return _canRequestCancellation(receipt);
+    return _awaitingCollection(sale) &&
+        _saleReceiptReference(sale) != null &&
+        (_currentUserId == sale['processedBy'] ||
+            (_managerWorkspace && _shopManagement));
+  }
+
+  Future<void> _requestCancellationForSale(ShopJson sale) async {
+    try {
+      final reference = _saleReceiptReference(sale);
+      if (reference == null) return;
+      final receipts = await widget.api.receipts(query: reference);
+      if (!mounted) return;
+      final receipt = receipts.cast<ShopJson?>().firstWhere(
+        (row) => row?['reference'] == reference,
+        orElse: () => null,
+      );
+      if (receipt == null || !_canRequestCancellation(receipt)) {
+        _errorSnack(
+          context,
+          'This order is no longer available for cancellation. Refresh and review its status.',
+        );
+        return;
+      }
+      await _dialog(
+        _CancellationRequestDialog(
+          api: widget.api,
+          receipt: receipt,
+          approvers: _maps(_context?['returnApprovers']),
+        ),
+      );
+    } catch (error) {
+      if (mounted) _errorSnack(context, error);
+    }
+  }
+
   Future<void> _viewSaleReceipt(ShopJson sale) async {
     try {
       var receipt = _receiptForSale(sale);
@@ -5320,133 +5858,96 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   Future<void> _showSaleDetails(ShopJson sale) async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Sale details'),
-        content: SizedBox(
-          width: 650,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${sale['buyerName'] ?? sale['studentName'] ?? 'Buyer'} · ${_money(sale['totalAmount'])}',
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
-              if (shopRefundStatusLabel(sale['status']) != null) ...[
+    if (_shopDialogOpen) return;
+    _shopDialogOpen = true;
+    String? action;
+    try {
+      action = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Sale details'),
+          scrollable: true,
+          content: SizedBox(
+            width: 650,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  shopRefundStatusLabel(sale['status'])!,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-                Text('Refunded to date: ${_money(sale['refundedAmount'])}'),
-                Text(
-                  'Net payment: ${_money(sale['netAmount'] ?? ((sale['totalAmount'] as num? ?? 0) - (sale['refundedAmount'] as num? ?? 0)))}',
-                ),
-              ],
-              const SizedBox(height: 12),
-              for (final line in _maps(sale['lines']))
-                ListTile(
-                  dense: true,
-                  title: Text('${line['quantity']} × ${line['itemName']}'),
-                  subtitle: Text(
-                    '${line['returnableQuantity'] ?? 0} available to return',
+                  '${sale['buyerName'] ?? sale['studentName'] ?? 'Buyer'}',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
                   ),
-                  trailing: Text(_money(line['lineTotal'])),
                 ),
-            ],
-          ),
-        ),
-        actions: [
-          if (_saleReceiptReference(sale) != null)
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-                _viewSaleReceipt(sale);
-              },
-              child: const Text('View receipt'),
+                const SizedBox(height: 8),
+                ShopReviewSummary(
+                  label: 'Sale total',
+                  value: _money(sale['totalAmount']),
+                ),
+                if (shopRefundStatusLabel(sale['status']) != null) ...[
+                  Text(
+                    shopRefundStatusLabel(sale['status'])!,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Text('Refunded to date: ${_money(sale['refundedAmount'])}'),
+                  Text(
+                    'Net payment: ${_money(sale['netAmount'] ?? ((sale['totalAmount'] as num? ?? 0) - (sale['refundedAmount'] as num? ?? 0)))}',
+                  ),
+                ],
+                const SizedBox(height: 12),
+                for (final line in groupShopReceiptLines(_maps(sale['lines'])))
+                  ListTile(
+                    dense: true,
+                    title: ShopReviewText(
+                      value: '${line['quantity']}',
+                      suffix: ' × ${line['itemName']}',
+                    ),
+                    subtitle: Text(switch (sale['status']) {
+                      'PENDING_COLLECTION' ||
+                      'PENDING_PICKUP' => 'Awaiting collection',
+                      'CANCELLATION_PENDING' =>
+                        'Cancellation awaiting approval',
+                      _ =>
+                        '${line['returnableQuantity'] ?? 0} available to return',
+                    }),
+                    trailing: Text(_money(line['lineTotal'])),
+                  ),
+              ],
             ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
           ),
-        ],
-      ),
-    );
+          actions: [
+            if (_canRequestSaleCancellation(sale))
+              TextButton(
+                key: ValueKey('shop-cancel-sale-${sale['id']}'),
+                onPressed: () => Navigator.pop(dialogContext, 'cancel'),
+                child: const Text('Request cancellation'),
+              ),
+            if (_saleReceiptReference(sale) != null)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, 'receipt'),
+                child: const Text('View receipt'),
+              ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _shopDialogOpen = false;
+    }
+    if (!mounted) return;
+    if (action == 'cancel') await _requestCancellationForSale(sale);
+    if (action == 'receipt') await _viewSaleReceipt(sale);
   }
 
   Future<void> _showCustomerReturnDetails(ShopJson row) => _dialog(
     AlertDialog(
       title: Text(_returnType(row['requestType'], row['outcome'])),
-      content: SizedBox(
-        width: 620,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${row['receiptReference']} · ${row['buyerName']}',
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            _returnStatusChip(shopReturnStatusCode(row)),
-            if ((row['outcome'] ?? 'REFUND') == 'REFUND')
-              Text(
-                '${switch (row['status']) {
-                  'COMPLETED' => 'Paid refund',
-                  'REFUND_PENDING' => 'Approved refund',
-                  _ => 'Requested refund',
-                }}: ${_money(row['refundAmount'])}',
-              ),
-            if (row['saleTotal'] != null)
-              Text('Original payment: ${_money(row['saleTotal'])}'),
-            if (row['saleRefundedAmount'] != null)
-              Text('Refunded to date: ${_money(row['saleRefundedAmount'])}'),
-            if (row['status'] == 'REFUND_PENDING')
-              const Text('Awaiting payment in Accounting → Shop refunds.'),
-            if (row['accountingBook'] != null) ...[
-              Text('Accounting book: ${row['accountingBook']}'),
-              Text('Payment reference: ${row['refundReference']}'),
-            ],
-            if (row['replacementHolderName'] != null)
-              Text('Replacement stock holder: ${row['replacementHolderName']}'),
-            if (row['replacementToken'] != null &&
-                row['status'] == 'REPLACEMENT_PENDING') ...[
-              const SizedBox(height: 8),
-              const Text(
-                'Give the replacement collection token to the customer:',
-              ),
-              SelectableText(
-                '${row['replacementToken']}',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 20,
-                ),
-              ),
-            ],
-            if (row['replacementReleasedAt'] != null)
-              Text(
-                'Replacement released by ${row['replacementReleasedByName']}',
-              ),
-            const SizedBox(height: 12),
-            for (final line in _maps(row['lines']))
-              ListTile(
-                dense: true,
-                title: Text('${line['quantity']} × ${line['itemName']}'),
-                subtitle: Text('Condition: ${_status(line['condition'])}'),
-                trailing: Text(_money(line['lineTotal'])),
-              ),
-            const Divider(),
-            Text('Reason: ${row['reason']}'),
-            Text('Requested by ${row['requestedByName']}'),
-            Text('Approver: ${row['approverName']}'),
-            if (row['refundedByName'] != null)
-              Text(
-                'Refunded by ${row['refundedByName']} via ${_status(row['refundMethod'])}',
-              ),
-          ],
-        ),
-      ),
+      scrollable: true,
+      content: _customerReturnSummary(row),
       actions: [
         FilledButton(
           onPressed: () => Navigator.pop(context),
@@ -5456,70 +5957,197 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     ),
   );
 
-  String _roleTitle(String roleCode) => switch (roleCode) {
-    'STOCK_HOLDER' => 'release-only seller',
-    'SHOP_MANAGER' => 'office manager',
-    'CASHIER' => 'cashier',
-    _ => 'seller',
-  };
-
-  Widget _rolesPage({String roleCode = 'SELLER'}) {
-    final roleName = roleCode.toLowerCase();
-    final displayName = _roleTitle(roleCode);
-    final title = switch (roleCode) {
-      'CASHIER' => 'Cashiers',
-      'STOCK_HOLDER' => 'Release-only sellers',
-      'SHOP_MANAGER' => 'Office managers',
-      _ => 'Sellers who sell and release',
-    };
-    final staff = _maps(_context?['staff']);
-    final staffById = <int, ShopJson>{
-      for (final person in staff)
-        if (person['id'] is int) person['id'] as int: person,
-    };
-    final sellers = _roles
-        .where((role) => role['roleCode'] == roleCode)
-        .map(
-          (role) => <String, dynamic>{
-            ...role,
-            ...?staffById[role['userId']],
-            'name':
-                staffById[role['userId']]?['name'] ??
-                role['userName'] ??
-                'Staff',
-            'active': role['active'] != false,
-          },
-        )
-        .toList();
-    return _Panel(
-      title: title,
-      subtitle: switch (roleCode) {
-        'CASHIER' =>
-          'Receive payment for any stock holder from Shop Office. Cashiers can also have management or Seller access.',
-        'STOCK_HOLDER' =>
-          'Receive assigned stock and release goods against paid collection tokens. This permission does not allow collecting payments.',
-        'SHOP_MANAGER' =>
-          'Manage inventory, staff permissions and reconciliations. School administrators and bursars already have management access.',
-        _ =>
-          'Receive stock, collect payments for your own stock and release goods in Seller.',
-      },
-      action: FilledButton.icon(
-        key: ValueKey('shop-add-$roleName'),
-        onPressed: () => _addSeller(staff, sellers, roleCode),
-        icon: const Icon(Icons.person_add_alt_1_outlined),
-        label: Text('Add $displayName'),
-      ),
-      child: sellers.isEmpty
-          ? _MessageCard(
-              icon: Icons.storefront_outlined,
-              title: 'No ${displayName}s added',
-              message: 'Assign this permission to an active staff member.',
+  Widget _customerReturnSummary(ShopJson row, {bool approving = false}) {
+    final refund = (row['outcome'] ?? 'REFUND') == 'REFUND';
+    final lines = groupShopReceiptLines(_maps(row['lines']));
+    final status = _returnStatusChip(shopReturnStatusCode(row));
+    final amountLabel = approving
+        ? 'Refund to approve'
+        : switch (row['status']) {
+            'COMPLETED' => 'Paid refund',
+            'REFUND_PENDING' => 'Approved refund',
+            _ => 'Requested refund',
+          };
+    return SizedBox(
+      width: 500,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (refund)
+            _RefundAmountSummary(
+              label: amountLabel,
+              amount: row['refundAmount'],
+              status: approving ? null : status,
             )
-          : _ModernShopTable<ShopJson>(
-              tableKey: 'shop-${roleName}s-table',
-              rows: sellers,
-              rowKey: (row) => 'shop-$roleName-${row['userId']}',
+          else if (!approving)
+            status,
+          const SizedBox(height: 12),
+          Text(
+            '${row['buyerName']} · ${row['receiptReference']}',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          if (refund && row['saleTotal'] != null)
+            Text(
+              'Original payment: ${_money(row['saleTotal'])}',
+              style: const TextStyle(color: AppColors.muted),
+            ),
+          if (refund && (row['saleRefundedAmount'] as num? ?? 0) > 0)
+            Text(
+              'Refunded to date: ${_money(row['saleRefundedAmount'])}',
+              style: const TextStyle(color: AppColors.muted),
+            ),
+          const SizedBox(height: 8),
+          for (final line in lines)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: ShopReviewText(
+                value: '${line['quantity']}',
+                suffix: ' × ${line['itemName']}',
+              ),
+              subtitle: Text(_status(line['condition'])),
+              trailing: refund && lines.length > 1
+                  ? Text(_money(line['lineTotal']))
+                  : null,
+            ),
+          const Divider(),
+          if ((row['reason']?.toString().trim() ?? '').isNotEmpty) ...[
+            const Text('Reason', style: TextStyle(color: AppColors.muted)),
+            Text(
+              '${row['reason']}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              if (row['requestedByName'] != null)
+                Text('Requested by ${row['requestedByName']}'),
+              if (!approving && row['approverName'] != null)
+                Text('Approver: ${row['approverName']}'),
+            ],
+          ),
+          if (approving || row['status'] == 'REFUND_PENDING') ...[
+            const SizedBox(height: 12),
+            Text(
+              approving
+                  ? switch (row['outcome']) {
+                      'REPLACEMENT' =>
+                        'Approval reserves replacement stock with ${row['replacementHolderName']}.',
+                      'RETURN_ONLY' => 'Approve the stock return only.',
+                      _ =>
+                        row['requestType'] == 'UNCOLLECTED_CANCELLATION'
+                            ? 'Approval releases the stock reservation. Accounting records the refund payment.'
+                            : 'Accounting records the refund payment after approval.',
+                    }
+                  : 'Awaiting payment in Accounting → Shop refunds.',
+              style: const TextStyle(color: AppColors.muted),
+            ),
+          ],
+          if (!approving && row['accountingBook'] != null) ...[
+            const SizedBox(height: 8),
+            Text('Accounting book: ${row['accountingBook']}'),
+            if (row['refundReference'] != null)
+              Text('Payment reference: ${row['refundReference']}'),
+          ],
+          if (!approving && row['replacementHolderName'] != null)
+            Text('Replacement stock holder: ${row['replacementHolderName']}'),
+          if (!approving &&
+              row['replacementToken'] != null &&
+              row['status'] == 'REPLACEMENT_PENDING') ...[
+            const SizedBox(height: 8),
+            const Text('Replacement collection token'),
+            SelectableText(
+              '${row['replacementToken']}',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+            ),
+          ],
+          if (!approving && row['replacementReleasedAt'] != null)
+            Text('Replacement released by ${row['replacementReleasedByName']}'),
+          if (!approving && row['refundedByName'] != null)
+            Text(
+              'Refunded by ${row['refundedByName']} via ${_status(row['refundMethod'])}',
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _shopStaffPage() {
+    final query = _shopStaffSearch.text.trim().toLowerCase();
+    final rows = _shopStaffRows.where((person) {
+      final searchable = [
+        person['name'],
+        person['username'],
+        person['schoolRole'],
+        ..._shopPermissionLabels(person),
+      ].whereType<Object>().join(' ').toLowerCase();
+      return searchable.contains(query);
+    }).toList();
+    return _Panel(
+      title: 'Shop staff',
+      subtitle:
+          'Manage seller, cashier and office manager permissions for each staff member.',
+      action: FilledButton.icon(
+        key: const ValueKey('shop-add-staff'),
+        onPressed: () => _editShopStaff(),
+        icon: const Icon(Icons.person_add_alt_1_outlined),
+        label: const Text('Add shop staff'),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 340,
+            child: TextField(
+              key: const ValueKey('shop-staff-directory-search'),
+              controller: _shopStaffSearch,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                labelText: 'Search shop staff',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (rows.isEmpty)
+            _Empty(
+              query.isEmpty
+                  ? 'No shop staff have been assigned yet.'
+                  : 'No shop staff match your search.',
+            )
+          else
+            _ModernShopTable<ShopJson>(
+              tableKey: 'shop-staff-table',
+              rows: rows,
+              initialSortColumn: 1,
+              showHorizontalScrollbar: true,
+              rowKey: (row) => 'shop-staff-${row['userId']}',
               columns: [
+                _ShopTableColumn(
+                  label: 'Actions',
+                  cell: (row) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        key: ValueKey('shop-view-staff-${row['userId']}'),
+                        onPressed: () => _viewSellerProfile(row),
+                        child: const Text('View activity'),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        key: ValueKey('shop-edit-permissions-${row['userId']}'),
+                        onPressed: row['activeStaff'] == true
+                            ? () => _editShopStaff(row)
+                            : null,
+                        child: const Text('Edit permissions'),
+                      ),
+                    ],
+                  ),
+                ),
                 _ShopTableColumn(
                   label: 'Staff member',
                   sortValue: (row) => row['name'],
@@ -5538,157 +6166,77 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                   ),
                 ),
                 _ShopTableColumn(
+                  label: 'Shop permissions',
+                  sortValue: (row) => _shopPermissionLabels(row).join(', '),
+                  cell: (row) {
+                    final permissions = _shopPermissionLabels(row);
+                    if (permissions.isEmpty) {
+                      return const Text(
+                        'No active permissions',
+                        style: TextStyle(color: AppColors.muted),
+                      );
+                    }
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final permission in permissions)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: row['activeStaff'] == true
+                                  ? AppColors.greenSoft
+                                  : AppColors.background,
+                              borderRadius: BorderRadius.circular(7),
+                            ),
+                            child: Text(
+                              permission,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                _ShopTableColumn(
                   label: 'Status',
                   sortValue: (row) => row['active'] == true ? 1 : 0,
-                  cell: (row) => Chip(
-                    avatar: Icon(
-                      row['active'] == true
-                          ? Icons.check_circle_outline
-                          : Icons.pause_circle_outline,
-                      size: 16,
+                  cell: (row) => Text(
+                    row['activeStaff'] != true
+                        ? 'Inactive staff'
+                        : row['active'] == true
+                        ? 'Active'
+                        : 'Disabled',
+                    style: TextStyle(
                       color: row['active'] == true
                           ? AppColors.green
                           : AppColors.muted,
+                      fontWeight: FontWeight.w600,
                     ),
-                    label: Text(row['active'] == true ? 'Active' : 'Disabled'),
-                    backgroundColor: row['active'] == true
-                        ? const Color(0xFFE7F4F1)
-                        : const Color(0xFFF1F3F4),
-                    side: BorderSide.none,
-                  ),
-                ),
-                _ShopTableColumn(
-                  label: 'Action',
-                  cell: (row) => Wrap(
-                    spacing: 6,
-                    children: [
-                      TextButton(
-                        key: ValueKey('shop-view-$roleName-${row['userId']}'),
-                        onPressed: () => _viewSellerProfile(row),
-                        child: Text('View $displayName'),
-                      ),
-                      if (row['active'] == true &&
-                          ['SELLER', 'STOCK_HOLDER'].contains(roleCode))
-                        TextButton(
-                          key: ValueKey(
-                            'shop-change-mode-${row['userId']}-$roleName',
-                          ),
-                          onPressed: () => _changeSellerMode(row, roleCode),
-                          child: Text(
-                            roleCode == 'SELLER'
-                                ? 'Change to release only'
-                                : 'Enable selling',
-                          ),
-                        ),
-                      if (row['active'] == true)
-                        OutlinedButton(
-                          key: ValueKey(
-                            'shop-disable-$roleName-${row['userId']}',
-                          ),
-                          onPressed: () =>
-                              _changeSellerStatus(row, false, roleCode),
-                          child: const Text('Disable'),
-                        )
-                      else
-                        FilledButton.tonal(
-                          key: ValueKey(
-                            'shop-restore-$roleName-${row['userId']}',
-                          ),
-                          onPressed: () =>
-                              _changeSellerStatus(row, true, roleCode),
-                          child: const Text('Restore'),
-                        ),
-                    ],
                   ),
                 ),
               ],
             ),
-    );
-  }
-
-  Future<void> _addSeller(
-    List<ShopJson> staff,
-    List<ShopJson> configuredSellers,
-    String roleCode,
-  ) async {
-    final activeIds = configuredSellers
-        .where((seller) => seller['active'] == true)
-        .map((seller) => seller['userId'])
-        .toSet();
-    if (['SELLER', 'STOCK_HOLDER'].contains(roleCode)) {
-      activeIds.addAll(
-        _roles
-            .where(
-              (role) =>
-                  ['SELLER', 'STOCK_HOLDER'].contains(role['roleCode']) &&
-                  role['active'] == true,
-            )
-            .map((role) => role['userId']),
-      );
-    }
-    final selected = await showDialog<ShopJson>(
-      context: context,
-      builder: (_) => _SellerPickerDialog(
-        staff: staff,
-        activeSellerIds: activeIds,
-        roleName: roleCode.toLowerCase(),
-        displayName: _roleTitle(roleCode),
+        ],
       ),
     );
-    if (selected != null && mounted) {
-      await _setRole(selected, roleCode, true);
-    }
   }
 
-  Future<void> _changeSellerStatus(
-    ShopJson seller,
-    bool active,
-    String roleCode,
-  ) async {
-    final roleName = roleCode.toLowerCase();
-    final displayName = _roleTitle(roleCode);
-    if (!active) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: Text('Disable this $displayName?'),
-          content: Text(
-            '${seller['name']} will lose this permission. Other permissions, existing stock custody and payment records are kept for settlement.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Keep active'),
-            ),
-            FilledButton(
-              key: ValueKey('confirm-disable-$roleName'),
-              onPressed: () => Navigator.pop(context, true),
-              child: Text('Disable $displayName'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-    }
-    await _setRole(
-      {'id': seller['userId'], 'name': seller['name']},
-      roleCode,
-      active,
-    );
-  }
-
-  Future<void> _changeSellerMode(ShopJson person, String current) async {
-    final next = current == 'SELLER' ? 'STOCK_HOLDER' : 'SELLER';
-    try {
-      await widget.api.saveRoles([
-        {'userId': person['userId'], 'roleCode': current, 'active': false},
-        {'userId': person['userId'], 'roleCode': next, 'active': true},
-      ]);
-      await _load();
-    } catch (e) {
-      if (mounted) _errorSnack(context, e);
-    }
-  }
+  Future<void> _editShopStaff([ShopJson? person]) => _dialog(
+    _ShopStaffPermissionsDialog(
+      api: widget.api,
+      staff: _maps(_context?['staff']),
+      roles: _roles,
+      canAssignManagers: _canAssignManagers,
+      initialStaff: person,
+    ),
+  );
 
   Future<ShopJson> _loadSellerProfileReport() async {
     final today = DateTime.now();
@@ -5702,47 +6250,53 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   Future<void> _viewSellerProfile(ShopJson seller) async {
-    final reportFuture = _loadSellerProfileReport();
-    await showDialog<void>(
-      context: context,
-      builder: (_) => FutureBuilder<ShopJson>(
-        future: reportFuture,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return AlertDialog(
-              title: Text('${seller['name']}'),
-              content: Text(
-                'Unable to load seller activity: ${snapshot.error}',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Close'),
+    if (_shopDialogOpen) return;
+    _shopDialogOpen = true;
+    try {
+      final reportFuture = _loadSellerProfileReport();
+      await showDialog<void>(
+        context: context,
+        builder: (_) => FutureBuilder<ShopJson>(
+          future: reportFuture,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return AlertDialog(
+                title: Text('${seller['name']}'),
+                content: Text(
+                  'Unable to load staff activity: ${snapshot.error}',
                 ),
-              ],
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'),
+                  ),
+                ],
+              );
+            }
+            if (!snapshot.hasData) {
+              return const AlertDialog(
+                content: SizedBox(
+                  width: 520,
+                  height: 180,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              );
+            }
+            return _SellerProfileDialog(
+              seller: seller,
+              report: snapshot.data!,
+              auditEvents: _auditEvents,
+              onShowOnlySeller: () {
+                Navigator.pop(context);
+                setState(() => _sellerScopeId = seller['userId'] as int?);
+              },
             );
-          }
-          if (!snapshot.hasData) {
-            return const AlertDialog(
-              content: SizedBox(
-                width: 520,
-                height: 180,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-            );
-          }
-          return _SellerProfileDialog(
-            seller: seller,
-            report: snapshot.data!,
-            auditEvents: _auditEvents,
-            onShowOnlySeller: () {
-              Navigator.pop(context);
-              setState(() => _sellerScopeId = seller['userId'] as int?);
-            },
-          );
-        },
-      ),
-    );
+          },
+        ),
+      );
+    } finally {
+      _shopDialogOpen = false;
+    }
   }
 
   Widget _auditPage() => _Panel(
@@ -5787,21 +6341,6 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 .toList(),
           ),
   );
-
-  Future<void> _setRole(ShopJson user, String role, bool active) async {
-    try {
-      await widget.api.saveRoles([
-        {'userId': user['id'], 'roleCode': role, 'active': active},
-      ]);
-      await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('$e')));
-      }
-    }
-  }
 
   Widget _issuedReceiptsTable({
     required String emptyMessage,
@@ -5886,7 +6425,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   String _receiptItemSummary(ShopJson receipt) {
-    final lines = _maps(receipt['sale']?['lines']);
+    final lines = groupShopReceiptLines(_maps(receipt['sale']?['lines']));
     final quantity = lines.fold<int>(
       0,
       (total, line) => total + ((line['quantity'] ?? 0) as num).toInt(),
@@ -5905,14 +6444,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         title: 'Receipt',
         onDone: () => Navigator.pop(dialogContext),
         additionalActions: [
-          if ((_sellerWorkspace ||
-                  (_managerWorkspace && (_cashier || _hasPaymentHistory))) &&
-              _issuedByMe(receipt) &&
-              {
-                'PENDING_COLLECTION',
-                'PENDING_PICKUP',
-              }.contains(receipt['status']) &&
-              _maps(_context?['returnApprovers']).isNotEmpty)
+          if (_canRequestCancellation(receipt))
             TextButton(
               key: ValueKey('shop-request-cancellation-${receipt['id']}'),
               onPressed: () {
@@ -5942,12 +6474,8 @@ bool _alreadyCollected(ShopJson receipt) =>
 String _receiptBuyer(ShopJson r) =>
     '${r['sale']?['buyerName'] ?? r['sale']?['studentName'] ?? 'Buyer'}';
 
-String _receiptItems(ShopJson r) => _maps(
-  r['sale']?['lines'],
-).map((l) => '${l['quantity']} × ${l['itemName']}').join(', ');
-
 String _collectionLineSummary(dynamic value) {
-  final lines = _maps(value);
+  final lines = groupShopReceiptLines(_maps(value));
   if (lines.isEmpty) return 'No items';
   final first = lines.first;
   final summary = "${first['quantity']} × ${first['itemName']}";
@@ -5955,20 +6483,27 @@ String _collectionLineSummary(dynamic value) {
 }
 
 class _CollectionItemsText extends StatelessWidget {
-  const _CollectionItemsText(this.lines);
+  const _CollectionItemsText(
+    this.lines, {
+    this.maxWidth = 220,
+    this.maxLines = 1,
+  });
   final dynamic lines;
+  final double maxWidth;
+  final int maxLines;
 
   @override
   Widget build(BuildContext context) => Tooltip(
-    message: _maps(
-      lines,
+    message: groupShopReceiptLines(
+      _maps(lines),
     ).map((line) => "${line['quantity']} × ${line['itemName']}").join('\n'),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 220),
+      constraints: BoxConstraints(maxWidth: maxWidth),
       child: Text(
         _collectionLineSummary(lines),
-        maxLines: 1,
+        maxLines: maxLines,
         overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600),
       ),
     ),
   );
@@ -5978,10 +6513,14 @@ class _ReleaseGoodsDialog extends StatefulWidget {
   const _ReleaseGoodsDialog({
     required this.api,
     required this.canRelease,
+    required this.canRequestCancellation,
+    required this.approvers,
     required this.replacements,
   });
   final ShopApiClient api;
   final bool Function(ShopJson) canRelease;
+  final bool Function(ShopJson) canRequestCancellation;
+  final List<ShopJson> approvers;
   final List<ShopJson> replacements;
 
   @override
@@ -6007,7 +6546,13 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
       final rows = await widget.api.receipts(query: query);
       if (mounted && _query.trim() == query) {
         setState(() {
-          _matches = rows.where(widget.canRelease).toList();
+          _matches = rows.where(widget.canRelease).toList()
+            ..sort((left, right) {
+              if (_awaitingCollection(left) != _awaitingCollection(right)) {
+                return _awaitingCollection(left) ? -1 : 1;
+              }
+              return '${left['reference']}'.compareTo('${right['reference']}');
+            });
           _searched = true;
         });
       }
@@ -6034,8 +6579,34 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
         builder: (dialogContext) => AlertDialog(
           title: const Text('Release these goods?'),
           scrollable: true,
-          content: Text(
-            '${_receiptBuyer(receipt)}\n${receipt['reference']}\n${_receiptItems(receipt)}\n\nReceipt total ${_money(receipt['sale']?['totalAmount'])}\nSold by ${receipt['cashierName']}\n\nConfirm the goods are physically ready before continuing.',
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _CollectionReviewDetails(
+                  buyer: _receiptBuyer(receipt),
+                  reference: '${receipt['reference']}',
+                  lines: receipt['sale']?['lines'],
+                ),
+                const SizedBox(height: 16),
+                ShopReviewSummary(
+                  key: const ValueKey('shop-release-amount-summary'),
+                  label: 'Receipt total',
+                  value: _money(receipt['sale']?['totalAmount']),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Sold by ${receipt['cashierName']}',
+                  style: const TextStyle(color: AppColors.muted),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Confirm the goods are physically ready before continuing.',
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -6072,6 +6643,27 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
     }
   }
 
+  Future<void> _requestCancellation(ShopJson receipt) async {
+    if (_releasing || !widget.canRequestCancellation(receipt)) return;
+    setState(() => _releasing = true);
+    try {
+      final changed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _CancellationRequestDialog(
+          api: widget.api,
+          receipt: receipt,
+          approvers: widget.approvers,
+        ),
+      );
+      if (changed == true && mounted) {
+        _finish('Cancellation request submitted.');
+      }
+    } finally {
+      if (mounted) setState(() => _releasing = false);
+    }
+  }
+
   Future<void> _releaseReplacement(ShopJson row) async {
     if (_releasing) return;
     setState(() => _releasing = true);
@@ -6097,8 +6689,9 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
   Widget build(BuildContext context) => PopScope(
     canPop: !_releasing,
     child: Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       child: SizedBox(
-        width: 1000,
+        width: 860,
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -6107,7 +6700,9 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
             children: [
               Text(
                 'Release goods',
-                style: Theme.of(context).textTheme.titleLarge,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 12),
               Flexible(
@@ -6115,10 +6710,6 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text(
-                        'Find the paid order, check the items, then confirm handover.',
-                      ),
-                      const SizedBox(height: 14),
                       LayoutBuilder(
                         builder: (context, constraints) {
                           final search = TextField(
@@ -6172,64 +6763,57 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
                       else if (_matches.isEmpty)
                         _Empty(
                           _searched
-                              ? 'No collection order matches this search.'
+                              ? (widget.replacements.isEmpty
+                                    ? 'No collection order matches this search.'
+                                    : 'For a replacement collection, select the replacement below and confirm its token.')
                               : 'Enter the buyer’s token, receipt number or name.',
                         )
-                      else
-                        _ModernShopTable<ShopJson>(
-                          tableKey: 'shop-release-search-results',
-                          rows: _matches,
-                          showHorizontalScrollbar: true,
-                          pinFirst: _awaitingCollection,
-                          rowKey: (row) => "shop-release-result-${row['id']}",
-                          columns: [
-                            _ShopTableColumn(
-                              label: 'Receipt',
-                              sortValue: (row) => row['reference'],
-                              cell: (row) => Text('${row['reference']}'),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Buyer',
-                              sortValue: _receiptBuyer,
-                              cell: (row) => Text(_receiptBuyer(row)),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Items',
-                              sortValue: _receiptItems,
-                              cell: (row) =>
-                                  _CollectionItemsText(row['sale']?['lines']),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Status',
-                              sortValue: (row) => row['status'],
-                              cell: (row) => Text(
-                                _collectionStatus(row),
-                                style: TextStyle(
-                                  color:
-                                      _awaitingCollection(row) ||
-                                          _alreadyCollected(row)
-                                      ? AppColors.green
-                                      : AppColors.muted,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Actions',
-                              cell: (row) => _awaitingCollection(row)
-                                  ? FilledButton(
-                                      key: ValueKey(
-                                        "shop-release-order-${row['id']}",
-                                      ),
-                                      onPressed: _releasing
-                                          ? null
-                                          : () => _releaseOrder(row),
-                                      child: const Text('Release'),
-                                    )
-                                  : const SizedBox.shrink(),
-                            ),
-                          ],
+                      else ...[
+                        Text(
+                          _matches.length == 1
+                              ? '1 order found'
+                              : '${_matches.length} orders found',
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
+                        const SizedBox(height: 8),
+                        _CollectionLookupList(
+                          key: const ValueKey('shop-release-search-results'),
+                          rows: _matches,
+                          itemBuilder: (row) => _CollectionLookupRow(
+                            key: ValueKey("shop-release-result-${row['id']}"),
+                            buyer: _receiptBuyer(row),
+                            reference: '${row['reference']}',
+                            lines: row['sale']?['lines'],
+                            status: _collectionStatus(row),
+                            positiveStatus:
+                                _awaitingCollection(row) ||
+                                _alreadyCollected(row),
+                            actions: [
+                              if (_awaitingCollection(row))
+                                FilledButton.icon(
+                                  key: ValueKey(
+                                    "shop-release-order-${row['id']}",
+                                  ),
+                                  onPressed: _releasing
+                                      ? null
+                                      : () => _releaseOrder(row),
+                                  icon: const Icon(
+                                    Icons.inventory_2_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Release'),
+                                ),
+                              if (widget.canRequestCancellation(row))
+                                TextButton(
+                                  onPressed: _releasing
+                                      ? null
+                                      : () => _requestCancellation(row),
+                                  child: const Text('Request cancellation'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                       if (widget.replacements.isNotEmpty) ...[
                         const Divider(height: 32),
                         const Text(
@@ -6237,28 +6821,19 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
                           style: TextStyle(fontWeight: FontWeight.w800),
                         ),
                         const SizedBox(height: 8),
-                        _ModernShopTable<ShopJson>(
-                          tableKey: 'shop-pending-replacements-table',
+                        _CollectionLookupList(
+                          key: const ValueKey(
+                            'shop-pending-replacements-table',
+                          ),
                           rows: widget.replacements,
-                          showHorizontalScrollbar: true,
-                          columns: [
-                            _ShopTableColumn(
-                              label: 'Receipt',
-                              sortValue: (row) => row['receiptReference'],
-                              cell: (row) => Text('${row['receiptReference']}'),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Buyer',
-                              sortValue: (row) => row['buyerName'],
-                              cell: (row) => Text('${row['buyerName']}'),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Items',
-                              cell: (row) => _CollectionItemsText(row['lines']),
-                            ),
-                            _ShopTableColumn(
-                              label: 'Actions',
-                              cell: (row) => FilledButton(
+                          itemBuilder: (row) => _CollectionLookupRow(
+                            buyer: '${row['buyerName']}',
+                            reference: '${row['receiptReference']}',
+                            lines: row['lines'],
+                            status: 'Replacement awaiting collection',
+                            positiveStatus: true,
+                            actions: [
+                              FilledButton(
                                 key: ValueKey(
                                   "release-replacement-${row['id']}",
                                 ),
@@ -6267,8 +6842,8 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
                                     : () => _releaseReplacement(row),
                                 child: const Text('Release replacement'),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ],
                     ],
@@ -6288,6 +6863,245 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
         ),
       ),
     ),
+  );
+}
+
+class _CollectionLookupList extends StatefulWidget {
+  const _CollectionLookupList({
+    super.key,
+    required this.rows,
+    required this.itemBuilder,
+  });
+
+  final List<ShopJson> rows;
+  final Widget Function(ShopJson) itemBuilder;
+
+  @override
+  State<_CollectionLookupList> createState() => _CollectionLookupListState();
+}
+
+class _CollectionLookupListState extends State<_CollectionLookupList> {
+  static const _pageSize = 10;
+  int _page = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final pageCount = (widget.rows.length / _pageSize).ceil();
+    final page = _page.clamp(0, pageCount - 1);
+    final start = page * _pageSize;
+    final visible = widget.rows.skip(start).take(_pageSize).toList();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var index = 0; index < visible.length; index++) ...[
+            if (index > 0) const Divider(height: 1, color: AppColors.border),
+            widget.itemBuilder(visible[index]),
+          ],
+          if (pageCount > 1) ...[
+            const Divider(height: 1, color: AppColors.border),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Text(
+                    '${start + 1}–${start + visible.length} of ${widget.rows.length}',
+                  ),
+                  IconButton(
+                    tooltip: 'Previous page',
+                    onPressed: page > 0
+                        ? () => setState(() => _page = page - 1)
+                        : null,
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  IconButton(
+                    tooltip: 'Next page',
+                    onPressed: page + 1 < pageCount
+                        ? () => setState(() => _page = page + 1)
+                        : null,
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CollectionLookupRow extends StatelessWidget {
+  const _CollectionLookupRow({
+    super.key,
+    required this.buyer,
+    required this.reference,
+    required this.lines,
+    required this.status,
+    required this.positiveStatus,
+    required this.actions,
+  });
+
+  final String buyer;
+  final String reference;
+  final dynamic lines;
+  final String status;
+  final bool positiveStatus;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final groupedLines = groupShopReceiptLines(_maps(lines));
+    final buyerDetails = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          buyer,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(reference, style: theme.textTheme.bodySmall),
+        const SizedBox(height: 8),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: positiveStatus ? AppColors.greenSoft : AppColors.background,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            child: Text(
+              status,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: positiveStatus
+                    ? theme.colorScheme.primary
+                    : AppColors.text,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    final items = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (groupedLines.isEmpty) const Text('No items'),
+        for (final line in groupedLines)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: ShopReviewText(
+              value: '${line['quantity']}',
+              suffix: ' × ${line['itemName']}',
+              valueSize: 18,
+            ),
+          ),
+      ],
+    );
+    final actionColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: actions,
+    );
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 620) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                buyerDetails,
+                const SizedBox(height: 14),
+                items,
+                if (actions.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  actionColumn,
+                ],
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 3, child: buyerDetails),
+              const SizedBox(width: 20),
+              Expanded(flex: 4, child: items),
+              if (actions.isNotEmpty) ...[
+                const SizedBox(width: 20),
+                SizedBox(width: 180, child: actionColumn),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _CollectionReviewDetails extends StatelessWidget {
+  const _CollectionReviewDetails({
+    required this.buyer,
+    required this.reference,
+    required this.lines,
+  });
+
+  final String buyer;
+  final String reference;
+  final dynamic lines;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        buyer,
+        style: Theme.of(
+          context,
+        ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+      ),
+      const SizedBox(height: 2),
+      Text(reference, style: const TextStyle(color: AppColors.muted)),
+      const Divider(height: 24),
+      for (final line in groupShopReceiptLines(_maps(lines)))
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: ShopReviewText(
+            value: '${line['quantity']}',
+            suffix: ' × ${line['itemName']}',
+            valueSize: 24,
+          ),
+        ),
+    ],
+  );
+}
+
+class _RefundAmountSummary extends StatelessWidget {
+  const _RefundAmountSummary({
+    required this.label,
+    required this.amount,
+    this.status,
+  });
+
+  final String label;
+  final dynamic amount;
+  final Widget? status;
+
+  @override
+  Widget build(BuildContext context) => ShopReviewSummary(
+    key: const ValueKey('shop-refund-amount-summary'),
+    label: label,
+    value: _money(amount),
+    trailing: status,
   );
 }
 
@@ -6477,26 +7291,40 @@ class _Empty extends StatelessWidget {
   );
 }
 
-class _SellerPickerDialog extends StatefulWidget {
-  const _SellerPickerDialog({
+class _ShopStaffPermissionsDialog extends StatefulWidget {
+  const _ShopStaffPermissionsDialog({
+    required this.api,
     required this.staff,
-    required this.activeSellerIds,
-    required this.roleName,
-    required this.displayName,
+    required this.roles,
+    required this.canAssignManagers,
+    this.initialStaff,
   });
 
+  final ShopApiClient api;
   final List<ShopJson> staff;
-  final Set<Object?> activeSellerIds;
-  final String roleName;
-  final String displayName;
+  final List<ShopJson> roles;
+  final bool canAssignManagers;
+  final ShopJson? initialStaff;
 
   @override
-  State<_SellerPickerDialog> createState() => _SellerPickerDialogState();
+  State<_ShopStaffPermissionsDialog> createState() =>
+      _ShopStaffPermissionsDialogState();
 }
 
-class _SellerPickerDialogState extends State<_SellerPickerDialog> {
+class _ShopStaffPermissionsDialogState
+    extends State<_ShopStaffPermissionsDialog> {
   final _search = TextEditingController();
-  String _query = '';
+  ShopJson? _person;
+  Set<String> _original = {};
+  Set<String> _permissions = {};
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialStaff != null) _selectStaff(widget.initialStaff!);
+  }
 
   @override
   void dispose() {
@@ -6504,111 +7332,262 @@ class _SellerPickerDialogState extends State<_SellerPickerDialog> {
     super.dispose();
   }
 
-  List<ShopJson> get _matches {
-    final query = _query.trim().toLowerCase();
-    if (query.length < 2) return const [];
-    return widget.staff
-        .where((person) {
-          if (widget.activeSellerIds.contains(person['id'])) return false;
-          final searchable = [
-            person['name'],
-            person['username'],
-            person['schoolRole'],
-          ].whereType<Object>().join(' ').toLowerCase();
-          return searchable.contains(query);
-        })
-        .take(20)
-        .toList();
+  void _selectStaff(ShopJson person) {
+    _person = person;
+    _original = {
+      for (final role in widget.roles)
+        if (role['userId'] == person['id'] &&
+            role['active'] != false &&
+            _shopPermissionCodes.contains(role['roleCode']))
+          '${role['roleCode']}',
+    };
+    _permissions = {..._original};
+    _error = null;
   }
 
-  @override
-  Widget build(BuildContext context) {
+  List<ShopJson> get _matches {
+    final query = _search.text.trim().toLowerCase();
+    if (query.length < 2) return [];
+    return widget.staff.where((person) {
+      final searchable = [
+        person['name'],
+        person['username'],
+        person['schoolRole'],
+      ].whereType<Object>().join(' ').toLowerCase();
+      return searchable.contains(query);
+    }).toList()..sort((a, b) => '${a['name']}'.compareTo('${b['name']}'));
+  }
+
+  String get _sellerMode => _permissions.contains('SELLER')
+      ? 'SELLER'
+      : _permissions.contains('STOCK_HOLDER')
+      ? 'STOCK_HOLDER'
+      : 'NONE';
+
+  void _setPermission(String permission, bool enabled) => setState(() {
+    if (enabled) {
+      _permissions.add(permission);
+    } else {
+      _permissions.remove(permission);
+    }
+    _error = null;
+  });
+
+  List<ShopJson> get _changes {
+    final person = _person;
+    if (person == null) return [];
+    return [
+      for (final role in _shopPermissionCodes)
+        if (_original.contains(role) && !_permissions.contains(role))
+          {'userId': person['id'], 'roleCode': role, 'active': false},
+      for (final role in _shopPermissionCodes)
+        if (!_original.contains(role) && _permissions.contains(role))
+          {'userId': person['id'], 'roleCode': role, 'active': true},
+    ];
+  }
+
+  Future<void> _save() async {
+    final changes = _changes;
+    if (_saving || changes.isEmpty) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.api.saveRoles(changes);
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Widget _staffPicker() {
     final matches = _matches;
-    return AlertDialog(
-      title: Text('Add ${widget.displayName}'),
-      content: SizedBox(
-        width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Find an active staff member to assign ${widget.displayName} responsibility. Their school role is unchanged.',
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              key: ValueKey('shop-${widget.roleName}-search'),
-              controller: _search,
-              autofocus: true,
-              onChanged: (value) => setState(() => _query = value),
-              decoration: const InputDecoration(
-                labelText: 'Search staff',
-                hintText: 'Type a name or sign-in name',
-                prefixIcon: Icon(Icons.search),
-              ),
-            ),
-            const SizedBox(height: 10),
-            if (_query.trim().length < 2)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Text(
-                  'Enter at least 2 characters to find a staff member.',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-              )
-            else if (matches.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Text(
-                  'No available active staff match this search.',
-                  style: TextStyle(color: AppColors.muted),
-                ),
-              )
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 340),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: matches.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final person = matches[index];
-                    return ListTile(
-                      key: ValueKey(
-                        'shop-${widget.roleName}-result-${person['id']}',
-                      ),
-                      leading: const CircleAvatar(
-                        child: Icon(Icons.person_outline),
-                      ),
-                      title: Text(
-                        '${person['name']}',
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                      subtitle: Text(
-                        [
-                          if (person['schoolRole'] != null)
-                            _status(person['schoolRole']),
-                          if ('${person['username'] ?? ''}'.isNotEmpty)
-                            '${person['username']}',
-                        ].join(' · '),
-                      ),
-                      trailing: const Text('Select'),
-                      onTap: () => Navigator.pop(context, person),
-                    );
-                  },
-                ),
-              ),
-          ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('shop-staff-picker-search'),
+          controller: _search,
+          autofocus: true,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(
+            labelText: 'Find staff by name, username or role',
+            prefixIcon: Icon(Icons.search),
+          ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
+        const SizedBox(height: 12),
+        if (_search.text.trim().length < 2)
+          const _Empty('Type at least two characters to find a staff member.')
+        else if (matches.isEmpty)
+          const _Empty('No active staff match your search.')
+        else
+          SizedBox(
+            height: (matches.length * 75.0).clamp(75.0, 320.0),
+            child: ListView.separated(
+              primary: false,
+              itemCount: matches.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final person = matches[index];
+                return ListTile(
+                  key: ValueKey('shop-staff-picker-result-${person['id']}'),
+                  leading: const Icon(Icons.person_outline),
+                  title: Text(
+                    '${person['name']}',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    [
+                      if (person['schoolRole'] != null)
+                        _status(person['schoolRole']),
+                      if ('${person['username'] ?? ''}'.isNotEmpty)
+                        '${person['username']}',
+                    ].join(' · '),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => setState(() => _selectStaff(person)),
+                );
+              },
+            ),
+          ),
       ],
     );
   }
+
+  Widget _permissionFields(ShopJson person) {
+    final builtInManager = _managementFromSchoolRole(person);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '${person['name']}',
+          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+        ),
+        if (person['schoolRole'] != null)
+          Text(
+            _status(person['schoolRole']),
+            style: const TextStyle(color: AppColors.muted),
+          ),
+        if (widget.initialStaff == null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => setState(() {
+                      _person = null;
+                      _search.clear();
+                    }),
+              child: const Text('Choose a different staff member'),
+            ),
+          ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          key: const ValueKey('shop-staff-seller-mode'),
+          value: _sellerMode,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Seller access'),
+          items: const [
+            DropdownMenuItem(value: 'NONE', child: Text('None')),
+            DropdownMenuItem(
+              value: 'STOCK_HOLDER',
+              child: Text('Release only'),
+            ),
+            DropdownMenuItem(value: 'SELLER', child: Text('Sell and release')),
+          ],
+          onChanged: _saving
+              ? null
+              : (value) => setState(() {
+                  _permissions.removeAll(['SELLER', 'STOCK_HOLDER']);
+                  if (value != null && value != 'NONE') _permissions.add(value);
+                  _error = null;
+                }),
+        ),
+        const SizedBox(height: 6),
+        Text(switch (_sellerMode) {
+          'SELLER' => 'Receive stock, sell and release your own items.',
+          'STOCK_HOLDER' => 'Receive assigned stock and release paid orders.',
+          _ => 'No assigned stock or personal selling access.',
+        }, style: const TextStyle(color: AppColors.muted, fontSize: 13)),
+        const Divider(height: 24),
+        CheckboxListTile(
+          key: const ValueKey('shop-staff-cashier-permission'),
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text(
+            'Cashier',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: const Text(
+            'Receive payments for stock held by any seller.',
+          ),
+          value: _permissions.contains('CASHIER'),
+          onChanged: _saving
+              ? null
+              : (value) => _setPermission('CASHIER', value == true),
+        ),
+        const Divider(height: 16),
+        CheckboxListTile(
+          key: const ValueKey('shop-staff-manager-permission'),
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text(
+            'Office manager',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: Text(
+            builtInManager
+                ? 'Granted by the school role.'
+                : !widget.canAssignManagers
+                ? 'Only school administrators and bursars can change this permission.'
+                : 'Manage inventory, shop staff, reconciliation and reports.',
+          ),
+          value: builtInManager || _permissions.contains('SHOP_MANAGER'),
+          onChanged: _saving || builtInManager || !widget.canAssignManagers
+              ? null
+              : (value) => _setPermission('SHOP_MANAGER', value == true),
+        ),
+        if (_changes.any((change) => change['active'] == false)) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'Removing a permission preserves existing stock custody, payment records and activity for settlement.',
+            style: TextStyle(color: AppColors.muted),
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!, style: const TextStyle(color: AppColors.red)),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      title: Text(_person == null ? 'Add shop staff' : 'Edit shop permissions'),
+      scrollable: true,
+      content: SizedBox(
+        width: 480,
+        child: _person == null ? _staffPicker() : _permissionFields(_person!),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('shop-save-staff-permissions'),
+          onPressed: _saving || _changes.isEmpty ? null : _save,
+          child: Text(_saving ? 'Saving…' : 'Save permissions'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _SellerScopeDialog extends StatefulWidget {
@@ -6646,7 +7625,7 @@ class _SellerScopeDialogState extends State<_SellerScopeDialog> {
       ].whereType<Object>().join(' ').toLowerCase().contains(query);
     }).toList();
     return AlertDialog(
-      title: const Text('Choose seller activity'),
+      title: const Text('Choose shop staff activity'),
       content: SizedBox(
         width: 520,
         height: 450,
@@ -6658,7 +7637,7 @@ class _SellerScopeDialogState extends State<_SellerScopeDialog> {
               autofocus: true,
               onChanged: (value) => setState(() => _query = value),
               decoration: const InputDecoration(
-                labelText: 'Search sellers and cashiers',
+                labelText: 'Search shop staff',
                 prefixIcon: Icon(Icons.search),
               ),
             ),
@@ -6694,7 +7673,7 @@ class _SellerScopeDialogState extends State<_SellerScopeDialog> {
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                       subtitle: Text(
-                        '${seller['active'] == true ? 'Active seller' : 'Disabled seller'}${seller['schoolRole'] == null ? '' : ' · ${_status(seller['schoolRole'])}'}',
+                        '${seller['active'] == true ? _shopPermissionLabels(seller).join(' · ') : 'Inactive shop permissions'}${seller['schoolRole'] == null ? '' : ' · ${_status(seller['schoolRole'])}'}',
                       ),
                       onTap: () => Navigator.pop(context, seller['userId']),
                     ),
@@ -6702,7 +7681,7 @@ class _SellerScopeDialogState extends State<_SellerScopeDialog> {
                     const Padding(
                       padding: EdgeInsets.all(24),
                       child: Center(
-                        child: Text('No sellers match this search.'),
+                        child: Text('No shop staff match this search.'),
                       ),
                     ),
                 ],
@@ -6840,7 +7819,7 @@ class _SellerProfileDialog extends StatelessWidget {
               children: [
                 Text(name),
                 Text(
-                  '${seller['active'] == true ? 'Active seller' : 'Disabled seller'} · $period',
+                  '${seller['active'] == true ? _shopPermissionLabels(seller).join(' · ') : 'Inactive shop permissions'} · $period',
                   style: const TextStyle(
                     color: AppColors.muted,
                     fontSize: 13,
@@ -6988,7 +7967,7 @@ class _SellerProfileDialog extends StatelessWidget {
           key: const ValueKey('shop-filter-to-seller'),
           onPressed: onShowOnlySeller,
           icon: const Icon(Icons.manage_search_outlined),
-          label: const Text('Show only this seller'),
+          label: const Text('Show only this staff member'),
         ),
       ],
     );
@@ -7652,10 +8631,122 @@ class _ItemDialogState extends State<_ItemDialog> {
   );
 }
 
+class _SellingPriceDialog extends StatefulWidget {
+  const _SellingPriceDialog({required this.api, required this.item});
+
+  final ShopApiClient api;
+  final ShopJson item;
+
+  @override
+  State<_SellingPriceDialog> createState() => _SellingPriceDialogState();
+}
+
+class _SellingPriceDialogState extends State<_SellingPriceDialog> {
+  final _form = GlobalKey<FormState>();
+  final _price = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _price.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.api.changeSellingPrice(widget.item['id'] as int, {
+        'sellingPrice': double.parse(_price.text.trim()),
+        'version': widget.item['version'],
+      });
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Change selling price'),
+    scrollable: true,
+    content: SizedBox(
+      width: 460,
+      child: Form(
+        key: _form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${widget.item['displayName'] ?? widget.item['name']}',
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            ShopReviewText(
+              prefix: 'Current selling price: ',
+              value: _money(widget.item['sellingPrice']),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              key: const ValueKey('shop-new-selling-price'),
+              controller: _price,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'New selling price (GHS)',
+              ),
+              autofocus: true,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              validator: (value) {
+                final error = _positiveMoneyValidator(value);
+                if (error != null) return error;
+                if (double.tryParse(value!.trim()) ==
+                    widget.item['sellingPrice']) {
+                  return 'Enter a different selling price';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'The new price applies to future sales of all unsold stock, including stock held by sellers. Paid orders keep their recorded prices.',
+              style: TextStyle(color: AppColors.muted),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(_error!, style: const TextStyle(color: AppColors.red)),
+            ],
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _saving ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        key: const ValueKey('shop-confirm-price-change'),
+        onPressed: _saving ? null : _save,
+        child: Text(_saving ? 'Saving…' : 'Confirm price change'),
+      ),
+    ],
+  );
+}
+
 class _PurchaseLineDraft {
   _PurchaseLineDraft();
   int? itemId;
   String selectedItemLabel = '';
+  bool canSetSellingPrice = false;
   final itemSearch = TextEditingController();
   final quantity = TextEditingController(text: '1');
   final cost = TextEditingController();
@@ -7785,6 +8876,19 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
     return '$displayName · ${item['sku']} · ${item['category']}';
   }
 
+  void _setPurchaseItem(_PurchaseLineDraft line, ShopJson item) {
+    final label = _itemPickerLabel(item);
+    final price = item['sellingPrice'] as num? ?? 0;
+    final stock = (item['totalOnHand'] ?? item['centralQuantity']) as num? ?? 0;
+    line.itemId = item['id'] as int;
+    line.selectedItemLabel = label;
+    line.itemSearch.text = label;
+    line.cost.clear();
+    line.canSetSellingPrice =
+        price == 0 && stock == 0 && item['hasStockHistory'] != true;
+    line.selling.text = price > 0 ? price.toStringAsFixed(2) : '';
+  }
+
   Future<void> _createAndSelectItem(
     int index,
     FormFieldState<int> field,
@@ -7795,6 +8899,8 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
       line.itemId = null;
       line.selectedItemLabel = '';
       line.itemSearch.clear();
+      line.canSetSellingPrice = false;
+      line.selling.clear();
     });
 
     ShopJson? createdItem;
@@ -7812,13 +8918,8 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
     final item = createdItem!;
     widget.items.removeWhere((existing) => existing['id'] == item['id']);
     widget.items.add(item);
-    final label = _itemPickerLabel(item);
     setState(() {
-      line.itemId = item['id'] as int;
-      line.selectedItemLabel = label;
-      line.itemSearch.text = label;
-      line.cost.clear();
-      line.selling.clear();
+      _setPurchaseItem(line, item);
     });
     field.didChange(line.itemId);
   }
@@ -7888,9 +8989,9 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
           line.itemId = value;
           if (value != null) {
             final item = widget.items.firstWhere((x) => x['id'] == value);
-            line.selectedItemLabel = _itemPickerLabel(item);
-            line.itemSearch.text = line.selectedItemLabel;
-            line.cost.clear();
+            _setPurchaseItem(line, item);
+          } else {
+            line.canSetSellingPrice = false;
             line.selling.clear();
           }
         });
@@ -7919,10 +9020,23 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
   Widget _purchaseSellingField(int index) => TextFormField(
     key: ValueKey('purchase-selling-$index'),
     controller: _lines[index].selling,
+    readOnly: !_lines[index].canSetSellingPrice,
     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-    decoration: const InputDecoration(labelText: 'Unit selling price (GHS)'),
+    decoration: InputDecoration(
+      labelText: 'Unit selling price (GHS)',
+      suffixIcon: _lines[index].canSetSellingPrice
+          ? null
+          : const Icon(Icons.lock_outline, size: 18),
+    ),
     autovalidateMode: AutovalidateMode.onUserInteraction,
-    validator: _positiveMoneyValidator,
+    validator: (value) {
+      if (_lines[index].itemId != null &&
+          !_lines[index].canSetSellingPrice &&
+          _positiveMoneyValidator(value) != null) {
+        return 'Set the price in Inventory first';
+      }
+      return _positiveMoneyValidator(value);
+    },
   );
 
   Widget _purchaseLineTotal(int index) => AnimatedBuilder(
@@ -8027,7 +9141,7 @@ class _PurchaseDialogState extends State<_PurchaseDialog> {
                 icon: Icons.move_to_inbox_outlined,
                 title: 'Record stock entering the shop',
                 message:
-                    'This updates inventory only. It does not create an expense or record another payment.',
+                    'This updates inventory only. It does not create an expense or record another payment. Existing selling prices are fixed here. Change them in Inventory.',
               ),
               const SizedBox(height: 14),
               Align(
@@ -8207,7 +9321,7 @@ class _ConsignmentDialogState extends State<_ConsignmentDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              _InventoryInfo(
+              ShopReviewSummary(
                 label: 'Available stock after reservation',
                 value:
                     '$available → ${available - quantity} ${item['unitOfMeasure']}',
@@ -8611,9 +9725,10 @@ class _QuarantineTransferDialogState extends State<_QuarantineTransferDialog> {
               ),
             if (_item != null) ...[
               const SizedBox(height: 8),
-              Text(
-                'Available to ${widget.restore ? 'restore' : 'quarantine'}: $_available ${_item!['unitOfMeasure']}',
-                style: const TextStyle(color: AppColors.muted),
+              ShopReviewText(
+                prefix:
+                    'Available to ${widget.restore ? 'restore' : 'quarantine'}: ',
+                value: '$_available ${_item!['unitOfMeasure']}',
               ),
             ],
             const SizedBox(height: 12),
@@ -8885,9 +10000,9 @@ class _InventoryAdjustmentDialogState
                       color: AppColors.green.withValues(alpha: .07),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Text(
-                      'Proposed change: $_current → $proposed $unit',
-                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    child: ShopReviewText(
+                      prefix: 'Proposed change: ',
+                      value: '$_current → $proposed $unit',
                     ),
                   ),
                 ],
@@ -8984,9 +10099,23 @@ class _CustomerReturnDialogState extends State<_CustomerReturnDialog> {
   String? _replacementError;
   bool _saving = false;
 
-  List<ShopJson> get _lines => _maps(widget.sale['lines'])
-      .where((line) => ((line['returnableQuantity'] ?? 0) as num).toInt() > 0)
-      .toList();
+  List<ShopJson> get _lines {
+    final grouped = <(dynamic, dynamic), ShopJson>{};
+    for (final line in _maps(widget.sale['lines'])) {
+      final returnable = (line['returnableQuantity'] as num? ?? 0).toInt();
+      if (returnable <= 0) continue;
+      final key = (line['itemId'], line['unitPrice']);
+      final group = grouped.putIfAbsent(
+        key,
+        () => {...line, 'returnableQuantity': 0, 'sourceLines': <ShopJson>[]},
+      );
+      group['returnableQuantity'] =
+          (group['returnableQuantity'] as int) + returnable;
+      (group['sourceLines'] as List<ShopJson>).add(line);
+    }
+    return grouped.values.toList();
+  }
+
   ShopJson? get _line => _lines.cast<ShopJson?>().firstWhere(
     (line) => line?['id'] == _lineId,
     orElse: () => null,
@@ -9082,6 +10211,24 @@ class _CustomerReturnDialogState extends State<_CustomerReturnDialog> {
     }
     setState(() => _saving = true);
     try {
+      var remaining = _returnedQuantity;
+      final returnLines = <ShopJson>[];
+      for (final source in _maps(_line?['sourceLines'])) {
+        final count = (source['returnableQuantity'] as num).toInt();
+        final take = count < remaining ? count : remaining;
+        if (take > 0) {
+          returnLines.add({
+            'saleLineId': source['id'],
+            'quantity': take,
+            'condition': _condition,
+          });
+        }
+        remaining -= take;
+        if (remaining == 0) break;
+      }
+      if (remaining != 0) {
+        throw StateError('Returned quantity exceeds the sale');
+      }
       await widget.api.requestCustomerReturn({
         'saleId': widget.sale['id'],
         'reason': _reason.text.trim(),
@@ -9091,13 +10238,7 @@ class _CustomerReturnDialogState extends State<_CustomerReturnDialog> {
         'replacementHolderId': _outcome == 'REPLACEMENT'
             ? _replacementHolderId
             : null,
-        'lines': [
-          {
-            'saleLineId': _lineId,
-            'quantity': int.parse(_quantity.text),
-            'condition': _condition,
-          },
-        ],
+        'lines': returnLines,
       });
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -9234,9 +10375,9 @@ class _CustomerReturnDialogState extends State<_CustomerReturnDialog> {
             if (_outcome == 'REFUND')
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  'Requested refund: ${_money(_refundAmount)}',
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+                child: _RefundAmountSummary(
+                  label: 'Requested refund',
+                  amount: _refundAmount,
                 ),
               ),
             if (_outcome == 'REPLACEMENT') ...[
@@ -9366,7 +10507,7 @@ class _CancellationRequestDialogState
   }
 
   Future<void> _save() async {
-    if (!_form.currentState!.validate()) return;
+    if (_saving || !_form.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
       await widget.api.requestCollectionCancellation(
@@ -9392,10 +10533,20 @@ class _CancellationRequestDialogState
         key: _form,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '${widget.receipt['reference']} · ${_money(widget.receipt['sale']?['totalAmount'])}',
-              style: const TextStyle(fontWeight: FontWeight.w800),
+              _receiptBuyer(widget.receipt),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            Text(
+              '${widget.receipt['reference']}',
+              style: const TextStyle(color: AppColors.muted),
+            ),
+            const SizedBox(height: 12),
+            ShopReviewSummary(
+              label: 'Payment to refund if approved',
+              value: _money(widget.receipt['sale']?['totalAmount']),
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -9421,6 +10572,10 @@ class _CancellationRequestDialogState
               onChanged: (value) => setState(() => _approverId = value),
               validator: (value) => value == null ? 'Select an approver' : null,
             ),
+            if (widget.approvers.isEmpty)
+              const Text(
+                'An independent administrator or head teacher must be available before this request can be submitted.',
+              ),
             const SizedBox(height: 10),
             const Text(
               'The goods stay reserved until another person approves. The refund is then issued separately.',
@@ -9436,7 +10591,7 @@ class _CancellationRequestDialogState
         child: const Text('Back'),
       ),
       FilledButton(
-        onPressed: _saving ? null : _save,
+        onPressed: _saving || widget.approvers.isEmpty ? null : _save,
         child: Text(_saving ? 'Submitting…' : 'Submit for approval'),
       ),
     ],
@@ -9483,12 +10638,14 @@ class _ReplacementReleaseDialogState extends State<_ReplacementReleaseDialog> {
       width: 460,
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '${widget.row['buyerName']} · ${widget.row['receiptReference']}',
+          _CollectionReviewDetails(
+            buyer: '${widget.row['buyerName']}',
+            reference: '${widget.row['receiptReference']}',
+            lines: widget.row['lines'],
           ),
-          for (final line in _maps(widget.row['lines']))
-            ListTile(title: Text("${line['quantity']} × ${line['itemName']}")),
+          const SizedBox(height: 16),
           TextField(
             key: const ValueKey('replacement-token'),
             controller: _token,
@@ -9675,6 +10832,7 @@ class _ReturnDialogState extends State<_ReturnDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Hand back unsold stock'),
+    scrollable: true,
     content: SizedBox(
       width: 460,
       child: Form(
@@ -9684,7 +10842,14 @@ class _ReturnDialogState extends State<_ReturnDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${widget.consignment['itemName']} · ${widget.consignment['availableQuantity'] ?? widget.consignment['remainingQuantity']} available to return',
+              '${widget.consignment['itemName']}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            ShopReviewText(
+              value:
+                  '${widget.consignment['availableQuantity'] ?? widget.consignment['remainingQuantity']}',
+              suffix: ' available to return',
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -9810,9 +10975,21 @@ class _SaleDialogState extends State<_SaleDialog> {
     return holders;
   }
 
-  List<ShopJson> get _itemChoices => widget.collectFromStore
-      ? (_stockByHolder[_collectionHolderId] ?? [])
-      : widget.choices;
+  List<ShopJson> get _itemChoices {
+    final stock = widget.collectFromStore
+        ? (_stockByHolder[_collectionHolderId] ?? [])
+        : widget.choices;
+    final grouped = <(int?, dynamic), ShopJson>{};
+    for (final choice in stock) {
+      final key = (_stockHolderId(choice), choice['itemId']);
+      final item = grouped.putIfAbsent(
+        key,
+        () => {...choice, 'availableQuantity': 0},
+      );
+      item['availableQuantity'] = _available(item) + _available(choice);
+    }
+    return grouped.values.toList();
+  }
 
   bool get _collectionReady =>
       !widget.collectFromStore ||
@@ -9914,31 +11091,165 @@ class _SaleDialogState extends State<_SaleDialog> {
 
   List<ShopJson> _itemMatches(_SaleLineDraft line) {
     final query = line.itemSearch.text.trim().toLowerCase();
-    if (line.choiceId != null || (query.isEmpty && !widget.collectFromStore)) {
-      return const [];
-    }
-    return _itemChoices
-        .where((choice) {
-          final searchable = [
-            _itemOptionText(choice),
-            _name(choice),
-            choice['sku'],
-            choice['itemCode'],
-            choice['holderName'],
-            choice['locationName'],
-          ].whereType<Object>().join(' ').toLowerCase();
-          return searchable.contains(query);
-        })
-        .take(8)
-        .toList();
+    if (line.choiceId != null || query.isEmpty) return const [];
+    final terms = query.split(RegExp(r'\s+'));
+    final matches = _itemChoices.where((choice) {
+      final searchable = [
+        _name(choice),
+        choice['sku'],
+        choice['itemCode'],
+      ].whereType<Object>().join(' ').toLowerCase();
+      return terms.every(searchable.contains);
+    }).toList();
+    matches.sort((left, right) {
+      final leftName = _name(left).toLowerCase();
+      final rightName = _name(right).toLowerCase();
+      final leftPrefix = leftName.startsWith(query);
+      final rightPrefix = rightName.startsWith(query);
+      if (leftPrefix != rightPrefix) return leftPrefix ? -1 : 1;
+      return leftName.compareTo(rightName);
+    });
+    return matches;
   }
-
-  String _itemOptionText(ShopJson choice) =>
-      '${_name(choice)} · ${_available(choice)} available · ${_money(choice['sellingPrice'])} each';
 
   String _itemSuggestionDetail(ShopJson choice) {
     final location = choice['locationName'];
     return 'Held by ${_stockHolderName(choice)}${location == null ? '' : ' · $location'}';
+  }
+
+  Widget _saleItemLine(int index) {
+    final line = _lines[index];
+    final selected = _choice(line.choiceId);
+    final matches = _itemMatches(line);
+    final query = line.itemSearch.text.trim();
+    final item = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextFormField(
+          key: ValueKey('shop-sale-item-search-$index'),
+          controller: line.itemSearch,
+          style: selected == null
+              ? null
+              : const TextStyle(fontWeight: FontWeight.w600),
+          onChanged: (value) => setState(() {
+            if (selected != null && value.trim() != _name(selected).trim()) {
+              line.choiceId = null;
+            }
+          }),
+          minLines: 1,
+          maxLines: 2,
+          decoration: InputDecoration(
+            labelText: 'Item',
+            hintText: 'Search item name or code',
+            helperText: selected == null
+                ? query.isEmpty
+                      ? 'Type an item name or code to search.'
+                      : 'Choose a matching item.'
+                : null,
+            suffixIcon: selected == null
+                ? const Icon(Icons.search)
+                : const Icon(Icons.check_circle, color: AppColors.green),
+          ),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          validator: (_) => _choice(line.choiceId) == null
+              ? 'Select a valid item from the suggestions'
+              : null,
+        ),
+        if (selected != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6, left: 12, right: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _SaleStockFacts(
+                  key: ValueKey('shop-selected-item-facts-$index'),
+                  available: _available(selected),
+                  unitPrice: _money(selected['sellingPrice']),
+                ),
+                Text(
+                  _itemSuggestionDetail(selected),
+                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        if (matches.isNotEmpty)
+          _ItemSuggestions(
+            key: ValueKey('shop-sale-item-suggestions-$index'),
+            query: query,
+            rows: matches,
+            nameOf: _name,
+            availableOf: _available,
+            detailOf: _itemSuggestionDetail,
+            onSelected: (choice) => setState(() {
+              line.choiceId = _id(choice);
+              line.itemSearch.text = _name(choice);
+            }),
+          ),
+        if (selected == null && query.isNotEmpty && matches.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 6, left: 12),
+            child: Text(
+              'No available items match your search.',
+              style: TextStyle(color: AppColors.muted),
+            ),
+          ),
+      ],
+    );
+    final quantity = TextFormField(
+      key: ValueKey('shop-sale-quantity-$index'),
+      controller: line.quantity,
+      onChanged: (_) => setState(() {}),
+      keyboardType: TextInputType.number,
+      decoration: const InputDecoration(labelText: 'Qty'),
+      autovalidateMode: AutovalidateMode.onUserInteraction,
+      validator: (value) {
+        final basic = _positiveWholeNumberValidator(value);
+        if (basic != null) return basic;
+        final choice = _choice(line.choiceId);
+        return choice != null && int.parse(value!) > _available(choice)
+            ? 'Max ${_available(choice)}'
+            : null;
+      },
+    );
+    final remove = IconButton(
+      tooltip: 'Remove item',
+      onPressed: _lines.length == 1
+          ? null
+          : () => setState(() {
+              final removed = _lines.removeAt(index);
+              removed.dispose();
+            }),
+      icon: const Icon(Icons.remove_circle_outline),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) => constraints.maxWidth < 480
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  item,
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: quantity),
+                      remove,
+                    ],
+                  ),
+                ],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: item),
+                  const SizedBox(width: 8),
+                  SizedBox(width: 100, child: quantity),
+                  remove,
+                ],
+              ),
+      ),
+    );
   }
 
   double get _total => _lines.fold(0, (sum, l) {
@@ -10022,7 +11333,9 @@ class _SaleDialogState extends State<_SaleDialog> {
           return {
             'itemId': c['itemId'],
             'consignmentId': c['id'],
+            'stockHolderId': _stockHolderId(c),
             'quantity': int.parse(l.quantity.text),
+            'expectedUnitPrice': _price(c),
           };
         }).toList(),
       };
@@ -10093,6 +11406,7 @@ class _SaleDialogState extends State<_SaleDialog> {
     }
     if (!_collectionReady) {
       return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
         title: const Text('Sell for later collection'),
         content: SizedBox(
           width: 560,
@@ -10117,6 +11431,7 @@ class _SaleDialogState extends State<_SaleDialog> {
       );
     }
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(
         widget.collectFromStore
             ? 'Sell for later collection'
@@ -10138,6 +11453,7 @@ class _SaleDialogState extends State<_SaleDialog> {
                 DropdownButtonFormField<String>(
                   key: const ValueKey('shop-buyer-type'),
                   value: _buyerType,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Buyer type'),
                   items: const [
                     DropdownMenuItem(value: 'STUDENT', child: Text('Student')),
@@ -10301,102 +11617,7 @@ class _SaleDialogState extends State<_SaleDialog> {
                 ),
                 const SizedBox(height: 6),
                 for (var index = 0; index < _lines.length; index++)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 4,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              TextFormField(
-                                key: ValueKey('shop-sale-item-search-$index'),
-                                controller: _lines[index].itemSearch,
-                                onChanged: (value) => setState(() {
-                                  final selected = _choice(
-                                    _lines[index].choiceId,
-                                  );
-                                  if (selected != null &&
-                                      value.trim() !=
-                                          _itemOptionText(selected).trim()) {
-                                    _lines[index].choiceId = null;
-                                  }
-                                }),
-                                maxLines: 2,
-                                decoration: InputDecoration(
-                                  labelText: 'Item',
-                                  hintText: 'Start typing item name or code',
-                                  helperText: _lines[index].choiceId == null
-                                      ? 'Select an available stock item from the suggestions.'
-                                      : 'Selected stock · ${_itemSuggestionDetail(_choice(_lines[index].choiceId)!)}',
-                                  helperMaxLines: 2,
-                                  suffixIcon: _lines[index].choiceId == null
-                                      ? const Icon(Icons.search)
-                                      : const Icon(
-                                          Icons.check_circle,
-                                          color: AppColors.green,
-                                        ),
-                                ),
-                                autovalidateMode:
-                                    AutovalidateMode.onUserInteraction,
-                                validator: (_) =>
-                                    _choice(_lines[index].choiceId) == null
-                                    ? 'Select a valid item from the suggestions'
-                                    : null,
-                              ),
-                              if (_itemMatches(_lines[index]).isNotEmpty)
-                                _ItemSuggestions(
-                                  key: ValueKey(
-                                    'shop-sale-item-suggestions-$index',
-                                  ),
-                                  rows: _itemMatches(_lines[index]),
-                                  nameOf: _itemOptionText,
-                                  detailOf: _itemSuggestionDetail,
-                                  onSelected: (choice) => setState(() {
-                                    _lines[index].choiceId = _id(choice);
-                                    _lines[index].itemSearch.text =
-                                        _itemOptionText(choice);
-                                  }),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextFormField(
-                            controller: _lines[index].quantity,
-                            onChanged: (_) => setState(() {}),
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(labelText: 'Qty'),
-                            autovalidateMode:
-                                AutovalidateMode.onUserInteraction,
-                            validator: (v) {
-                              final basic = _positiveWholeNumberValidator(v);
-                              if (basic != null) return basic;
-                              final c = _choice(_lines[index].choiceId);
-                              return c != null && int.parse(v!) > _available(c)
-                                  ? 'Max ${_available(c)}'
-                                  : null;
-                            },
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Remove item',
-                          onPressed: _lines.length == 1
-                              ? null
-                              : () {
-                                  setState(() {
-                                    final line = _lines.removeAt(index);
-                                    line.dispose();
-                                  });
-                                },
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                      ],
-                    ),
-                  ),
+                  _saleItemLine(index),
                 TextButton.icon(
                   onPressed: () => setState(() => _lines.add(_SaleLineDraft())),
                   icon: const Icon(Icons.add),
@@ -10431,23 +11652,7 @@ class _SaleDialogState extends State<_SaleDialog> {
                   ),
                 ],
                 const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Text(
-                      'Sale total',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    const Spacer(),
-                    Text(
-                      _money(_total),
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.green,
-                      ),
-                    ),
-                  ],
-                ),
+                ShopReviewSummary(label: 'Sale total', value: _money(_total)),
                 if (widget.collectFromStore)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -10506,7 +11711,7 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
   ShopJson get _sale => widget.receipt['sale'] is Map
       ? Map<String, dynamic>.from(widget.receipt['sale'] as Map)
       : <String, dynamic>{};
-  List<ShopJson> get _lines => _maps(_sale['lines']);
+  List<ShopJson> get _lines => groupShopReceiptLines(_maps(_sale['lines']));
   String get _reference => '${widget.receipt['reference'] ?? 'SHOP-RECEIPT'}';
   String get _fileName =>
       '${_reference.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-')}.pdf';
@@ -10947,24 +12152,50 @@ class _BuyerSuggestions extends StatelessWidget {
   );
 }
 
+class _SaleStockFacts extends StatelessWidget {
+  const _SaleStockFacts({
+    super.key,
+    required this.available,
+    required this.unitPrice,
+  });
+
+  final int available;
+  final String unitPrice;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 16,
+    runSpacing: 2,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      ShopReviewText(value: '$available', suffix: ' available', valueSize: 16),
+      ShopReviewText(value: unitPrice, suffix: ' each', valueSize: 16),
+    ],
+  );
+}
+
 class _ItemSuggestions extends StatelessWidget {
   const _ItemSuggestions({
     super.key,
+    required this.query,
     required this.rows,
     required this.nameOf,
+    required this.availableOf,
     required this.detailOf,
     required this.onSelected,
   });
 
+  final String query;
   final List<ShopJson> rows;
   final String Function(ShopJson) nameOf;
+  final int Function(ShopJson) availableOf;
   final String Function(ShopJson) detailOf;
   final ValueChanged<ShopJson> onSelected;
 
   @override
   Widget build(BuildContext context) => Container(
     margin: const EdgeInsets.only(top: 6),
-    constraints: const BoxConstraints(maxHeight: 240),
+    constraints: const BoxConstraints(maxHeight: 280),
     decoration: BoxDecoration(
       color: Colors.white,
       border: Border.all(color: AppColors.border),
@@ -10977,24 +12208,71 @@ class _ItemSuggestions extends StatelessWidget {
         ),
       ],
     ),
-    child: ListView.separated(
-      shrinkWrap: true,
-      padding: EdgeInsets.zero,
-      itemCount: rows.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (context, index) {
-        final item = rows[index];
-        return ListTile(
-          dense: true,
-          leading: const CircleAvatar(
-            radius: 16,
-            child: Icon(Icons.inventory_2_outlined, size: 17),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (rows.length > 3)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+            child: Text(
+              '${rows.length} matching items',
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+              ),
+            ),
           ),
-          title: Text(nameOf(item)),
-          subtitle: Text(detailOf(item)),
-          onTap: () => onSelected(item),
-        );
-      },
+        Flexible(
+          child: ListView.separated(
+            key: ValueKey('sale-search-results-$query'),
+            primary: false,
+            shrinkWrap: rows.length <= 3,
+            padding: EdgeInsets.zero,
+            itemCount: rows.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final item = rows[index];
+              return ListTile(
+                key: ValueKey('shop-sale-item-option-${item['id']}'),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
+                title: Text(
+                  nameOf(item),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.navy,
+                  ),
+                ),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(height: 3),
+                    _SaleStockFacts(
+                      available: availableOf(item),
+                      unitPrice: _money(item['sellingPrice']),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      detailOf(item),
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+                onTap: () => onSelected(item),
+              );
+            },
+          ),
+        ),
+      ],
     ),
   );
 }

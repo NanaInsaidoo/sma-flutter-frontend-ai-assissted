@@ -1031,12 +1031,16 @@ class StaffInvitationDeliveryOptions {
     this.phoneNumber = '',
     this.email = '',
     this.dateOfBirthAvailable = false,
+    this.smsRoutedToTestEmail = false,
+    this.smsUnavailableReason,
   });
 
   final bool smsAvailable;
   final String phoneNumber;
   final String email;
   final bool dateOfBirthAvailable;
+  final bool smsRoutedToTestEmail;
+  final String? smsUnavailableReason;
 
   factory StaffInvitationDeliveryOptions.fromJson(Map<String, dynamic> json) =>
       StaffInvitationDeliveryOptions(
@@ -1044,6 +1048,8 @@ class StaffInvitationDeliveryOptions {
         phoneNumber: (json['phoneNumber'] ?? '').toString(),
         email: (json['email'] ?? '').toString(),
         dateOfBirthAvailable: json['dateOfBirthAvailable'] == true,
+        smsRoutedToTestEmail: json['smsRoutedToTestEmail'] == true,
+        smsUnavailableReason: json['smsUnavailableReason'] as String?,
       );
 }
 

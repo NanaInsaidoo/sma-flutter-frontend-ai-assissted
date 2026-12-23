@@ -4241,8 +4241,15 @@ class _InvitationDeliveryDialogState extends State<_InvitationDeliveryDialog> {
                         ? 'No phone number recorded'
                         : options.phoneNumber,
                   ),
-                  if (!options.smsAvailable)
+                  if (options.smsRoutedToTestEmail)
+                    const Text(
+                      'Test mode: the SMS code is delivered to the configured test email inbox.',
+                    )
+                  else if (!options.smsAvailable) ...[
                     const Text('SMS delivery is unavailable for now.'),
+                    if (options.smsUnavailableReason?.trim().isNotEmpty == true)
+                      Text(options.smsUnavailableReason!),
+                  ],
                 ],
               ),
             ),
@@ -4270,7 +4277,7 @@ class _InvitationDeliveryDialogState extends State<_InvitationDeliveryDialog> {
             ] else if (_channel == null) ...[
               const SizedBox(height: 12),
               const Text(
-                'Add an email address to send an activation code while SMS is unavailable.',
+                'Add an email address or an available phone delivery method to send the activation code.',
                 style: TextStyle(color: AppColors.muted),
               ),
             ],
@@ -4450,7 +4457,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       children: [
         const _DrawerSectionTitle('Invitation identity'),
         const Text(
-          'The school records the staff details and sends a restricted SMS invitation. The staff member verifies their own information, chooses their permanent password, and decides whether to connect any possible existing account.',
+          'The school records the staff details and sends an activation code using the selected phone or email delivery method. The staff member verifies their own information, chooses their permanent password, and decides whether to connect any possible existing account.',
           style: TextStyle(color: AppColors.muted, height: 1.35),
         ),
         const SizedBox(height: 14),
@@ -4523,7 +4530,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         ],
         const SizedBox(height: 12),
         const Text(
-          'The staff member will receive an SMS code and create their own global username and permanent password.',
+          'The staff member will use the activation code to create their own global username and permanent password.',
           style: TextStyle(color: AppColors.muted, height: 1.35),
         ),
       ],
@@ -4536,6 +4543,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       children: [
         const _DrawerSectionTitle('Employment details'),
         DropdownButtonFormField<StaffLookupOption>(
+          isExpanded: true,
           value: _department,
           decoration: const InputDecoration(labelText: 'Department *'),
           items: _departments
@@ -4550,6 +4558,8 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
+          key: const ValueKey('staff-employment-type'),
+          isExpanded: true,
           value: _employmentType,
           decoration: const InputDecoration(
             labelText: 'Employment type (optional)',
@@ -4564,6 +4574,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
           ],
           onChanged: (value) => setState(() => _employmentType = value),
         ),
+        const SizedBox(height: 12),
         _DateDrawerField(
           controller: _startDate,
           label: 'Expected start date *',
@@ -4849,6 +4860,8 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
               staffName: '${_firstName.text.trim()} ${_lastName.text.trim()}',
               options: StaffInvitationDeliveryOptions(
                 smsAvailable: capabilities.smsAvailable,
+                smsRoutedToTestEmail: capabilities.smsRoutedToTestEmail,
+                smsUnavailableReason: capabilities.smsUnavailableReason,
                 phoneNumber: _normalisePhone(_phone.text),
                 email: _email.text.trim(),
                 dateOfBirthAvailable: true,
@@ -4963,7 +4976,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
   }
 
   Future<void> _createUserIfNeeded() async {
-    // Access accounts are created by the invitee after SMS verification.
+    // Access accounts are created by the invitee after code verification.
     // Step 1 only validates the school-supplied identity data.
   }
 

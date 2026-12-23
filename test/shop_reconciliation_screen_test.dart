@@ -14,9 +14,11 @@ void main() {
   Completer<void>? saveGate;
   late String? decided;
   late String? requestedReason;
+  late int? requestedManagerId;
   late String? startedRequestId;
   late String? error;
   late List<Map<String, dynamic>> handovers;
+  late num recordedRemittanceCash;
   late bool legacyReportsRequested;
   late String? exportedName, exportedContents;
   setUp(() {
@@ -25,9 +27,11 @@ void main() {
     saveGate = null;
     decided = null;
     requestedReason = null;
+    requestedManagerId = null;
     startedRequestId = null;
     error = null;
     handovers = [];
+    recordedRemittanceCash = 100;
     legacyReportsRequested = false;
     exportedName = null;
     exportedContents = null;
@@ -71,6 +75,8 @@ void main() {
     ShopJson Function(bool refresh)? onStartPeriod,
     ShopReconciliationPerspective? perspective,
     bool canRequestReconciliation = false,
+    bool canSelfReconcile = false,
+    List<ShopJson>? reconciliationManagers,
   }) => MaterialApp(
     home: Scaffold(
       body: SingleChildScrollView(
@@ -79,6 +85,9 @@ void main() {
             'currentUserId': user,
             'isAdmin': admin,
             'canRequestReconciliation': canRequestReconciliation,
+            'canSelfReconcile': canSelfReconcile,
+            if (reconciliationManagers != null)
+              'reconciliationManagers': reconciliationManagers,
             'inventoryApprovers': [
               {'id': 1, 'name': 'Kofi Reviewer'},
             ],
@@ -106,6 +115,7 @@ void main() {
               dynamic body;
               if (path.endsWith('/period-reconciliations/request')) {
                 requestedReason = jsonDecode(req.body)['reason'];
+                requestedManagerId = jsonDecode(req.body)['managerId'];
                 record = {
                   'id': 1,
                   'staffId': user,
@@ -113,6 +123,10 @@ void main() {
                   'status': 'REQUESTED',
                   'requestedAt': '2026-09-04T15:00:00',
                   'requestReason': requestedReason,
+                  'assignedCounterId': requestedManagerId,
+                  'assignedCounterName': requestedManagerId == user
+                      ? 'Ama Cashier'
+                      : 'Kofi Reviewer',
                   'version': 0,
                   'stock': [],
                 };
@@ -149,7 +163,9 @@ void main() {
                       },
                   ],
                   'status': input['submit'] == true
-                      ? 'AWAITING_SELLER_ACK'
+                      ? (record['staffId'] == record['counterId']
+                            ? 'CLOSED_BALANCED'
+                            : 'AWAITING_SELLER_ACK')
                       : 'DRAFT',
                   'version': (record['version'] as int) + 1,
                 };
@@ -178,9 +194,45 @@ void main() {
                 body = record;
               } else if (path.endsWith('/period-reconciliations')) {
                 body = [record];
+              } else if (path.endsWith('/cash-handovers/available')) {
+                final pending = handovers
+                    .where(
+                      (row) =>
+                          row['senderId'] == user &&
+                          row['status'] == 'PENDING_RECEIPT',
+                    )
+                    .fold<num>(
+                      0,
+                      (total, row) => total + (row['amount'] as num),
+                    );
+                body = {
+                  'recordedCash': recordedRemittanceCash,
+                  'pendingCash': pending,
+                  'availableCash': (recordedRemittanceCash - pending).clamp(
+                    0,
+                    recordedRemittanceCash,
+                  ),
+                };
               } else if (path.endsWith('/cash-handovers')) {
                 if (req.method == 'POST') {
                   final input = jsonDecode(req.body) as Map<String, dynamic>;
+                  final pending = handovers
+                      .where(
+                        (row) =>
+                            row['senderId'] == user &&
+                            row['status'] == 'PENDING_RECEIPT',
+                      )
+                      .fold<num>(
+                        0,
+                        (total, row) => total + (row['amount'] as num),
+                      );
+                  if ((input['amount'] as num) + pending >
+                      recordedRemittanceCash) {
+                    return http.Response(
+                      jsonEncode({'message': 'Available cash has changed'}),
+                      409,
+                    );
+                  }
                   final created = <String, dynamic>{
                     'id': handovers.length + 1,
                     'senderId': user,
@@ -286,8 +338,9 @@ void main() {
       );
       await tap(t, find.byKey(const ValueKey('recon-request-submit')));
       expect(requestedReason, 'Going on leave');
+      expect(requestedManagerId, 1);
       expect(loaded?.single['status'], 'REQUESTED');
-      expect(find.text('Awaiting manager'), findsOneWidget);
+      expect(find.text('Awaiting Kofi Reviewer'), findsOneWidget);
       expect(t.widget<FilledButton>(request).onPressed, isNull);
       await tap(t, find.byKey(const ValueKey('shop-open-period-1')));
       expect(find.text('Going on leave'), findsOneWidget);
@@ -298,6 +351,85 @@ void main() {
       expect(t.widget<FilledButton>(request).onPressed, isNotNull);
     },
   );
+
+  testWidgets('seller chooses the manager who will conduct the count', (
+    t,
+  ) async {
+    record['status'] = 'CLOSED_BALANCED';
+    await t.pumpWidget(
+      app(
+        user: 2,
+        admin: false,
+        perspective: ShopReconciliationPerspective.seller,
+        canRequestReconciliation: true,
+        reconciliationManagers: [
+          {'id': 1, 'name': 'Kofi Reviewer'},
+          {'id': 3, 'name': 'Adjoa Administrator'},
+        ],
+      ),
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.byKey(const ValueKey('shop-request-reconciliation')));
+    await fill(t, 'recon-request-reason', 'End of term');
+    await tap(t, find.byKey(const ValueKey('recon-request-submit')));
+    expect(find.text('Choose a manager'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey('recon-request-manager')));
+    await tap(t, find.widgetWithText(RadioListTile<int>, 'Kofi Reviewer'));
+    await tap(t, find.byKey(const ValueKey('recon-request-submit')));
+    expect(requestedManagerId, 1);
+    expect(find.text('Awaiting Kofi Reviewer'), findsOneWidget);
+  });
+
+  testWidgets('sole manager can count and confirm personal stock', (t) async {
+    record['counterId'] = 2;
+    record['counterName'] = record['staffName'];
+    record['selfReconciliation'] = true;
+    await t.pumpWidget(
+      app(
+        user: 2,
+        admin: true,
+        perspective: ShopReconciliationPerspective.seller,
+        canSelfReconcile: true,
+        canRequestReconciliation: true,
+      ),
+    );
+    await t.pumpAndSettle();
+    await tap(t, find.byKey(const ValueKey('shop-open-period-1')));
+    expect(find.text('Self-reconciliation'), findsOneWidget);
+    expect(find.byKey(const ValueKey('recon-approver')), findsNothing);
+    await fill(t, 'recon-count-S:2:7', '15');
+    await fill(t, 'recon-cash', '100');
+    await fill(t, 'recon-momo', '40');
+    await tap(t, find.byKey(const ValueKey('recon-submit')));
+    expect(find.text('Confirm self-reconciliation'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey('recon-submit')));
+    expect(submitted?['submit'], isTrue);
+    expect(submitted?['approverId'], isNull);
+    expect(find.text('Closed — balanced'), findsOneWidget);
+  });
+
+  testWidgets('other managers can review a request assigned elsewhere', (
+    t,
+  ) async {
+    record = {
+      'id': 1,
+      'staffId': 2,
+      'staffName': 'Ama Cashier',
+      'status': 'REQUESTED',
+      'requestedAt': '2026-09-04T15:00:00',
+      'requestReason': 'End of term',
+      'assignedCounterId': 1,
+      'assignedCounterName': 'Kofi Reviewer',
+      'version': 0,
+      'stock': [],
+    };
+    await t.pumpWidget(app(perspective: ShopReconciliationPerspective.manager));
+    await t.pumpAndSettle();
+    expect(find.text('Awaiting Kofi Reviewer'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey('shop-open-period-1')));
+    expect(find.text('Assigned to Kofi Reviewer'), findsOneWidget);
+    expect(find.byKey(const ValueKey('recon-start-request')), findsNothing);
+  });
 
   testWidgets(
     'manager reviews the seller request and starts that exact count',
@@ -847,18 +979,37 @@ void main() {
     expect(loadedRecords, isEmpty);
     await tap(t, find.byKey(const ValueKey('shop-remit-cash')));
     expect(find.text('Remit collected cash'), findsWidgets);
+    expect(find.text('Available to remit'), findsOneWidget);
+    expect(find.text('GHS 100.00'), findsOneWidget);
     t
         .widget<DropdownButtonFormField<int>>(
           find.byType(DropdownButtonFormField<int>),
         )
         .onChanged!(1);
     await t.pump();
-    await tap(t, find.widgetWithText(FilledButton, 'Submit remittance'));
+    final submit = find.byKey(const ValueKey('remittance-submit'));
+    expect(t.widget<FilledButton>(submit).onPressed, isNull);
+    await t.enterText(find.widgetWithText(TextField, 'Cash amount (GHS)'), '0');
+    await t.pumpAndSettle();
     expect(
       find.text('Enter an amount above zero with up to 2 decimal places'),
       findsOneWidget,
     );
     expect(handovers, isEmpty);
+    await t.enterText(
+      find.widgetWithText(TextField, 'Cash amount (GHS)'),
+      '100.01',
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Amount cannot exceed GHS 100.00'), findsOneWidget);
+    expect(t.widget<FilledButton>(submit).onPressed, isNull);
+    await t.enterText(
+      find.widgetWithText(TextField, 'Cash amount (GHS)'),
+      '100',
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Amount cannot exceed GHS 100.00'), findsNothing);
+    expect(t.widget<FilledButton>(submit).onPressed, isNotNull);
     await t.enterText(
       find.widgetWithText(TextField, 'Cash amount (GHS)'),
       '15',
@@ -877,7 +1028,50 @@ void main() {
     expect(handovers.single['amount'], 15);
     expect(loadedRecords?.single['status'], 'PENDING_RECEIPT');
     expect(find.text('REM-000001'), findsOneWidget);
+    await tap(t, find.byKey(const ValueKey('shop-remit-cash')));
+    expect(find.text('GHS 85.00'), findsOneWidget);
+    expect(find.text('GHS 15.00 already awaiting receipt.'), findsOneWidget);
+    await tap(t, find.widgetWithText(TextButton, 'Close'));
   });
+
+  testWidgets(
+    'cash remittance refreshes the limit after a concurrent cash change',
+    (t) async {
+      await t.pumpWidget(app(view: ShopReconciliationView.remittances));
+      await t.pumpAndSettle();
+      await tap(t, find.byKey(const ValueKey('shop-remit-cash')));
+      t
+          .widget<DropdownButtonFormField<int>>(
+            find.byType(DropdownButtonFormField<int>),
+          )
+          .onChanged!(1);
+      await t.enterText(
+        find.widgetWithText(TextField, 'Cash amount (GHS)'),
+        '100',
+      );
+      await t.pumpAndSettle();
+      recordedRemittanceCash = 60;
+      await tap(t, find.byKey(const ValueKey('remittance-submit')));
+      expect(handovers, isEmpty);
+      expect(find.text('GHS 60.00'), findsOneWidget);
+      expect(find.text('Amount cannot exceed GHS 60.00'), findsOneWidget);
+      expect(
+        t
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('remittance-submit')),
+            )
+            .onPressed,
+        isNull,
+      );
+      await t.enterText(
+        find.widgetWithText(TextField, 'Cash amount (GHS)'),
+        '60',
+      );
+      await t.pumpAndSettle();
+      await tap(t, find.byKey(const ValueKey('remittance-submit')));
+      expect(handovers.single['amount'], 60);
+    },
+  );
 
   testWidgets('reconciliation contains counts only and omits legacy data', (
     t,

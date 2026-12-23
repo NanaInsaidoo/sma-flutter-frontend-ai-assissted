@@ -1,5 +1,7 @@
 # School Shop User Guide
 
+**Updated 22 December 2026**
+
 ## Purpose
 
 The School Shop records physical stock, who is responsible for it, sales, customer collections, returns, physical counts, cash remittances, and the information needed for accounting. It is designed for schools that sell books, uniforms, stationery, food portions, learning materials, toiletries, sports items, and similar goods.
@@ -31,12 +33,13 @@ School administrators, head teachers, owners and bursars retain office managemen
 
 ## Shop navigation
 
-Open **School Shop** from the main dashboard and select an available workspace. Select **Switch workspace** to move between workspaces.
+Open **School Shop** from the main dashboard. Staff with only one permitted workspace enter it directly. Staff with both permissions can choose **Shop Office** or **Seller** and use **Switch workspace** to move between them.
 
 In **Shop Office**:
 
-- Managers use **Overview**, **Item types**, **Inventory**, **Stock handovers**, **Sellers**, **Cashiers**, **Reconciliation**, **Cash remittances**, **Returns**, **Reports** and **Audit trail**.
-- A school administrator or bursar can assign management access under **Office managers**.
+- Managers use **Overview**, **Item types**, **Inventory**, **Stock handovers**, **Shop staff**, **Reconciliation**, **Cash remittances**, **Returns**, **Reports** and **Audit trail**.
+- **Shop staff** lists each person once with all assigned shop permissions. School administrators and bursars can delegate office management. Managers can grant cashier and seller access.
+- **Reconciliation** opens **Staff accounts** for other staff and **My account** for personal accountability when that staff member has the relevant permissions. Each tab shows its own pending count.
 - Cashiers open **Sales** and select **Receive payment**. They choose an active stock holder, record payment and issue a collection token. They can review receipts, remit their own collected cash and request reconciliation.
 - A manager who is also a cashier can perform both sets of activities in Shop Office.
 
@@ -48,7 +51,7 @@ In **Seller**:
 - **Release goods** enables each stock holder to fulfill a paid order addressed to them.
 - **My cash remittances**, **My returns** and **My reconciliation** cover personal accountability.
 
-Managers can select **All sellers** or search for one staff member on school-wide stock, sales and accounting pages.
+Managers can select **All shop staff** or search for one staff member on management pages. Pending requests are counted on the relevant menus and account tabs.
 
 ### Common school setups
 
@@ -59,13 +62,13 @@ Managers can select **All sellers** or search for one staff member on school-wid
 | Multiple independent sellers | Assign Seller payment access and stock to each seller. Each handles payment and release for their own stock. |
 | Mixed operations | Combine Cashier access in Shop Office and the two Seller access levels. Each payment is attributed to the person who collected it, and each stock release is attributed to the responsible holder. |
 
-Reconciliation still requires another authorized manager to conduct the count of the responsible staff member's stock and money. A manager can request their own reconciliation.
+Staff normally choose another active shop manager to conduct their personal reconciliation. A manager may complete a self-reconciliation only when they are the sole active shop manager. A self-reconciliation and any recorded differences are identified in the audit trail.
 
 ## Recommended setup order
 
 1. Create the reusable item types.
 2. Add the quantities physically entering the shop.
-3. Add the staff members who will sell as Sellers.
+3. Grant the required permissions in Shop staff.
 4. Hand stock to each seller and obtain confirmation.
 5. Start selling.
 6. Reconcile each seller at the school’s chosen frequency.
@@ -106,12 +109,24 @@ New item types stay in the Item types catalogue until their first stock receipt.
 2. Select **Add stock**.
 3. Search for and select an existing item type. If it does not exist, open the item-type form, save the definition, and return to Add stock.
 4. Enter the quantity received.
-5. Enter the **unit cost price** and **unit selling price**. These are per selling unit, not totals.
+5. Enter the **unit cost price** for this receipt. Enter the **unit selling price** for an item receiving its first stock. An existing item’s selling price is shown and locked. Both prices are per selling unit.
 6. Add another line when several items entered the shop together.
 7. Optionally enter a reference and note.
 8. Save the stock entry.
 
-The line total is quantity multiplied by unit cost. Adding stock updates inventory only; it does not create a second expense or payment record. The Stock history tab keeps every stock entry as a separate line, including item, quantity, date, person, and value.
+The line total is quantity multiplied by unit cost. Stock history records each receipt separately. Accounting records the actual supplier payment independently.
+
+### Change a selling price
+
+1. Open **Inventory → Current stock** and find the existing item.
+2. Open the Actions menu or item details and select **Change selling price**.
+3. Enter the new price and save before receiving additional stock at that price.
+
+The new selling price applies to future sales from central stock and stock held by sellers. Previous sales and paid collection orders retain their recorded prices.
+
+### Stock cost batches and profit
+
+Each stock receipt retains its individual unit cost. For example, receive 10 books at GHS 1.00 and later 5 books at GHS 1.50 while the selling price stays GHS 2.00. When 12 books are sold from those available batches, the recorded cost is GHS 13.00 (10 × GHS 1.00 plus 2 × GHS 1.50) and gross profit is GHS 11.00. The oldest available costed units are allocated first. The allocated costs follow the items through handovers, reservations, sales, customer and staff returns, quarantine and reconciliation. Open the inventory item details to see **Stock cost batches**.
 
 ### Understanding quantities
 
@@ -139,16 +154,16 @@ The balance does not change while the request is pending. Approval applies the c
 
 The **Current inventory** table shows central stock, stock with sellers, available to sell, total stock and quantities held for inspection. The **Quarantine** view supports moving unreserved central stock into quarantine and returning inspected stock to central inventory. Enter the physical quantity and reason for each movement. When restoring stock, confirm that it is fit for resale and confirm the selling price. If the price differs from the original item, restored units enter a separate resale item type at that price. Stock movements are recorded in Stock history. Open **Inventory → Quarantine** to see the items held for inspection and their quarantined quantities. Central stock and stock with sellers reflect physical custody, while available stock excludes customer reservations, pending handovers and returns, and quarantined stock. Total stock includes goods held for inspection. Open the item details to see each holder and reservation.
 
-## 3. Sellers and stock handovers
+## 3. Shop staff and stock handovers
 
-### Add a seller
+### Assign shop permissions
 
-1. Open **Shop Office → Sellers**.
-2. Select **Add seller** for selling and release access, or **Add release-only seller** for stock custody and paid collections only.
-3. Type at least two characters of the staff member’s name or sign-in name.
-4. Select the matching active staff member.
+1. Open **Shop Office → Shop staff** and select **Add shop staff**.
+2. Type at least two characters of the staff member's name or sign-in name and select the active staff member.
+3. Set **Seller access** to None, Release only, or Sell and release. Select **Cashier** and **Office manager** as applicable.
+4. Select **Save permissions**. Each person appears once with all active permissions.
 
-Use **View seller** for a consolidated operational view. Change the seller’s access level with **Change to release only** or **Enable selling**. Use **Disable** when the person must no longer receive stock or make sales. Use **Restore** to reinstate access later.
+Use **Edit permissions** to change or remove individual grants and **View activity** to review custody and payment history. Office management granted by the school role is shown as such and cannot be removed through the shop permissions form. When someone leaves, arrange outstanding collections, stock hand-backs, cash remittance and final reconciliation. Remove the relevant permissions when new selling or office activity should stop. Previous records remain available for settlement.
 
 ### Prepare a stock handover
 
@@ -184,11 +199,11 @@ Use this when the same person receives payment and physically hands over the ite
 3. Find or enter the buyer.
 4. Type the item name and select a suggestion showing item, availability, and unit selling price.
 5. Enter the quantity.
-6. Choose Cash or Mobile Money. Enter the Mobile Money reference when required.
+6. Choose Cash or Mobile Money (MoMo). MoMo goes directly to the school’s designated account. Record the payment reference.
 7. Confirm payment and handover.
 8. Print, download, or share the receipt if needed.
 
-The sale, payment, and stock reduction are completed together. The cash becomes the seller’s recorded cash responsibility until remitted or reconciled.
+The sale, payment, and stock reduction are completed together. Physical cash becomes the seller’s recorded cash responsibility until remitted or reconciled. MoMo receipts are verified separately against the school account records.
 
 ### Sell for store collection
 
@@ -252,58 +267,67 @@ Approval releases the reserved stock and sends the approved refund to the same A
 
 Open **Returns → Stock hand-backs** to review staff returns. Customer returns and refunds have their own **Customer returns** view. Each view displays its pending transaction count.
 
-The current holder starts a staff hand-back. Another authorized store person physically counts and enters the quantity received. The count must match the requested quantity exactly, and the receiver must confirm that the items are physically in their possession. If the count differs, the receiver can report a hand-back problem. Accepted good stock returns to central inventory, and damaged stock is quarantined. The record identifies who returned it, who received it, the quantity, condition, date, and any reported problem.
+The current holder opens **Seller → My stock**, then uses the item’s Actions menu and selects **Return items**. Another authorized store person physically counts and enters the quantity received. The count must match the requested quantity exactly, and the receiver must confirm that the items are physically in their possession. If the count differs, the receiver can report a hand-back problem. Accepted good stock returns to central inventory, and damaged stock is quarantined. The record identifies who returned it, who received it, the quantity, condition, date, and any reported problem.
 
 ## 8. Reconciliation
 
-Reconciliation is an independent physical check of one seller’s stock and shop money for a defined period. It is not the same as a cash remittance.
+Reconciliation checks the stock and money of one responsible seller or cashier. The count covers that person's physical custody and payment records for a defined period.
 
 ### Request a reconciliation
 
-A seller or cashier can open **Seller → My reconciliation**, select **Request reconciliation**, and enter a reason, such as leave or the end of a term. The request appears in the manager's **Reconciliation** menu count. A manager reviews the reason and starts the count. The staff member can continue ordinary shop activity until the manager starts and can withdraw an unstarted request.
+1. A seller opens **Seller → My reconciliation**. A cashier or manager with personal shop responsibility may open **Shop Office → Reconciliation → My account**.
+2. Select **Request reconciliation**, choose the active manager who will conduct it, enter the reason and submit.
+3. The request appears in the chosen manager’s **Staff accounts** pending count, and the requester's **My account** (or **My reconciliation**) shows who is expected to conduct it.
+4. The staff member can continue selling until the count starts. They can withdraw an unstarted request if they need to choose a different manager.
 
-### Start a reconciliation
+### Start and conduct a reconciliation
 
-1. A manager opens **Shop Office → Reconciliation** and selects **Start reconciliation**.
-2. Search for the seller being counted. Only sellers who have received stock are offered.
-3. Starting the count temporarily stops new selling and stock movement for that seller. Other sellers can continue operating.
-4. Enter one physical count for each item in the selected seller's custody. Multiple accepted handovers of the same item are combined in the expected quantity. Central store stock is outside the seller's reconciliation.
-5. Count the physical cash attributed to the seller.
-6. Verify the Mobile Money amount against the recorded transaction evidence.
-7. Explain every shortage or surplus.
+1. Open **Shop Office → Reconciliation → Staff accounts**.
+2. Review a pending request assigned to you and select **Start count**, or select **Start reconciliation** and choose the seller or cashier to be counted.
+3. The count temporarily pauses selling, stock movements and cash remittances for that person. Other staff can continue operating.
+4. Enter one physical quantity per item. The expected figure combines accepted handovers of the same item and includes physically held reserved collections. Central inventory is outside the person's count.
+5. Count the physical cash attributed to the person. Verify MoMo receipts separately using school account transaction evidence.
+6. Enter an explanation for every shortage or surplus. Select **Compare** and review the differences.
 
-The draft saves automatically during the count and can be reopened. Reserved customer collections and transfers are shown separately so they are not accidentally counted twice. Resolve ambiguous physical movements before the final submission whenever possible.
+Drafts save automatically and can be reopened. Use **Refresh expected balances** if the underlying stock or money records change. Check the updated physical quantities before submitting.
 
-### Review and close
+### Review and close an independent count
 
-1. The counter submits the completed count.
-2. The seller opens **Seller → My reconciliation** and reviews the expected and counted stock, cash, and Mobile Money amounts.
-3. The seller acknowledges or disputes the result.
-4. If everything matches, the reconciliation closes balanced.
-5. If there are differences, an independent manager—not the seller and not the original counter—reviews the evidence.
-6. The resolver confirms the final action using the clear warning: the recorded balances will be updated using the confirmed differences and the reconciliation will be permanently closed.
+1. The manager sends the count to the staff member for acknowledgement.
+2. The staff member opens **My reconciliation** or **Reconciliation → My account** and acknowledges or disputes the figures.
+3. A matching count closes as **Closed balanced**. Differences or disputes go to the selected independent resolver, who reviews the evidence and confirms the final correction or requests a recount.
+4. On resolution, the system posts each confirmed difference once and records the decision in the audit trail.
 
-The system posts each approved difference once. Stock shortages are deducted from the oldest unreserved handovers first, and stock surpluses are added to the most recent confirmed handover. This preserves the handover records and their individual costs. A note does not itself prove that missing stock or money was recovered; supporting investigation should follow the school’s financial policy.
+Stock shortages are deducted from the oldest unreserved handovers first, and surpluses are added to the most recent confirmed handover. Their specific batch costs are preserved.
+
+### Self-reconciliation for the only active manager
+
+If the requester is the sole active shop manager, they may select themselves in **My account** or **Seller → My reconciliation**. Open the request and select **Start self-reconciliation**. Enter the stock and money counts, compare the results and select **Confirm self-reconciliation**. Explain any differences and confirm the final result before the changes are recorded. The audit trail identifies the count as self-reconciliation. If another active manager is available, select that person to conduct the count instead.
 
 ## 9. Cash remittances
 
-A cash remittance records physical shop cash passed from one staff member to another. It can happen whenever cash changes custody; it does not require a reconciliation to be open.
+A cash remittance transfers physical shop cash from one responsible staff member to another. MoMo is paid directly into the school’s designated account and is checked separately during reconciliation.
 
-1. Open **Seller → My cash remittances**.
-2. Select **Remit cash**.
-3. Choose the receiving administrator, head teacher, or bursar.
-4. Enter the physical amount handed over and an optional note/reference.
-5. Submit.
-6. The recipient counts the cash and confirms or rejects receipt in **Shop Office → Cash remittances**.
+1. Open **Seller → My cash remittances** or **Shop Office → My cash remittances** when receiving payments in the office.
+2. Select **Remit collected cash**. The form displays **Available to remit** and any amount already awaiting receipt.
+3. Choose the receiving shop manager and enter the actual cash amount and optional note.
+4. Enter an amount greater than zero and no greater than the available recorded shop cash. The form checks the amount immediately, marks an excessive or invalid amount and disables submission until corrected. The server rechecks the available balance when saving.
+5. Submit the remittance. The recipient counts the cash and confirms or reports a problem in **Shop Office → Cash remittances**.
 
-Until confirmation, the cash remains recorded under the sender. Confirmation transfers the cash responsibility to the recipient and creates the accounting evidence. The sortable, dated remittance table can be exported at any time.
+For example, if GHS 200.00 is recorded in your custody and GHS 50.00 is awaiting receipt, you can submit another remittance of up to GHS 150.00. The GHS 50.00 stays in your recorded custody until confirmed, but is unavailable for another remittance. After confirmation, the recipient becomes responsible for the transferred cash. Cancellation or rejection releases the pending amount. These rules account for earlier confirmed payments and remittances, as well as confirmed reconciliation differences.
+
+Record only shop-sale cash. Keep tips separate and investigate unexplained cash differences through reconciliation. Review and export pending and confirmed remittances from the sortable cash remittance table.
 
 ## 10. Reports and accounting handoff
 
-Open **Reports** and choose Today, Last 7 days, Last 30 days, This term, All time, or **Custom dates: From / To**. Select the sections required, then view or export the report.
+1. Open **Shop Office → Reports**. Choose Today, Last 7 days, Last 30 days, This term, This year or **Custom dates**.
+2. Use **Report type** to display one report at a time. Change the selection to see another report for the same period.
+3. Select **Generate PDF report**. The visible report is selected initially. Tick any additional sections you want, or use Select all or Clear all. At least one section must be selected.
+4. Select **Generate PDF** to produce a dated report containing the chosen sections. Use **Export accounting CSV** for the complete dated accounting entries.
 
-The report can include:
+The available report types include:
 
+- summary;
 - sales and payment entries;
 - daily sales summaries;
 - item performance;
@@ -321,9 +345,9 @@ For accounting, export a closed period and provide the CSV and PDF with source d
 
 ## 11. Audit and control rules
 
-- No one should approve their own financial correction.
-- A seller cannot reconcile their own stock and cash.
-- A seller sees only their own operational records; managers may view all sellers or select one.
+- Independent approval is required for inventory adjustments, return requests and disputed reconciliation differences.
+- A sole active shop manager may complete a self-reconciliation with the required explanations and audit record. Otherwise another active manager conducts the personal count.
+- A seller sees their personal operational records. Managers may review all shop staff or select one person. Staff accounts and My account show separate reconciliation records and counts.
 - A stock handover changes custody only after the recipient confirms.
 - Paid but uncollected stock is reserved and unavailable for another sale.
 - Collection tokens are not browseable by release staff.
@@ -346,7 +370,7 @@ For accounting, export a closed period and provide the CSV and PDF with source d
 
 - Review low-stock and pending-action alerts.
 - Complete or investigate pending stock handovers and collections.
-- Confirm physical cash remittances only after counting.
+- Confirm physical cash remittances after counting. Verify that MoMo receipt references match the school’s account records.
 - Review returns, refunds, quarantined items, and exceptions.
 - Reconcile the selected seller before ending the control period when required.
 
@@ -373,6 +397,8 @@ When reporting a problem, provide the school, page, user role, item or receipt r
 | Pending collection | Payment is complete but goods have not been released | Use Release goods or request an approved cancellation |
 | Pending receipt | A stock or cash handover awaits the recipient’s physical confirmation | Recipient must count and confirm or reject |
 | Reconciliation in progress | Operations for that seller are temporarily locked | Finish or cancel the reconciliation |
+| Amount cannot exceed GHS X | The remittance exceeds available recorded cash | Correct the amount or reconcile the discrepancy |
+| Awaiting [manager’s name] | A personal count request has a designated manager | The selected manager reviews and starts the count |
 | Quarantined | The item is not approved for sale | Inspect it and use the authorized correction process |
 | Refresh and recount | Stock or money changed after the count began | Refresh the snapshot and repeat affected counts |
 
@@ -391,6 +417,7 @@ When reporting a problem, provide the school, page, user role, item or receipt r
 | Completed | All required steps finished |
 | Rejected | Reviewer did not approve the request |
 | Cancelled | The process ended without completing its intended movement |
+| Awaiting manager | Reconciliation requested and waiting for the manager to conduct it |
 | Disputed | The counted seller disagreed with the reconciliation |
 | Closed balanced | Reconciliation completed with no difference |
 | Closed with differences | Reconciliation completed and confirmed differences were posted |

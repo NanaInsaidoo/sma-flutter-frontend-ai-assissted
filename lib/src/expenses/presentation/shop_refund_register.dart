@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../common/active_view_refresh.dart';
 import '../../theme/app_theme.dart';
 import '../../shop/domain/shop_refund_status.dart';
+import '../../shop/presentation/shop_review_summary.dart';
 import '../data/finance_api_client.dart';
 
 class ShopRefundRegister extends StatefulWidget {
@@ -292,18 +293,22 @@ class _ShopRefundPaymentDialogState extends State<_ShopRefundPaymentDialog> {
         key: _form,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '${widget.row['buyerName']} · ${widget.row['receiptReference']}',
+              '${widget.row['buyerName']}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            Text(
+              '${widget.row['receiptReference']}',
+              style: const TextStyle(color: AppColors.muted),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Approved amount: ${_money(widget.row['refundAmount'])}',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
+              child: ShopReviewSummary(
+                key: const ValueKey('accounting-refund-amount-summary'),
+                label: 'Approved refund amount',
+                value: _money(widget.row['refundAmount']),
               ),
             ),
             DropdownButtonFormField<String>(

@@ -4,6 +4,8 @@ Use training records and staff accounts for this walkthrough. Tick each scenario
 
 ## 1. Set up the shop and staff permissions
 
+Use **Shop Office → Shop staff** to add or edit permissions. Each person should appear once.
+
 - [ ] Add an active staff member as a seller who can sell and release their own stock.
 - [ ] Add a release-only seller who can receive stock and release paid orders.
 - [ ] Add a cashier who can receive payments against stock held by any active seller.
@@ -14,6 +16,8 @@ Use training records and staff accounts for this walkthrough. Tick each scenario
 - [ ] Verify that an office manager without cashier access cannot receive payments.
 - [ ] Verify that a release-only seller cannot receive payment or make a new sale.
 - [ ] Change a seller to release-only access and restore their selling permission.
+- [ ] Assign cashier and seller access to one person, remove just cashier access, and verify seller access remains.
+- [ ] Check inherited office management access and verify that a seller-only account enters Seller directly.
 
 ## 2. Item types and opening inventory
 
@@ -23,7 +27,11 @@ Use training records and staff accounts for this walkthrough. Tick each scenario
 - [ ] Verify that a newly created item type remains in Item types until stock is received.
 - [ ] Edit an item description and its low-stock threshold.
 - [ ] Add initial physical stock with quantity, unit cost, and unit selling price.
-- [ ] Add several stock lines in a single entry and receive another quantity of an existing item.
+- [ ] Add several stock lines in a single entry and receive another quantity of an existing item at the current selling price.
+- [ ] Receive a second batch at a different unit cost. Verify the individual batches and their costs in the inventory item details.
+- [ ] Verify that the existing selling price is locked when adding stock. Change the price through the separate Inventory action first and confirm the new price applies to unsold central and seller-held stock.
+- [ ] Confirm that previous sales and paid orders retain their original selling prices.
+- [ ] Sell across two available cost batches and verify the oldest available units and specific cost of sales. Check that costs remain linked through handovers, returns, quarantine and reconciliation.
 - [ ] Check Current stock, the item details and Stock history after receiving stock.
 - [ ] Check central stock, stock with sellers, available to sell, total stock and quantities held for inspection.
 - [ ] Sell or transfer stock until an item reaches its low-stock threshold and then zero availability.
@@ -47,7 +55,7 @@ Use training records and staff accounts for this walkthrough. Tick each scenario
 ## 4. Sales and immediate handover
 
 - [ ] Sell and release an item immediately from Seller A's confirmed stock using Cash.
-- [ ] Sell using Mobile Money and record its payment reference.
+- [ ] Sell using Mobile Money paid directly into the school account and record its transaction reference.
 - [ ] Select a student buyer and make a sale.
 - [ ] Record a sale to a staff member, guardian or walk-in customer.
 - [ ] Sell several item lines in one transaction.
@@ -141,7 +149,9 @@ Open **Shop Office → Inventory → Quarantine**.
 
 ## 10. Seller and cashier reconciliation
 
-- [ ] Have a seller request reconciliation and verify that it appears in Shop Office → Reconciliation.
+- [ ] Request a personal reconciliation in Seller → My reconciliation or Shop Office → Reconciliation → My account. Select a named manager and enter a reason.
+- [ ] Verify that only the assigned manager can start the pending request and that the requester sees who is responsible.
+- [ ] Verify that Staff accounts and My account show separate records and pending counts, and that the main Reconciliation count updates without double-counting.
 - [ ] Withdraw an unstarted request and confirm that the pending count decreases.
 - [ ] Start reconciliation as an independent manager for one particular seller.
 - [ ] Verify that the seller's multiple accepted handovers of the same item are combined for counting.
@@ -156,7 +166,10 @@ Open **Shop Office → Inventory → Quarantine**.
 - [ ] Attempt to sell, hand over or remit new stock or cash for a seller whose reconciliation is in progress. Check that another seller can keep operating.
 - [ ] Have the counted seller dispute a submitted reconciliation and review the issue as an independent resolver.
 - [ ] Confirm an approved stock or money difference and verify that the finalized balance updates once.
-- [ ] Attempt to reconcile or resolve your own account or allow the original counter to resolve their own disputed count.
+- [ ] Attempt self-reconciliation when another active manager exists and verify that it is blocked.
+- [ ] In a separate training school with exactly one active shop manager, request and start self-reconciliation. Confirm a matching count and inspect the self-reconciliation audit entry.
+- [ ] Perform a sole-manager self-reconciliation with explained differences and verify the recorded adjustment and audit entry.
+- [ ] Verify that a counted staff member or original counter cannot resolve their own disputed independent count.
 - [ ] Run a reconciliation for a cashier with payment activity and no stock responsibility.
 
 ## 11. Cash remittances
@@ -166,7 +179,11 @@ Open **Shop Office → Inventory → Quarantine**.
 - [ ] Verify that cash remains attributed to the sender until the recipient confirms receipt.
 - [ ] As the recipient, confirm the physical amount and check that cash responsibility transfers correctly.
 - [ ] Report a problem with a remittance amount and check that the sender's balance is preserved until settlement.
-- [ ] Attempt to remit or confirm more cash than the recorded amount available to remit.
+- [ ] Verify the displayed available cash to remit and any amount already awaiting receipt.
+- [ ] Enter more than the available amount and verify that an immediate error appears and submission is disabled. Correct the amount to the exact maximum and verify that validation clears before submission.
+- [ ] Submit a partial remittance and reopen the form. Verify that the pending amount reduces the available cash immediately. Confirm or cancel that remittance and check the resulting balances.
+- [ ] Check that MoMo receipts paid directly to the school are excluded from the available physical cash to remit.
+- [ ] Resolve any unexplained cash difference through reconciliation. Keep tips separate from shop cash.
 - [ ] Attempt to receive your own remittance and verify the permission restriction.
 - [ ] Review confirmed and pending remittances and export the remittance history.
 
@@ -183,10 +200,12 @@ Open **Shop Office → Inventory → Quarantine**.
 
 ## 13. Reporting, permissions and audit trail
 
-- [ ] Review today, last seven days, last 30 days, this term, all-time and custom-date reports.
+- [ ] Review Today, Last 7 days, Last 30 days, This term, This year and Custom dates.
 - [ ] Review Sales history, Item performance, Inventory, Quarantine, returns, cash remittances and reconciliations.
 - [ ] Filter management records by a particular seller, then return to all shop staff.
-- [ ] Export a shop report PDF and Accounting CSV and check sale, refund, stock, remittance and reconciliation references.
+- [ ] Change the Report type dropdown and verify that only the selected report is visible.
+- [ ] Open Generate PDF report and verify the current report is selected initially. Add other sections, generate the PDF and check that only the selected sections appear. Test a single reconciliation report.
+- [ ] Export the Accounting CSV and check sale, refund, stock, remittance and reconciliation references.
 - [ ] Verify that transfers and remittances are recorded as internal movements rather than additional sales or income.
 - [ ] Check that stock receipts are not recorded a second time as an expense by the shop.
 - [ ] Check that the audit history identifies the correct actor, action, quantity, date and reference.

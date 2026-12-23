@@ -7,6 +7,31 @@ import '../domain/shop_refund_status.dart';
 
 typedef ReceiptJson = Map<String, dynamic>;
 
+/// Cost allocations may split an item across handovers. Show one receipt line
+/// for identical items sold at the same price.
+List<ReceiptJson> groupShopReceiptLines(List<ReceiptJson> lines) {
+  final grouped = <(dynamic, dynamic, dynamic), ReceiptJson>{};
+  for (final line in lines) {
+    final key = (
+      line['itemId'] ?? line['itemName'],
+      line['unitPrice'],
+      line['condition'],
+    );
+    final previous = grouped[key];
+    if (previous == null) {
+      grouped[key] = {...line};
+      continue;
+    }
+    for (final field in ['quantity', 'lineTotal', 'returnableQuantity']) {
+      if (line[field] != null || previous[field] != null) {
+        previous[field] =
+            (previous[field] as num? ?? 0) + (line[field] as num? ?? 0);
+      }
+    }
+  }
+  return grouped.values.toList();
+}
+
 bool shopReceiptAwaitingCollection(ReceiptJson receipt) =>
     {'PENDING_COLLECTION', 'PENDING_PICKUP'}.contains(receipt['status']);
 
@@ -25,7 +50,7 @@ Future<Uint8List> buildShopReceiptPdf({
   required String schoolName,
 }) async {
   final sale = _map(receipt['sale']);
-  final lines = _maps(sale['lines']);
+  final lines = groupShopReceiptLines(_maps(sale['lines']));
   final reference = '${receipt['reference'] ?? 'SHOP-RECEIPT'}';
   final token = '${receipt['pickupToken'] ?? ''}'.trim();
   final pendingCollection =

@@ -7,6 +7,7 @@ import '../../common/approver_picker.dart';
 import '../data/shop_api_client.dart';
 import '../../theme/app_theme.dart';
 import 'shop_cash_remittance_csv_export.dart';
+import 'shop_review_summary.dart';
 
 typedef ShopCashRemittanceCsvDownloader =
     Future<bool> Function(String fileName, String contents);
@@ -39,6 +40,15 @@ String _status(dynamic s) => switch (s) {
   'PENDING_RECEIPT' => 'Awaiting receipt',
   _ => '$s'.toLowerCase().replaceAll('_', ' '),
 };
+bool _selfCount(ShopJson row) =>
+    row['selfReconciliation'] == true ||
+    (row['counterId'] != null && row['counterId'] == row['staffId']);
+
+String _periodStatus(ShopJson row) =>
+    row['status'] == 'REQUESTED' && row['assignedCounterName'] != null
+    ? 'Awaiting ${row['assignedCounterName']}'
+    : _status(row['status']);
+
 DateTime? _date(dynamic v) => v is List && v.length >= 3
     ? DateTime(
         v[0],
@@ -120,6 +130,8 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
   bool get _admin => !_sellerView && _hasManagementAccess;
   bool get _canRequestReconciliation =>
       _sellerView && widget.contextData['canRequestReconciliation'] == true;
+  bool get _reconciliationLocked =>
+      widget.contextData['reconciliationInProgress'] == true;
   bool get _hasPendingPersonalReconciliation => _periods.any(
     (row) =>
         row['staffId'] == _user &&
@@ -129,9 +141,27 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
     widget.contextData['inventoryApprovers'] ??
         widget.contextData['returnApprovers'],
   );
-  List<ShopJson> get _staff => _rows(
-    widget.contextData['reconciliationStaff'] ?? widget.contextData['staff'],
-  ).where((person) => person['id'] != _user).toList();
+  bool get _canSelfReconcile => widget.contextData['canSelfReconcile'] == true;
+  List<ShopJson> get _reconciliationManagers => _rows(
+    widget.contextData['reconciliationManagers'] ??
+        widget.contextData['cashRecipients'] ??
+        _approvers,
+  ).where((person) => person['id'] != _user || _canSelfReconcile).toList();
+  bool _canStartRequest(ShopJson row) =>
+      row['status'] == 'REQUESTED' &&
+      _hasManagementAccess &&
+      (row['staffId'] == _user ? _canSelfReconcile : _admin) &&
+      (row['assignedCounterId'] == null || row['assignedCounterId'] == _user);
+  List<ShopJson> get _staff =>
+      _rows(
+            widget.contextData['reconciliationStaff'] ??
+                widget.contextData['staff'],
+          )
+          .where(
+            (person) =>
+                person['id'] != _user || (_canSelfReconcile && !_managerView),
+          )
+          .toList();
   @override
   void initState() {
     super.initState();
@@ -189,7 +219,9 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
     if (!_canRequestReconciliation || _hasPendingPersonalReconciliation) return;
     final form = GlobalKey<FormState>();
     String? reason;
-    final submitted = await showDialog<String>(
+    final managers = _reconciliationManagers;
+    int? managerId = managers.length == 1 ? managers.single['id'] as int : null;
+    final submitted = await showDialog<ShopJson>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Request reconciliation'),
@@ -203,8 +235,39 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'A manager will conduct your stock and money count. You can continue selling until they start.',
+                  'Choose who will conduct your stock and money count. You can continue selling until the count starts.',
                 ),
+                const SizedBox(height: 16),
+                ApproverFormField<int>(
+                  key: const ValueKey('recon-request-manager'),
+                  value: managerId,
+                  decoration: const InputDecoration(
+                    labelText: 'Who will conduct the reconciliation? *',
+                  ),
+                  options: managers
+                      .map(
+                        (person) => ApproverOption<int>(
+                          value: person['id'] as int,
+                          name:
+                              '${person['name']}${person['id'] == _user ? ' (self-reconciliation)' : ''}',
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) => managerId = value,
+                  validator: (value) =>
+                      value == null ? 'Choose a manager' : null,
+                ),
+                if (_canSelfReconcile)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: Text(
+                      'You are the only active shop manager. Your count will be recorded as a self-reconciliation.',
+                    ),
+                  ),
+                if (managers.isEmpty)
+                  const Text(
+                    'An active shop manager is required to conduct this reconciliation.',
+                  ),
                 const SizedBox(height: 16),
                 TextFormField(
                   key: const ValueKey('recon-request-reason'),
@@ -230,11 +293,19 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
           ),
           FilledButton(
             key: const ValueKey('recon-request-submit'),
-            onPressed: () {
-              if (form.currentState?.validate() != true) return;
-              form.currentState!.save();
-              Navigator.pop(dialogContext, reason);
-            },
+            onPressed: managers.isEmpty
+                ? null
+                : () {
+                    if (form.currentState?.validate() != true ||
+                        managerId == null) {
+                      return;
+                    }
+                    form.currentState!.save();
+                    Navigator.pop(dialogContext, {
+                      'reason': reason,
+                      'managerId': managerId,
+                    });
+                  },
             child: const Text('Submit request'),
           ),
         ],
@@ -242,7 +313,10 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
     );
     if (submitted == null || !mounted) return;
     await _perform(() async {
-      await widget.api.requestReconciliation(submitted);
+      await widget.api.requestReconciliation(
+        submitted['reason'] as String,
+        submitted['managerId'] as int,
+      );
       await _load();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -254,7 +328,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
 
   Future<void> _openRequest(ShopJson row) async {
     final pending = row['status'] == 'REQUESTED';
-    final canStart = pending && _admin && row['staffId'] != _user;
+    final canStart = _canStartRequest(row);
     final canWithdraw = pending && _sellerView && row['staffId'] == _user;
     final action = await showDialog<String>(
       context: context,
@@ -273,7 +347,9 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
               ),
               Text('Requested ${_when(row['requestedAt'])}'),
               const SizedBox(height: 12),
-              Text(_status(row['status'])),
+              Text(_periodStatus(row)),
+              if (row['assignedCounterName'] != null)
+                Text('Assigned to ${row['assignedCounterName']}'),
               const SizedBox(height: 12),
               const Text(
                 'Reason',
@@ -306,7 +382,11 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
             FilledButton(
               key: const ValueKey('recon-start-request'),
               onPressed: () => Navigator.pop(dialogContext, 'START'),
-              child: const Text('Start count'),
+              child: Text(
+                row['staffId'] == _user
+                    ? 'Start self-reconciliation'
+                    : 'Start count',
+              ),
             ),
         ],
       ),
@@ -348,7 +428,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                 TextField(
                   key: const ValueKey('recon-staff-search'),
                   decoration: const InputDecoration(
-                    labelText: 'Search sellers by name',
+                    labelText: 'Search staff by name',
                     prefixIcon: Icon(Icons.search),
                   ),
                   onChanged: (value) => setDialogState(() {
@@ -393,7 +473,9 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                                     : AppColors.green,
                                 child: const Icon(Icons.storefront_outlined),
                               ),
-                              title: Text('${person['name']}'),
+                              title: Text(
+                                '${person['name']}${person['id'] == _user ? ' (self-reconciliation)' : ''}',
+                              ),
                               subtitle: Text(
                                 '${person['role'] ?? 'Seller'} · $details${person['reconciliationOpen'] == true ? ' · Count already open' : ''}',
                               ),
@@ -425,7 +507,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                   : () => Navigator.pop(dialogContext, selectedId),
               child: Text(
                 selectedId == null
-                    ? 'Select a seller'
+                    ? 'Select staff member'
                     : _staff.firstWhere(
                             (person) => person['id'] == selectedId,
                           )['reconciliationOpen'] ==
@@ -477,12 +559,15 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
   Future<void> _open(ShopJson row) => _perform(() async {
     var fresh = await widget.api.period(row['id'] as int);
     if (!mounted) return;
-    if (fresh['requestedAt'] != null && fresh['counterId'] == null) {
+    if (fresh['status'] == 'REQUESTED' ||
+        (fresh['requestedAt'] != null && fresh['counterId'] == null)) {
       setState(() => _busy = false);
       await _openRequest(fresh);
       return;
     }
-    if (_admin && fresh['status'] == 'DRAFT' && fresh['counterId'] == _user) {
+    if ((_admin || (_canSelfReconcile && _selfCount(fresh))) &&
+        fresh['status'] == 'DRAFT' &&
+        fresh['counterId'] == _user) {
       if (fresh['requiresStockRefresh'] == true) {
         fresh = await widget.api.startPeriod(staffId: fresh['staffId'] as int);
         if (!mounted) return;
@@ -525,6 +610,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
     setState(() => _busy = false);
     final changed = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _CashHandoverDialog(
         api: widget.api,
         people: _rows(widget.contextData['cashRecipients'] ?? _approvers),
@@ -544,12 +630,30 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
               ? 'Cancel cash remittance?'
               : 'Report cash not received?',
         ),
-        content: Text(
-          action == 'CONFIRM'
-              ? 'Confirm you physically received ${_money(h['amount'])} from ${h['senderName']}. Both cash balances will update.'
-              : action == 'CANCEL'
-              ? 'Only cancel if the cash is still in your custody or has been returned to you.'
-              : 'Confirm you have not received this cash.',
+        scrollable: true,
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ShopReviewSummary(
+                label: 'Cash amount',
+                value: _money(h['amount']),
+              ),
+              const SizedBox(height: 12),
+              _detailRow('From', '${h['senderName']}'),
+              _detailRow('To', '${h['recipientName']}'),
+              const SizedBox(height: 8),
+              Text(
+                action == 'CONFIRM'
+                    ? 'Confirm you physically received this cash. Both cash balances will update.'
+                    : action == 'CANCEL'
+                    ? 'Only cancel if the cash is still in your custody or has been returned to you.'
+                    : 'Confirm you have not received this cash.',
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -822,6 +926,11 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                ShopReviewSummary(
+                  label: 'Amount',
+                  value: _money(row['amount']),
+                ),
+                const SizedBox(height: 12),
                 _detailRow('Remittance number', _remittanceReference(row)),
                 const Divider(height: 1),
                 _detailRow('Date sent', _when(row['createdAt'])),
@@ -829,8 +938,6 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                 _detailRow('From', '${row['senderName']}'),
                 const Divider(height: 1),
                 _detailRow('To / confirmed by', '${row['recipientName']}'),
-                const Divider(height: 1),
-                _detailRow('Amount', _money(row['amount'])),
                 const Divider(height: 1),
                 _detailRow(
                   'Date confirmed',
@@ -1189,11 +1296,14 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
   @override
   Widget build(BuildContext context) {
     final remittances = widget.view == ShopReconciliationView.remittances;
-    final scopedPeriods = widget.sellerFilterId == null
-        ? _periods
-        : _periods
-              .where((row) => row['staffId'] == widget.sellerFilterId)
-              .toList();
+    final scopedPeriods = _periods
+        .where(
+          (row) =>
+              (!_managerView || row['staffId'] != _user) &&
+              (widget.sellerFilterId == null ||
+                  row['staffId'] == widget.sellerFilterId),
+        )
+        .toList();
     final draft = scopedPeriods.any(
       (r) => r['counterId'] == _user && r['status'] == 'DRAFT',
     );
@@ -1270,7 +1380,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
               if (remittances && !_managerView)
                 FilledButton.icon(
                   key: const ValueKey('shop-remit-cash'),
-                  onPressed: _busy ? null : _handover,
+                  onPressed: _busy || _reconciliationLocked ? null : _handover,
                   icon: const Icon(Icons.payments_outlined),
                   label: const Text('Remit collected cash'),
                 ),
@@ -1291,7 +1401,9 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                       : 'Record your shop cash passed to another staff member and track confirmation.')
                 : (_sellerView
                       ? 'Request a manager to reconcile your stock and money. Review the completed count and acknowledge or dispute it.'
-                      : 'A shop manager counts one staff member at a time. The staff member acknowledges the result; a different administrator resolves any difference.'),
+                      : (_canSelfReconcile
+                            ? 'Count one staff member at a time. You may reconcile your own stock and money as the only active manager.'
+                            : 'A shop manager counts one staff member at a time. The staff member acknowledges the result; a different administrator resolves any difference.')),
             style: const TextStyle(color: AppColors.muted),
           ),
           if (!remittances && _admin && !_loading && _staff.isEmpty)
@@ -1340,7 +1452,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                                 'Requested / count cutoff',
                                 'Staff',
                                 'Status',
-                                'Counted by',
+                                'Reconciled by',
                               ])
                                 DataColumn(
                                   label: Text(label),
@@ -1369,9 +1481,11 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                                         ),
                                       ),
                                       DataCell(Text('${r['staffName']}')),
-                                      DataCell(Text(_status(r['status']))),
+                                      DataCell(Text(_periodStatus(r))),
                                       DataCell(
-                                        Text('${r['counterName'] ?? '—'}'),
+                                        Text(
+                                          '${r['counterName'] ?? r['assignedCounterName'] ?? '—'}${_selfCount(r) ? ' · Self-reconciliation' : ''}',
+                                        ),
                                       ),
                                       DataCell(
                                         TextButton(
@@ -1615,6 +1729,14 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
   bool _compare = false, _busy = false;
   bool _showValidation = false;
   bool get _requiresStockRefresh => _row['requiresStockRefresh'] == true;
+  bool get _self => _selfCount(_row);
+  List<ShopJson> get _eligibleApprovers => widget.approvers
+      .where(
+        (person) =>
+            person['id'] != _row['staffId'] &&
+            person['id'] != _row['counterId'],
+      )
+      .toList();
   bool _saving = false;
   Timer? _debounce;
   Future<bool>? _saveInFlight;
@@ -1631,7 +1753,11 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
     _cashNote = TextEditingController(text: _row['cashNote'] ?? '');
     _momoNote = TextEditingController(text: _row['momoNote'] ?? '');
     _note = TextEditingController(text: _row['note'] ?? '');
-    _approver = _row['approverId'] as int?;
+    final savedApprover = _row['approverId'] as int?;
+    _approver =
+        _eligibleApprovers.any((person) => person['id'] == savedApprover)
+        ? savedApprover
+        : null;
     for (final c in [
       ..._stock.expand((s) => [s.count, s.note]),
       _cash,
@@ -1921,7 +2047,11 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              _compare
+              _self
+                  ? (_compare
+                        ? 'Review self-reconciliation'
+                        : 'Self-reconciliation')
+                  : _compare
                   ? 'Review the count'
                   : 'Count ${_row['staffName']}’s stock and money',
             ),
@@ -2114,33 +2244,34 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
                     ],
                   ),
                   const SizedBox(height: 18),
-                  ApproverFormField<int>(
-                    key: const ValueKey('recon-approver'),
-                    value: _approver,
-                    decoration: const InputDecoration(
-                      labelText:
-                          'Independent resolver (if there is a difference)',
+                  if (!_self)
+                    ApproverFormField<int>(
+                      key: const ValueKey('recon-approver'),
+                      value: _approver,
+                      decoration: const InputDecoration(
+                        labelText:
+                            'Independent resolver (if there is a difference)',
+                      ),
+                      options: _eligibleApprovers
+                          .map(
+                            (a) => ApproverOption<int>(
+                              value: a['id'] as int,
+                              name: '${a['name']}',
+                              role: '${a['role'] ?? ''}',
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _busy || _requiresStockRefresh
+                          ? null
+                          : (v) {
+                              _approver = v;
+                              _edited();
+                            },
+                      validator: (v) => _hasDifference && v == null
+                          ? 'Choose an independent resolver'
+                          : null,
                     ),
-                    options: widget.approvers
-                        .map(
-                          (a) => ApproverOption<int>(
-                            value: a['id'] as int,
-                            name: '${a['name']}',
-                            role: '${a['role'] ?? ''}',
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _busy || _requiresStockRefresh
-                        ? null
-                        : (v) {
-                            _approver = v;
-                            _edited();
-                          },
-                    validator: (v) => _hasDifference && v == null
-                        ? 'Choose an independent resolver'
-                        : null,
-                  ),
-                  if (widget.approvers.isEmpty)
+                  if (!_self && _eligibleApprovers.isEmpty)
                     Text(
                       'Another active administrator or head teacher is needed to resolve any difference. You can save a draft.',
                     ),
@@ -2150,13 +2281,22 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
                     readOnly: _busy || _requiresStockRefresh,
                     maxLength: 1000,
                     maxLines: 2,
+                    key: const ValueKey('recon-final-note'),
                     decoration: _entryDecoration(
-                      'Type additional notes (optional)',
+                      _self && _hasDifference
+                          ? 'Explain why these differences are being confirmed *'
+                          : 'Type additional notes (optional)',
                     ),
+                    validator: (value) =>
+                        _self && _hasDifference && (value ?? '').trim().isEmpty
+                        ? 'Explain the differences before confirming the self-reconciliation'
+                        : null,
                   ),
                   if (_compare)
                     Text(
-                      'Submitting does not change balances. ${_row['staffName']} must acknowledge this count. Any difference then goes to the independent resolver.',
+                      _self
+                          ? 'Confirm the physical count and money records. As the only active shop manager, this closes the count and records any explained differences in the audit trail.'
+                          : 'Submitting does not change balances. ${_row['staffName']} must acknowledge this count. Any difference then goes to the independent resolver.',
                     ),
                 ],
               ),
@@ -2200,7 +2340,9 @@ class _PeriodCountDialogState extends State<_PeriodCountDialog> {
               _busy
                   ? 'Saving…'
                   : _compare
-                  ? 'Send to staff for acknowledgement'
+                  ? (_self
+                        ? 'Confirm self-reconciliation'
+                        : 'Send to staff for acknowledgement')
                   : 'Compare',
             ),
           ),
@@ -2301,6 +2443,9 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
   Future<void> _decide(String action) async {
     final controller = TextEditingController();
     final needsNote = const {'DISPUTE', 'REJECT', 'RESOLVE'}.contains(action);
+    final stockDifferences = _rows(
+      widget.row['stock'],
+    ).where((row) => (row['variance'] as num? ?? 0) != 0).length;
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -2312,32 +2457,74 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
             'RESOLVE' => 'Confirm differences and close reconciliation?',
             _ => 'Confirm action?',
           }),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                action == 'ACKNOWLEDGE'
-                    ? 'You confirm that the displayed physical count is accurate. A balanced count will close; any difference goes to the independent resolver.'
-                    : action == 'DISPUTE'
-                    ? 'Explain what is incorrect. No stock or money balance will change.'
-                    : action == 'RESOLVE'
-                    ? 'This will update the recorded balances using the confirmed differences and permanently close this reconciliation. Continue only after checking the count. This action cannot be undone. Add a note explaining any difference.'
-                    : 'Explain why. No stock or money adjustment will be applied.',
-              ),
-              if (needsNote)
-                TextField(
-                  key: const ValueKey('recon-decision-note'),
-                  controller: controller,
-                  maxLength: 1000,
-                  maxLines: 3,
-                  onChanged: (_) => set(() {}),
-                  decoration: InputDecoration(
-                    labelText: action == 'RESOLVE'
-                        ? 'Resolution note (required)'
-                        : 'Explanation',
+          scrollable: true,
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${widget.row['staffName']}',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-            ],
+                if (action == 'ACKNOWLEDGE' || action == 'RESOLVE') ...[
+                  const SizedBox(height: 10),
+                  ShopReviewText(
+                    prefix: 'Stock items with differences: ',
+                    value: '$stockDifferences',
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Expanded(child: Text('Cash difference')),
+                      _DifferenceBadge(
+                        widget.row['cashVariance'] as num? ?? 0,
+                        money: true,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Expanded(child: Text('Mobile Money difference')),
+                      _DifferenceBadge(
+                        widget.row['momoVariance'] as num? ?? 0,
+                        money: true,
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Text(
+                  action == 'ACKNOWLEDGE'
+                      ? 'You confirm that the displayed physical count is accurate. A balanced count will close; any difference goes to the independent resolver.'
+                      : action == 'DISPUTE'
+                      ? 'Explain what is incorrect. No stock or money balance will change.'
+                      : action == 'RESOLVE'
+                      ? 'This will update the recorded balances using the confirmed differences and permanently close this reconciliation. Continue only after checking the count. This action cannot be undone. Add a note explaining any difference.'
+                      : 'Explain why. No stock or money adjustment will be applied.',
+                ),
+                if (needsNote) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('recon-decision-note'),
+                    controller: controller,
+                    maxLength: 1000,
+                    maxLines: 3,
+                    onChanged: (_) => set(() {}),
+                    decoration: InputDecoration(
+                      labelText: action == 'RESOLVE'
+                          ? 'Resolution note (required)'
+                          : 'Explanation',
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2409,7 +2596,11 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
         children: [
           const Icon(Icons.fact_check_outlined, color: AppColors.green),
           const SizedBox(width: 10),
-          Expanded(child: Text('Reconciliation #${r['id']}')),
+          Expanded(
+            child: Text(
+              '${_selfCount(r) ? 'Self-reconciliation' : 'Reconciliation'} #${r['id']}',
+            ),
+          ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
@@ -2418,7 +2609,7 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
               borderRadius: BorderRadius.circular(20),
             ),
             child: Text(
-              _status(r['status']),
+              _periodStatus(r),
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
@@ -2503,8 +2694,12 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
                     Icons.person_search_outlined,
                   ),
                   _personDetail(
-                    'INDEPENDENT APPROVER',
-                    '${r['approverName'] ?? 'Not needed unless there is a difference'}',
+                    _selfCount(r)
+                        ? 'RECONCILIATION TYPE'
+                        : 'INDEPENDENT APPROVER',
+                    _selfCount(r)
+                        ? 'Self-reconciliation · sole manager'
+                        : '${r['approverName'] ?? 'Not needed unless there is a difference'}',
                     Icons.gavel_outlined,
                   ),
                   _personDetail(
@@ -2750,8 +2945,17 @@ class _CashHandoverDialogState extends State<_CashHandoverDialog> {
   final _amountField = GlobalKey<FormFieldState<String>>();
   final _note = TextEditingController();
   int? _recipient;
-  bool _busy = false;
-  String? _error;
+  num? _availableCash;
+  num _pendingCash = 0;
+  bool _busy = false, _loadingBalance = true;
+  String? _error, _balanceError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBalance();
+  }
+
   @override
   void dispose() {
     _amount.dispose();
@@ -2759,41 +2963,125 @@ class _CashHandoverDialogState extends State<_CashHandoverDialog> {
     super.dispose();
   }
 
-  Future<void> _save() async {
-    if (_recipient == null || _amountField.currentState?.validate() != true) {
-      return;
+  Future<void> _loadBalance() async {
+    setState(() {
+      _loadingBalance = true;
+      _balanceError = null;
+      _availableCash = null;
+    });
+    try {
+      final balance = await widget.api.availableRemittanceCash();
+      final available = balance['availableCash'];
+      if (available is! num || !available.isFinite || available < 0) {
+        throw const FormatException(
+          'The available cash balance could not be read.',
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _availableCash = available;
+        _pendingCash = balance['pendingCash'] as num? ?? 0;
+      });
+      if (_amount.text.isNotEmpty) _amountField.currentState?.validate();
+    } catch (error) {
+      if (mounted) setState(() => _balanceError = '$error');
+    } finally {
+      if (mounted) setState(() => _loadingBalance = false);
     }
-    setState(() => _busy = true);
+  }
+
+  String? _validateAmount(String? value) {
+    final text = value ?? '';
+    final amount = num.tryParse(text);
+    if (amount == null ||
+        !amount.isFinite ||
+        amount <= 0 ||
+        !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(text)) {
+      return 'Enter an amount above zero with up to 2 decimal places';
+    }
+    final available = _availableCash;
+    if (available == null) return 'Check the available cash balance first';
+    if (amount > available) return 'Amount cannot exceed ${_money(available)}';
+    return null;
+  }
+
+  bool get _validAmount => _validateAmount(_amount.text) == null;
+  bool get _canSubmit =>
+      !_busy && !_loadingBalance && _recipient != null && _validAmount;
+
+  Future<void> _save() async {
+    if (!_canSubmit || _amountField.currentState?.validate() != true) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.api.handOverCash({
         'recipientId': _recipient,
-        'amount': num.tryParse(_amount.text),
+        'amount': num.parse(_amount.text),
         'note': _note.text,
       });
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) {
+        setState(() => _error = '$e');
+        await _loadBalance();
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Remit collected cash'),
-    content: SizedBox(
-      width: 460,
-      child: SingleChildScrollView(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: AlertDialog(
+      title: const Text('Remit collected cash'),
+      scrollable: true,
+      content: SizedBox(
+        width: 460,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Record cash collected through shop sales that you are physically giving to another responsible person. It stays on your record until the recipient counts and confirms it.',
+            ShopReviewSummary(
+              key: const ValueKey('remittance-available-cash'),
+              label: 'Available to remit',
+              value: _loadingBalance
+                  ? 'Checking balance…'
+                  : _availableCash == null
+                  ? 'Unavailable'
+                  : _money(_availableCash),
+              trailing: IconButton(
+                tooltip: 'Refresh available cash',
+                onPressed: _busy || _loadingBalance ? null : _loadBalance,
+                icon: const Icon(Icons.refresh),
+              ),
             ),
+            if (_availableCash != null && _pendingCash > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${_money(_pendingCash)} already awaiting receipt.',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            ],
+            if (_availableCash == 0) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'You have no available shop cash to remit.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            ],
+            if (_balanceError != null)
+              _ErrorBanner('Unable to load available cash. Refresh to retry.'),
             if (_error != null) _ErrorBanner(_error!),
+            const SizedBox(height: 12),
+            const Text(
+              'Cash stays on your record until the recipient physically receives and confirms it.',
+            ),
             const SizedBox(height: 16),
             DropdownButtonFormField<int>(
+              value: _recipient,
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'Recipient'),
               items: widget.people
@@ -2804,36 +3092,39 @@ class _CashHandoverDialogState extends State<_CashHandoverDialog> {
                     ),
                   )
                   .toList(),
-              onChanged: (v) => setState(() {
-                _recipient = v;
-                _error = null;
-              }),
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() {
+                      _recipient = v;
+                      _error = null;
+                    }),
             ),
             const SizedBox(height: 12),
             TextFormField(
               key: _amountField,
               controller: _amount,
+              enabled: !_busy && !_loadingBalance && (_availableCash ?? 0) > 0,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(labelText: 'Cash amount (GHS)'),
+              decoration: InputDecoration(
+                labelText: 'Cash amount (GHS)',
+                suffixIcon: _validAmount
+                    ? Icon(
+                        Icons.check_circle_outline,
+                        color: Theme.of(context).colorScheme.primary,
+                        semanticLabel: 'Amount is valid',
+                      )
+                    : null,
+              ),
               autovalidateMode: AutovalidateMode.onUserInteraction,
-              validator: (value) {
-                final amount = num.tryParse(value ?? '');
-                return amount == null ||
-                        !amount.isFinite ||
-                        amount <= 0 ||
-                        !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value ?? '')
-                    ? 'Enter an amount above zero with up to 2 decimal places'
-                    : null;
-              },
-              onChanged: (_) {
-                if (_error != null) setState(() => _error = null);
-              },
+              validator: _validateAmount,
+              onChanged: (_) => setState(() => _error = null),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _note,
+              enabled: !_busy,
               maxLength: 1000,
               maxLines: 2,
               decoration: const InputDecoration(labelText: 'Notes (optional)'),
@@ -2841,17 +3132,18 @@ class _CashHandoverDialogState extends State<_CashHandoverDialog> {
           ],
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          key: const ValueKey('remittance-submit'),
+          onPressed: _canSubmit ? _save : null,
+          child: Text(_busy ? 'Submitting…' : 'Submit remittance'),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Close'),
-      ),
-      FilledButton(
-        onPressed: _busy || _recipient == null ? null : _save,
-        child: const Text('Submit remittance'),
-      ),
-    ],
   );
 }
 

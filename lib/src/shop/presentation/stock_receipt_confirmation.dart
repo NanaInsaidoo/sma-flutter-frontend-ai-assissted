@@ -7,12 +7,14 @@ class StockReceiptFields extends StatefulWidget {
     required this.onConfirmedQuantityChanged,
     this.quantityKey = const ValueKey('stock-receipt-quantity'),
     this.enabled = true,
+    this.autofocus = false,
   });
 
   final int expectedQuantity;
   final ValueChanged<int?> onConfirmedQuantityChanged;
   final Key quantityKey;
   final bool enabled;
+  final bool autofocus;
 
   @override
   State<StockReceiptFields> createState() => _StockReceiptFieldsState();
@@ -20,22 +22,35 @@ class StockReceiptFields extends StatefulWidget {
 
 class _StockReceiptFieldsState extends State<StockReceiptFields> {
   final _quantity = TextEditingController();
+  final _quantityFocus = FocusNode();
+  bool _quantityEdited = false;
   bool _possessionConfirmed = false;
+  int? _lastConfirmedQuantity;
 
   int? get _count => int.tryParse(_quantity.text, radix: 10);
 
   bool get _countMatches =>
       (_count ?? 0) > 0 && _count == widget.expectedQuantity;
 
+  String? get _quantityError {
+    if (!_quantityEdited || _countMatches) return null;
+    if ((_count ?? 0) <= 0) return 'Enter a number above zero';
+    return 'Received quantity must be exactly ${widget.expectedQuantity}';
+  }
+
   void _notify() {
-    widget.onConfirmedQuantityChanged(
-      _possessionConfirmed && _countMatches ? _count : null,
-    );
+    final confirmedQuantity = _possessionConfirmed && _countMatches
+        ? _count
+        : null;
+    if (confirmedQuantity == _lastConfirmedQuantity) return;
+    _lastConfirmedQuantity = confirmedQuantity;
+    widget.onConfirmedQuantityChanged(confirmedQuantity);
   }
 
   @override
   void dispose() {
     _quantity.dispose();
+    _quantityFocus.dispose();
     super.dispose();
   }
 
@@ -44,15 +59,37 @@ class _StockReceiptFieldsState extends State<StockReceiptFields> {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text('Expected quantity: ${widget.expectedQuantity}'),
+      Text.rich(
+        TextSpan(
+          text: 'Expected quantity: ',
+          children: [
+            TextSpan(
+              text: '${widget.expectedQuantity}',
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ),
+          ],
+        ),
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       const SizedBox(height: 12),
-      TextFormField(
+      TextField(
         key: widget.quantityKey,
         controller: _quantity,
+        focusNode: _quantityFocus,
+        autofocus: widget.autofocus,
         enabled: widget.enabled,
         keyboardType: TextInputType.number,
         decoration: InputDecoration(
           labelText: 'Quantity physically received',
+          errorText: _quantityError,
+          // Keep the field and checkbox in place as validation changes.
+          helperText: _quantityError == null ? ' ' : null,
           suffixIcon: _countMatches
               ? Icon(
                   Icons.check_circle_outline,
@@ -61,19 +98,9 @@ class _StockReceiptFieldsState extends State<StockReceiptFields> {
                 )
               : null,
         ),
-        autovalidateMode: AutovalidateMode.onUserInteraction,
         onChanged: (_) {
-          setState(() {});
+          setState(() => _quantityEdited = true);
           _notify();
-        },
-        validator: (value) {
-          final quantity = int.tryParse(value ?? '', radix: 10);
-          if (quantity == null || quantity <= 0) {
-            return 'Enter a number above zero';
-          }
-          return quantity == widget.expectedQuantity
-              ? null
-              : 'Received quantity must be exactly ${widget.expectedQuantity}';
         },
       ),
       const SizedBox(height: 8),
@@ -145,6 +172,7 @@ class _StockReceiptConfirmationDialogState
           const SizedBox(height: 16),
           StockReceiptFields(
             expectedQuantity: widget.expectedQuantity,
+            autofocus: true,
             onConfirmedQuantityChanged: (value) =>
                 setState(() => _confirmedQuantity = value),
           ),

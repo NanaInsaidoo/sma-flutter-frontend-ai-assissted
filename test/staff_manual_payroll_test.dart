@@ -110,7 +110,7 @@ void main() {
   testWidgets('staff onboarding can finish without adding a reference', (
     tester,
   ) async {
-    final api = _FakeStaffApi(smsAvailable: true);
+    final api = _FakeStaffApi(smsAvailable: true, smsRoutedToTestEmail: true);
     await _openReferenceStep(tester, api);
 
     expect(find.textContaining('References are optional'), findsOneWidget);
@@ -209,7 +209,13 @@ Future<void> _openReferenceStep(WidgetTester tester, _FakeStaffApi api) async {
   await tester.pumpAndSettle();
   await tester.tap(find.text('Teaching').last);
   await tester.pumpAndSettle();
-  await tester.tap(_field('Expected start date *'));
+  final employmentType = find.byKey(const ValueKey('staff-employment-type'));
+  final startDate = _field('Expected start date *');
+  expect(
+    tester.getRect(startDate).top - tester.getRect(employmentType).bottom,
+    greaterThanOrEqualTo(12),
+  );
+  await tester.tap(startDate);
   await tester.pumpAndSettle();
   await tester.tap(find.text('OK'));
   await tester.pumpAndSettle();
@@ -225,6 +231,15 @@ Future<void> _openReferenceStep(WidgetTester tester, _FakeStaffApi api) async {
     tester.widget<RadioListTile<String>>(sms).groupValue,
     api.smsAvailable ? 'SMS' : 'EMAIL',
   );
+  if (api.smsRoutedToTestEmail) {
+    expect(
+      find.text(
+        'Test mode: the SMS code is delivered to the configured test email inbox.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.widget<RadioListTile<String>>(sms).onChanged, isNotNull);
+  }
   if (!api.smsAvailable) {
     expect(find.text('SMS delivery is unavailable for now.'), findsOneWidget);
     expect(tester.widget<RadioListTile<String>>(sms).onChanged, isNull);
@@ -293,7 +308,7 @@ Finder _field(String label) => find.byWidgetPredicate(
 );
 
 class _FakeStaffApi extends StaffApiClient {
-  _FakeStaffApi({this.smsAvailable = false})
+  _FakeStaffApi({this.smsAvailable = false, this.smsRoutedToTestEmail = false})
     : super(
         accessToken: 'token',
         client: MockClient((_) async => throw UnimplementedError()),
@@ -302,6 +317,7 @@ class _FakeStaffApi extends StaffApiClient {
   Map<String, dynamic>? savedPaymentAccount;
   Map<String, dynamic>? initiatedBody;
   final bool smsAvailable;
+  final bool smsRoutedToTestEmail;
   final savedReferences = <Map<String, dynamic>>[];
   int referenceBatchCalls = 0;
 
@@ -341,7 +357,10 @@ class _FakeStaffApi extends StaffApiClient {
   Future<StaffInvitationDeliveryOptions> invitationDeliveryOptions({
     required String customSchoolId,
     String? invitationToken,
-  }) async => StaffInvitationDeliveryOptions(smsAvailable: smsAvailable);
+  }) async => StaffInvitationDeliveryOptions(
+    smsAvailable: smsAvailable,
+    smsRoutedToTestEmail: smsRoutedToTestEmail,
+  );
 
   @override
   Future<StaffOnboardingResult> initiateOnboarding({
