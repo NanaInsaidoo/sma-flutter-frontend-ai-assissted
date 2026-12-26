@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -861,7 +862,7 @@ class _IncidentListCard extends StatelessWidget {
         .where(
           (item) =>
               query.isEmpty ||
-              item.incidentId.toLowerCase().contains(query) ||
+              publicIdMatches(item.incidentId, query) ||
               item.title.toLowerCase().contains(query) ||
               (item.primaryStudent?.name.toLowerCase().contains(query) ??
                   false),
@@ -991,7 +992,7 @@ class _IncidentListCard extends StatelessWidget {
                               cells: [
                                 DataCell(
                                   Text(
-                                    item.incidentId,
+                                    displayPublicIds(item.incidentId),
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w700,
                                     ),
@@ -1093,7 +1094,9 @@ class _IncidentTile extends StatelessWidget {
       style: const TextStyle(fontWeight: FontWeight.w700),
     ),
     subtitle: Text(
-      '${item.incidentId} · ${item.incidentTypeName} · ${_formatDate(item.incidentDate)}',
+      displayPublicIds(
+        '${item.incidentId} · ${item.incidentTypeName} · ${_formatDate(item.incidentDate)}',
+      ),
     ),
     trailing: _Pill(
       text: _label(item.status),
@@ -1191,7 +1194,9 @@ class _ActivityCard extends StatelessWidget {
                     ),
                   ),
                   title: Text(
-                    '${item.incidentId} · ${item.description}',
+                    displayPublicIds(
+                      '${item.incidentId} · ${item.description}',
+                    ),
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -1280,7 +1285,7 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
                 style: TextStyle(color: AppColors.border, fontSize: 20),
               ),
               Text(
-                _incident.incidentId,
+                displayPublicIds(_incident.incidentId),
                 style: const TextStyle(
                   fontWeight: FontWeight.w800,
                   fontSize: 17,
@@ -1423,7 +1428,9 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${_incident.incidentId} · ${_dateTime(_incident.incidentDate)}',
+                displayPublicIds(
+                  '${_incident.incidentId} · ${_dateTime(_incident.incidentDate)}',
+                ),
                 style: const TextStyle(color: AppColors.muted, fontSize: 12),
               ),
               const SizedBox(height: 6),
@@ -2934,7 +2941,7 @@ class _RelatedIncidentsCard extends StatelessWidget {
                             ),
                           ),
                           title: Text(
-                            incident.incidentId,
+                            displayPublicIds(incident.incidentId),
                             style: const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 12,
@@ -3100,7 +3107,7 @@ class _EditIncidentDialogState extends State<_EditIncidentDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Edit ${widget.incident.incidentId}'),
+    title: Text(displayPublicIds('Edit ${widget.incident.incidentId}')),
     content: SizedBox(
       width: 580,
       child: Form(
@@ -3307,7 +3314,7 @@ class _EscalationDialogState extends State<_EscalationDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Escalate ${widget.incident.incidentId}'),
+    title: Text(displayPublicIds('Escalate ${widget.incident.incidentId}')),
     content: SizedBox(
       width: 480,
       child: Form(
@@ -3893,7 +3900,9 @@ class _PersonDialogState extends State<_PersonDialog> {
                               ),
                             ),
                             subtitle: Text(
-                              '${person.id} · ${person.subtitle.isEmpty ? _label(type) : _label(person.subtitle)}',
+                              displayPublicIds(
+                                '${person.id} · ${person.subtitle.isEmpty ? _label(type) : _label(person.subtitle)}',
+                              ),
                             ),
                           ),
                         )
@@ -3911,7 +3920,9 @@ class _PersonDialogState extends State<_PersonDialog> {
                     borderRadius: BorderRadius.circular(9),
                   ),
                   child: Text(
-                    '${_selectedPerson!.name}\n${_selectedPerson!.id} · ${_selectedPerson!.subtitle.isEmpty ? _label(type) : _label(_selectedPerson!.subtitle)}',
+                    displayPublicIds(
+                      '${_selectedPerson!.name}\n${_selectedPerson!.id} · ${_selectedPerson!.subtitle.isEmpty ? _label(type) : _label(_selectedPerson!.subtitle)}',
+                    ),
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),

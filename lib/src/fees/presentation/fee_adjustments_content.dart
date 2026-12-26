@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -560,9 +561,11 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
                                         ),
                                       ),
                                       Text(
-                                        _provided(
-                                          item.customStudentId,
-                                          'ID unavailable',
+                                        displayPublicIds(
+                                          _provided(
+                                            item.customStudentId,
+                                            'ID unavailable',
+                                          ),
                                         ),
                                         style: const TextStyle(
                                           color: AppColors.muted,
@@ -751,16 +754,22 @@ class _AdjustmentReviewPanel extends StatelessWidget {
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        _provided(
-                          adjustment.customStudentId,
-                          'Student ID unavailable',
+                        displayPublicIds(
+                          _provided(
+                            adjustment.customStudentId,
+                            'Student ID unavailable',
+                          ),
                         ),
                         style: const TextStyle(color: AppColors.muted),
                       ),
                       const SizedBox(height: 20),
                       _ReviewInfo(
                         label: 'Adjustment ID',
-                        value: '${adjustment.id}',
+                        value: displayPublicIds(
+                          adjustment.publicId.isEmpty
+                              ? '${adjustment.id}'
+                              : adjustment.publicId,
+                        ),
                       ),
                       _ReviewInfo(
                         label: 'Applies to',
@@ -816,7 +825,9 @@ class _AdjustmentReviewPanel extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${_readableCode(item.action)} · ${_actionActor(item)}',
+                                  displayPublicIds(
+                                    '${_readableCode(item.action)} · ${_actionActor(item)}',
+                                  ),
                                   style: const TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w700,
@@ -918,7 +929,10 @@ class _ReviewInfo extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 4),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text(
+            displayPublicIds(value),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
         ],
       ),
     );

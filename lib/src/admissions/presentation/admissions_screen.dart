@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -289,7 +290,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
       if (query.isEmpty) return true;
       return application.studentName.toLowerCase().contains(query) ||
           application.guardianName.toLowerCase().contains(query) ||
-          application.studentId.toLowerCase().contains(query) ||
+          publicIdMatches(application.studentId, query) ||
           application.applyingFor.toLowerCase().contains(query);
     }).toList();
     String sortValue(_StudentApplication item) => switch (_sortColumn) {
@@ -829,7 +830,7 @@ class _SummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(
                 color: AppColors.text,
                 fontSize: 28,
@@ -1809,11 +1810,13 @@ class _GuardianProfileHeader extends StatelessWidget {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    [
-                      guardian.customGuardianId,
-                      if (guardian.relationship.isNotEmpty)
-                        guardian.relationship,
-                    ].join(' · '),
+                    displayPublicIds(
+                      [
+                        guardian.customGuardianId,
+                        if (guardian.relationship.isNotEmpty)
+                          guardian.relationship,
+                      ].join(' · '),
+                    ),
                     style: const TextStyle(color: AppColors.muted),
                   ),
                 ],
@@ -2399,7 +2402,7 @@ class _StudentProfileValueCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(
                 color: AppColors.text,
                 fontWeight: FontWeight.w800,
@@ -2445,10 +2448,12 @@ class _HouseholdRow extends StatelessWidget {
         leadingSubtitle: household.phone,
         cells: [
           Text(
-            match != null &&
-                    match.id != household.directoryHousehold?.primary.id
-                ? '${household.primaryGuardian}\nMatched: ${match.name}'
-                : household.primaryGuardian,
+            displayPublicIds(
+              match != null &&
+                      match.id != household.directoryHousehold?.primary.id
+                  ? '${household.primaryGuardian}\nMatched: ${match.name}'
+                  : household.primaryGuardian,
+            ),
           ),
           Text('${household.students}'),
           Text('${household.pendingGuardians}'),
@@ -3566,7 +3571,9 @@ class _HouseholdProfileHeader extends StatelessWidget {
                       ),
                       const SizedBox(height: 7),
                       Text(
-                        'Household ${household.householdId == null ? 'ID pending' : '#${household.householdId}'}  ·  Primary contact: ${household.primaryGuardian}',
+                        displayPublicIds(
+                          'Household ${household.householdId == null ? 'ID pending' : '#${household.householdId}'}  ·  Primary contact: ${household.primaryGuardian}',
+                        ),
                         style: const TextStyle(color: AppColors.muted),
                       ),
                       const SizedBox(height: 4),
@@ -3975,7 +3982,9 @@ class _HouseholdChildProfileCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 5),
                           Text(
-                            '${student.customStudentId.isEmpty ? 'Student ID pending' : student.customStudentId}  ·  ${student.classAndSectionLabel}',
+                            displayPublicIds(
+                              '${student.customStudentId.isEmpty ? 'Student ID pending' : student.customStudentId}  ·  ${student.classAndSectionLabel}',
+                            ),
                             style: const TextStyle(color: AppColors.muted),
                           ),
                           const SizedBox(height: 5),
@@ -5282,7 +5291,10 @@ class _SummaryRow extends StatelessWidget {
           Expanded(
             child: Text(label, style: const TextStyle(color: AppColors.muted)),
           ),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w900)),
+          Text(
+            displayPublicIds(value),
+            style: const TextStyle(fontWeight: FontWeight.w900),
+          ),
         ],
       ),
     );
@@ -9026,9 +9038,11 @@ class _GuardianProofOfIdForm extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            draft.hasSavedProofOfId
-                ? 'An ID is already recorded. You can update its details below.'
-                : 'No ID available? Choose Skip for now to continue without one. You can add it later from the guardian profile. Any details entered here will not be saved when you skip.',
+            displayPublicIds(
+              draft.hasSavedProofOfId
+                  ? 'An ID is already recorded. You can update its details below.'
+                  : 'No ID available? Choose Skip for now to continue without one. You can add it later from the guardian profile. Any details entered here will not be saved when you skip.',
+            ),
             style: const TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 16),
@@ -12277,7 +12291,9 @@ class _ApplicantDetailTopBar extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'Application ${application.admissionId ?? application.id ?? ''} · ${application.studentId}',
+                  displayPublicIds(
+                    'Application ${application.admissionId ?? application.id ?? ''} · ${application.studentId}',
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: AppColors.muted),
@@ -12766,7 +12782,7 @@ class _ApplicantDetailField extends StatelessWidget {
         ),
         const SizedBox(height: 5),
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             color: value == 'Not provided' ? AppColors.muted : AppColors.text,
             fontStyle: value == 'Not provided'
@@ -13219,10 +13235,12 @@ class _ApplicantGuardianContent extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                   Text(
-                    [
-                      if (value.relationship.isNotEmpty) value.relationship,
-                      value.customGuardianId,
-                    ].join(' · '),
+                    displayPublicIds(
+                      [
+                        if (value.relationship.isNotEmpty) value.relationship,
+                        value.customGuardianId,
+                      ].join(' · '),
+                    ),
                     style: const TextStyle(color: AppColors.muted),
                   ),
                 ],
@@ -13273,7 +13291,9 @@ class _RelatedApplicationRow extends StatelessWidget {
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
                 Text(
-                  '${student.gradeLevel.isEmpty ? 'Class pending' : student.gradeLevel} · ${student.customStudentId}',
+                  displayPublicIds(
+                    '${student.gradeLevel.isEmpty ? 'Class pending' : student.gradeLevel} · ${student.customStudentId}',
+                  ),
                   style: const TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
               ],

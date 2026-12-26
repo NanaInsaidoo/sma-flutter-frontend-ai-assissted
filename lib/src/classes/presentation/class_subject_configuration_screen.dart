@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -881,13 +882,15 @@ class _SubjectManagerState extends State<_SubjectManager> {
                                 ),
                               ),
                               Text(
-                                configuration.copiedFromTermId != null &&
-                                        configuration.status.toUpperCase() ==
-                                            'DRAFT'
-                                    ? 'Copied from the previous term · Review before activating'
-                                    : readOnly
-                                    ? 'Historical setup · Read-only'
-                                    : 'Choose the sections that study this subject',
+                                displayPublicIds(
+                                  configuration.copiedFromTermId != null &&
+                                          configuration.status.toUpperCase() ==
+                                              'DRAFT'
+                                      ? 'Copied from the previous term · Review before activating'
+                                      : readOnly
+                                      ? 'Historical setup · Read-only'
+                                      : 'Choose the sections that study this subject',
+                                ),
                                 style: const TextStyle(color: AppColors.muted),
                               ),
                             ],
@@ -1128,14 +1131,16 @@ class _SubjectManagerState extends State<_SubjectManager> {
                     ),
                     title: Text(subject.name),
                     subtitle: Text(
-                      subject.custom
-                          ? '${subject.code.isEmpty ? 'No code' : subject.code} · Custom · '
-                                '${subjectAvailability == null
-                                    ? 'Section setup unavailable'
-                                    : subjectAvailability.streamIds.isEmpty
-                                    ? 'No sections'
-                                    : '${subjectAvailability.streamIds.length} section${subjectAvailability.streamIds.length == 1 ? '' : 's'}'}'
-                          : '${subject.code.isEmpty ? 'No code' : subject.code} · GES · All sections',
+                      displayPublicIds(
+                        subject.custom
+                            ? '${subject.code.isEmpty ? 'No code' : subject.code} · Custom · '
+                                  '${subjectAvailability == null
+                                      ? 'Section setup unavailable'
+                                      : subjectAvailability.streamIds.isEmpty
+                                      ? 'No sections'
+                                      : '${subjectAvailability.streamIds.length} section${subjectAvailability.streamIds.length == 1 ? '' : 's'}'}'
+                            : '${subject.code.isEmpty ? 'No code' : subject.code} · GES · All sections',
+                      ),
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,

@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -1107,7 +1108,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
       if (_statusFilter != null && item.status != _statusFilter) return false;
       if (query.isEmpty) return true;
       return item.name.toLowerCase().contains(query) ||
-          item.code.toLowerCase().contains(query);
+          publicIdMatches(item.code, query);
     }).toList();
     result.sort((first, second) {
       final comparison = switch (_classSort) {
@@ -1418,7 +1419,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Text(
-                      item.code,
+                      displayPublicIds(item.code),
                       maxLines: 1,
                       style: const TextStyle(
                         color: AppColors.green,
@@ -2888,7 +2889,10 @@ class _AttendanceReportsViewState extends State<_AttendanceReportsView> {
                       fontSize: 11,
                     ),
                   ),
-                  Text(value, overflow: TextOverflow.ellipsis),
+                  Text(
+                    displayPublicIds(value),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ],
               ),
             ),
@@ -3072,7 +3076,9 @@ class _AttendanceReportsViewState extends State<_AttendanceReportsView> {
                                     ),
                                     title: Text(item.studentName),
                                     subtitle: Text(
-                                      '${item.customStudentId} · ${_reportClassLabel(item.gradeName, item.streamName)}',
+                                      displayPublicIds(
+                                        '${item.customStudentId} · ${_reportClassLabel(item.gradeName, item.streamName)}',
+                                      ),
                                     ),
                                     controlAffinity:
                                         ListTileControlAffinity.leading,
@@ -3390,7 +3396,9 @@ class _AttendanceReportsViewState extends State<_AttendanceReportsView> {
                                     children: [
                                       Text(student.studentName),
                                       Text(
-                                        student.customStudentId,
+                                        displayPublicIds(
+                                          student.customStudentId,
+                                        ),
                                         style: const TextStyle(
                                           color: AppColors.muted,
                                           fontSize: 10,
@@ -4130,7 +4138,7 @@ class _AttendanceReportMetric extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 21,

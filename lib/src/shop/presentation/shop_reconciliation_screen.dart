@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:ui' show SemanticsRole;
 import 'package:flutter/material.dart';
@@ -245,14 +246,16 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                   ? null
                   : () => Navigator.pop(dialogContext, selectedId),
               child: Text(
-                selectedId == null
-                    ? 'Select a seller'
-                    : _staff.firstWhere(
-                            (person) => person['id'] == selectedId,
-                          )['reconciliationOpen'] ==
-                          true
-                    ? 'Continue this count'
-                    : 'Start this count',
+                displayPublicIds(
+                  selectedId == null
+                      ? 'Select a seller'
+                      : _staff.firstWhere(
+                              (person) => person['id'] == selectedId,
+                            )['reconciliationOpen'] ==
+                            true
+                      ? 'Continue this count'
+                      : 'Start this count',
+                ),
               ),
             ),
           ],
@@ -398,7 +401,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
       }
       if (query.isEmpty) return true;
       final haystack = [
-        'REM-${(row['id'] as num? ?? 0).toInt().toString().padLeft(6, '0')}',
+        '${row['publicId'] ?? 'REM-${(row['id'] as num? ?? 0).toInt().toString().padLeft(6, '0')}'}',
         row['senderName'],
         row['recipientName'],
         row['status'],
@@ -435,7 +438,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
   }
 
   String _remittanceReference(ShopJson row) =>
-      'REM-${(row['id'] as num? ?? 0).toInt().toString().padLeft(6, '0')}';
+      '${row['publicId'] ?? 'REM-${(row['id'] as num? ?? 0).toInt().toString().padLeft(6, '0')}'}';
 
   String _csvCell(Object? value) {
     final valueText = value?.toString() ?? '';
@@ -552,7 +555,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        value,
+                        displayPublicIds(value),
                         style: const TextStyle(
                           fontWeight: FontWeight.w800,
                           fontSize: 17,
@@ -599,7 +602,7 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
         ),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         ),
@@ -913,7 +916,11 @@ class _ShopReconciliationScreenState extends State<ShopReconciliationScreen> {
                               onSelectChanged: (_) => _showRemittance(row),
                               cells: [
                                 DataCell(Text(_when(row['createdAt']))),
-                                DataCell(Text(_remittanceReference(row))),
+                                DataCell(
+                                  Text(
+                                    displayPublicIds(_remittanceReference(row)),
+                                  ),
+                                ),
                                 DataCell(Text('${row['senderName']}')),
                                 DataCell(Text('${row['recipientName']}')),
                                 DataCell(Text(_money(row['amount']))),
@@ -1982,7 +1989,7 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
               ),
               const SizedBox(height: 4),
               Text(
-                value,
+                displayPublicIds(value),
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
@@ -2015,7 +2022,10 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
               style: const TextStyle(fontSize: 11, color: AppColors.muted),
             ),
             const SizedBox(height: 2),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              displayPublicIds(value),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
           ],
         ),
       ],
@@ -2130,7 +2140,13 @@ class _PeriodReviewDialogState extends State<_PeriodReviewDialog> {
         children: [
           const Icon(Icons.fact_check_outlined, color: AppColors.green),
           const SizedBox(width: 10),
-          Expanded(child: Text('Reconciliation #${r['id']}')),
+          Expanded(
+            child: Text(
+              displayPublicIds(
+                'Reconciliation ${r['publicId'] ?? '#${r['id']}'}',
+              ),
+            ),
+          ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(

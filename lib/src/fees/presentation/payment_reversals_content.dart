@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -362,15 +363,17 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      row.studentName.isEmpty
-                                          ? row.customStudentId
-                                          : row.studentName,
+                                      displayPublicIds(
+                                        row.studentName.isEmpty
+                                            ? row.customStudentId
+                                            : row.studentName,
+                                      ),
                                       style: const TextStyle(
                                         fontWeight: FontWeight.w800,
                                       ),
                                     ),
                                     Text(
-                                      row.customStudentId,
+                                      displayPublicIds(row.customStudentId),
                                       style: const TextStyle(
                                         fontSize: 11,
                                         color: AppColors.muted,
@@ -379,7 +382,9 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
                                   ],
                                 ),
                               ),
-                              DataCell(Text(row.paymentReference)),
+                              DataCell(
+                                Text(displayPublicIds(row.paymentReference)),
+                              ),
                               DataCell(
                                 Text('GH₵${row.amount.toStringAsFixed(2)}'),
                               ),
@@ -853,7 +858,7 @@ class _Line extends StatelessWidget {
         ),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),

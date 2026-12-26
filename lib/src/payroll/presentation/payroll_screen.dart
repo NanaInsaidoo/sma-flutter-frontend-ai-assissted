@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -1166,7 +1167,7 @@ class _Metric extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.w900,

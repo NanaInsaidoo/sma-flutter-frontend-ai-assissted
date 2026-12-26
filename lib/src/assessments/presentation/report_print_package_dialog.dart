@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../data/assessment_api_client.dart';
@@ -448,7 +449,9 @@ class _ReportPrintPackageDialogState extends State<ReportPrintPackageDialog> {
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   subtitle: Text(
-                    '${student.customStudentId} · ${student.className} · ${student.readinessLabel}',
+                    displayPublicIds(
+                      '${student.customStudentId} · ${student.className} · ${student.readinessLabel}',
+                    ),
                   ),
                 );
               },

@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/display_formatters.dart';
@@ -133,9 +134,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
       if (_newThisTermOnly && !student.newThisTerm) return false;
       if (query.isEmpty) return true;
       return student.name.toLowerCase().contains(query) ||
-          student.id.toLowerCase().contains(query) ||
+          publicIdMatches(student.id, query) ||
           student.guardianName.toLowerCase().contains(query) ||
-          student.householdId.toLowerCase().contains(query);
+          publicIdMatches(student.householdId, query);
     }).toList();
   }
 
@@ -425,7 +426,7 @@ class _SummaryCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      value,
+                      displayPublicIds(value),
                       style: const TextStyle(
                         color: AppColors.text,
                         fontSize: 30,
@@ -1308,9 +1309,11 @@ class _StudentIdentity extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                showHousehold
-                    ? _joinStudentDetails([student.id, student.householdId])
-                    : student.id,
+                displayPublicIds(
+                  showHousehold
+                      ? _joinStudentDetails([student.id, student.householdId])
+                      : student.id,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: AppColors.muted, fontSize: 12),
@@ -2096,9 +2099,11 @@ class _StudentProfileHeader extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        teacherView
-                            ? '${student.id} · ${student.className}'
-                            : '${student.id} · ${student.className} · ${student.householdId}',
+                        displayPublicIds(
+                          teacherView
+                              ? '${student.id} · ${student.className}'
+                              : '${student.id} · ${student.className} · ${student.householdId}',
+                        ),
                         style: const TextStyle(color: AppColors.muted),
                       ),
                     ],
@@ -3177,7 +3182,7 @@ class _FeeMetric extends StatelessWidget {
               ),
               const SizedBox(height: 9),
               Text(
-                value,
+                displayPublicIds(value),
                 style: TextStyle(
                   color: color,
                   fontSize: 21,
@@ -3524,7 +3529,7 @@ class _StatementTotalLine extends StatelessWidget {
             ),
           ),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: valueColor,
               fontSize: emphasized ? 17 : 14,
@@ -3623,7 +3628,7 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
           date: item.createdOn,
           type: discount ? 'Discount' : 'Surcharge',
           activity: item.description,
-          reference: item.id,
+          reference: item.displayReference,
           status: _adjustmentStatusLabel(item.status),
           amount: discount ? -item.amount.abs() : item.amount.abs(),
           description: [
@@ -4196,7 +4201,7 @@ class _FinancialActivityTableRow extends StatelessWidget {
                 Expanded(
                   flex: 2,
                   child: Text(
-                    entry.reference,
+                    displayPublicIds(entry.reference),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -4380,7 +4385,9 @@ class _FinancialActivityList extends StatelessWidget {
                             ),
                             const SizedBox(height: 5),
                             Text(
-                              '${entry.date == null ? 'Term start' : _formatDate(entry.date!)} · ${entry.reference}',
+                              displayPublicIds(
+                                '${entry.date == null ? 'Term start' : _formatDate(entry.date!)} · ${entry.reference}',
+                              ),
                               style: const TextStyle(
                                 color: AppColors.muted,
                                 fontSize: 12,
@@ -4820,9 +4827,11 @@ class _PaymentReversalDetails extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  reversal.reversalReference.isEmpty
-                      ? 'Payment reversal request'
-                      : reversal.reversalReference,
+                  displayPublicIds(
+                    reversal.reversalReference.isEmpty
+                        ? 'Payment reversal request'
+                        : reversal.reversalReference,
+                  ),
                   style: const TextStyle(fontWeight: FontWeight.w900),
                 ),
               ),
@@ -5623,7 +5632,10 @@ class _ReadOnlyAdjustmentContext extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 5),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
+          Text(
+            displayPublicIds(value),
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
         ],
       ),
     );
@@ -5650,7 +5662,7 @@ class _AdjustmentPreviewLine extends StatelessWidget {
     return Row(
       children: [
         Expanded(child: Text(label, style: style)),
-        Text(value, style: style),
+        Text(displayPublicIds(value), style: style),
       ],
     );
   }
@@ -6209,7 +6221,7 @@ class _ItemReceiptHistoryRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SelectableText(
-                  receipt.number,
+                  displayPublicIds(receipt.number),
                   style: const TextStyle(fontWeight: FontWeight.w900),
                 ),
                 const SizedBox(height: 3),
@@ -6521,7 +6533,9 @@ class _CollectStudentItemsDialogState
                           ),
                         ),
                         Text(
-                          '${widget.student.name} · ${widget.student.id}',
+                          displayPublicIds(
+                            '${widget.student.name} · ${widget.student.id}',
+                          ),
                           style: const TextStyle(color: AppColors.muted),
                         ),
                       ],
@@ -6760,7 +6774,7 @@ class _ItemCollectionReceiptDialogState
                     ),
                     const SizedBox(height: 4),
                     SelectableText(
-                      receipt.number,
+                      displayPublicIds(receipt.number),
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
@@ -6768,7 +6782,9 @@ class _ItemCollectionReceiptDialogState
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      '${receipt.studentName} · ${receipt.studentId}\n${_itemReceiptDate(receipt.collectedAt)} · ${receipt.collectedBy}',
+                      displayPublicIds(
+                        '${receipt.studentName} · ${receipt.studentId}\n${_itemReceiptDate(receipt.collectedAt)} · ${receipt.collectedBy}',
+                      ),
                       style: const TextStyle(color: AppColors.muted),
                     ),
                   ],
@@ -7056,7 +7072,7 @@ class _SnapshotRow extends StatelessWidget {
             child: Text(label, style: const TextStyle(color: AppColors.muted)),
           ),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(color: color, fontWeight: FontWeight.w800),
           ),
         ],
@@ -7121,7 +7137,7 @@ class _MiniMetric extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             Text(
-              value,
+              displayPublicIds(value),
               style: TextStyle(
                 color: color,
                 fontSize: 24,

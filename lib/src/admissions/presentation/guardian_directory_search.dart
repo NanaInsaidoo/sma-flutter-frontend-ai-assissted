@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import '../domain/guardian_directory.dart';
 
@@ -83,14 +84,16 @@ class _GuardianDirectorySearchState extends State<GuardianDirectorySearch> {
                       leading: const Icon(Icons.home_outlined),
                       title: Text(household.name),
                       subtitle: Text(
-                        [
-                          '${contact.name}${contact.phone.isEmpty ? '' : ' · ${contact.phone}'}',
-                          household.id == null
-                              ? 'No household linked · view guardian'
-                              : 'Household #${household.id} · ${household.studentCount} student(s)',
-                          if (contact.id != household.primary.id)
-                            'Primary guardian: ${household.primary.name}',
-                        ].join('\n'),
+                        displayPublicIds(
+                          [
+                            '${contact.name}${contact.phone.isEmpty ? '' : ' · ${contact.phone}'}',
+                            household.id == null
+                                ? 'No household linked · view guardian'
+                                : '${household.publicId.isEmpty ? 'Household #${household.id}' : household.publicId} · ${household.studentCount} student(s)',
+                            if (contact.id != household.primary.id)
+                              'Primary guardian: ${household.primary.name}',
+                          ].join('\n'),
+                        ),
                       ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => widget.onSelected(household),

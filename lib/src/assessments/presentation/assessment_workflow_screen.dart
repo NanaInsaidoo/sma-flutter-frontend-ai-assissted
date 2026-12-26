@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -2653,7 +2654,7 @@ class _CompleteAssessmentWorkflowState
       final matchesQuery =
           query.isEmpty ||
           assessment.title.toLowerCase().contains(query) ||
-          assessment.id.toLowerCase().contains(query);
+          publicIdMatches(assessment.id, query);
       final matchesType =
           _assessmentTypeFilters.isEmpty ||
           _assessmentTypeFilters.contains(assessment.type);
@@ -3067,7 +3068,7 @@ class _CompleteAssessmentWorkflowState
                   ),
                 ),
                 Text(
-                  assessment.id,
+                  displayPublicIds(assessment.id),
                   style: const TextStyle(
                     color: Color(0xFF9CA3AF),
                     fontSize: 10.5,
@@ -3629,7 +3630,7 @@ class _CompleteAssessmentWorkflowState
     bool large = false,
   }) {
     final text = Text(
-      value,
+      displayPublicIds(value),
       style: TextStyle(
         color: valueColor ?? const Color(0xFF111827),
         fontFamily: mono ? 'monospace' : null,
@@ -3687,7 +3688,7 @@ class _CompleteAssessmentWorkflowState
           ),
           const SizedBox(height: 6),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 22,
@@ -3721,7 +3722,7 @@ class _CompleteAssessmentWorkflowState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  indicator.code,
+                  displayPublicIds(indicator.code),
                   style: const TextStyle(
                     color: Color(0xFF009688),
                     fontFamily: 'monospace',
@@ -3768,7 +3769,7 @@ class _CompleteAssessmentWorkflowState
             ),
           ),
           Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(
               color: Color(0xFF374151),
               fontSize: 12,
@@ -4191,7 +4192,7 @@ class _CompleteAssessmentWorkflowState
       final matchesSearch =
           query.isEmpty ||
           student.name.toLowerCase().contains(query) ||
-          student.id.toLowerCase().contains(query);
+          publicIdMatches(student.id, query);
       final matchesStatus =
           _evaluationStatusFilter == 'All Status' ||
           (_evaluationStatusFilter == 'Evaluated' && evaluated) ||
@@ -4416,7 +4417,7 @@ class _CompleteAssessmentWorkflowState
                       ),
                     ),
                     Text(
-                      'ID: ${student.id}',
+                      displayPublicIds('ID: ${student.id}'),
                       style: const TextStyle(
                         color: Color(0xFF9CA3AF),
                         fontSize: 10.5,
@@ -4532,7 +4533,7 @@ class _CompleteAssessmentWorkflowState
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       Text(
-                        '${student.id} • $_selectedClass',
+                        displayPublicIds('${student.id} • $_selectedClass'),
                         style: const TextStyle(
                           color: Color(0xFF9CA3AF),
                           fontSize: 11,
@@ -4785,7 +4786,7 @@ class _CompleteAssessmentWorkflowState
                                   ),
                                 ),
                                 Text(
-                                  'ID: ${student.id}',
+                                  displayPublicIds('ID: ${student.id}'),
                                   style: const TextStyle(
                                     color: Color(0xFF64748B),
                                     fontSize: 11,
@@ -4952,7 +4953,7 @@ class _CompleteAssessmentWorkflowState
           child: Column(
             children: [
               Text(
-                value,
+                displayPublicIds(value),
                 style: TextStyle(
                   color: foreground,
                   fontSize: 19,
@@ -6111,7 +6112,10 @@ class _CompleteAssessmentWorkflowState
                         ].map((value) {
                           return DropdownMenuItem(
                             value: value,
-                            child: Text(value, overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              displayPublicIds(value),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }).toList(),
                     onChanged: (value) =>
@@ -6384,7 +6388,7 @@ class _CompleteAssessmentWorkflowState
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                           Text(
-                            student.id,
+                            displayPublicIds(student.id),
                             style: const TextStyle(
                               color: Color(0xFF94A3B8),
                               fontSize: 10,
@@ -7029,7 +7033,9 @@ class _CompleteAssessmentWorkflowState
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    '${student.name} • ${student.id}',
+                                    displayPublicIds(
+                                      '${student.name} • ${student.id}',
+                                    ),
                                     style: const TextStyle(
                                       color: Color(0xFF64748B),
                                       fontSize: 12,
@@ -7589,7 +7595,7 @@ class _CompleteAssessmentWorkflowState
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(value),
+                              child: Text(displayPublicIds(value)),
                             ),
                           )
                           .toList(),
@@ -7812,7 +7818,7 @@ class _CompleteAssessmentWorkflowState
               student.name,
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            subtitle: Text(student.id),
+            subtitle: Text(displayPublicIds(student.id)),
             trailing: _reportStateBadge(status),
           ),
           Padding(
@@ -8110,7 +8116,9 @@ class _CompleteAssessmentWorkflowState
                   ),
                 ),
                 Text(
-                  '${student.id} • $_selectedClass • $_displayTerm',
+                  displayPublicIds(
+                    '${student.id} • $_selectedClass • $_displayTerm',
+                  ),
                   style: const TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,
@@ -8619,7 +8627,7 @@ class _CompleteAssessmentWorkflowState
             ),
           ),
           Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
           ),
         ],
@@ -9609,7 +9617,7 @@ class _CompleteAssessmentWorkflowState
           ),
           const SizedBox(height: 3),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 23,
@@ -9826,7 +9834,7 @@ class _CompleteAssessmentWorkflowState
     return Expanded(
       flex: flex,
       child: Text(
-        value,
+        displayPublicIds(value),
         textAlign: TextAlign.center,
         style: TextStyle(
           color: color,
@@ -10520,7 +10528,9 @@ class _CompleteAssessmentWorkflowState
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '${student.name}  |  ${student.id}  |  $_selectedClass',
+                        displayPublicIds(
+                          '${student.name}  |  ${student.id}  |  $_selectedClass',
+                        ),
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
@@ -11063,7 +11073,10 @@ class _CompleteAssessmentWorkflowState
                         .map(
                           (value) => DropdownMenuItem(
                             value: value,
-                            child: Text(value, overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              displayPublicIds(value),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         )
                         .toList(),
@@ -11114,7 +11127,10 @@ class _CompleteAssessmentWorkflowState
                 cells: entry.value
                     .map(
                       (value) => DataCell(
-                        Text(value, style: const TextStyle(fontSize: 13)),
+                        Text(
+                          displayPublicIds(value),
+                          style: const TextStyle(fontSize: 13),
+                        ),
                       ),
                     )
                     .toList(),
@@ -11690,7 +11706,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  indicator.code,
+                  displayPublicIds(indicator.code),
                   style: const TextStyle(
                     color: Color(0xFF009688),
                     fontFamily: 'monospace',
@@ -12213,7 +12229,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            indicator.code,
+                            displayPublicIds(indicator.code),
                             style: const TextStyle(
                               color: AppColors.green,
                               fontFamily: 'monospace',
@@ -12905,7 +12921,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       final query = _query.trim().toLowerCase();
       return query.isEmpty ||
           student.name.toLowerCase().contains(query) ||
-          student.studentId.toLowerCase().contains(query);
+          publicIdMatches(student.studentId, query);
     }).toList();
     final values = _controllers.values
         .map((controller) => double.tryParse(controller.text.trim()))
@@ -13205,7 +13221,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
           ),
           const SizedBox(height: 7),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 24,
@@ -13345,7 +13361,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
             ),
           ),
         ),
-        DataCell(Text(student.studentId)),
+        DataCell(Text(displayPublicIds(student.studentId))),
         DataCell(_oldScoreInput(student)),
         DataCell(_oldScoreVisual(score)),
         DataCell(_scoreGrade(student, score)),
@@ -13387,7 +13403,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      student.studentId,
+                      displayPublicIds(student.studentId),
                       style: const TextStyle(
                         color: Color(0xFF9CA3AF),
                         fontSize: 11,
@@ -13953,8 +13969,10 @@ class _ClassSelectorDialogState extends State<_ClassSelectorDialog> {
               decoration: const InputDecoration(labelText: 'Grade level'),
               items: _grades
                   .map(
-                    (value) =>
-                        DropdownMenuItem(value: value, child: Text(value)),
+                    (value) => DropdownMenuItem(
+                      value: value,
+                      child: Text(displayPublicIds(value)),
+                    ),
                   )
                   .toList(),
               onChanged: (value) => setState(() {
@@ -14106,7 +14124,7 @@ class _CurriculumDialogState extends State<_CurriculumDialog> {
           _activeStrand == 'All' || indicator.strand == _activeStrand;
       final matchesQuery =
           query.isEmpty ||
-          indicator.code.toLowerCase().contains(query) ||
+          publicIdMatches(indicator.code, query) ||
           indicator.text.toLowerCase().contains(query) ||
           indicator.strand.toLowerCase().contains(query) ||
           indicator.subStrand.toLowerCase().contains(query);
@@ -14394,7 +14412,7 @@ class _CurriculumDialogState extends State<_CurriculumDialog> {
                   Row(
                     children: [
                       Text(
-                        indicator.code,
+                        displayPublicIds(indicator.code),
                         style: const TextStyle(
                           color: AppColors.green,
                           fontFamily: 'monospace',
@@ -14505,7 +14523,7 @@ class _CurriculumDialogState extends State<_CurriculumDialog> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  indicator.code,
+                                  displayPublicIds(indicator.code),
                                   style: const TextStyle(
                                     color: AppColors.green,
                                     fontWeight: FontWeight.w800,

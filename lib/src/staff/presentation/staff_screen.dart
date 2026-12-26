@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 
@@ -1174,7 +1175,7 @@ class _InfoPair extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(
               color: AppColors.text,
               fontWeight: FontWeight.w800,
@@ -2099,7 +2100,7 @@ class _StaffContactLine extends StatelessWidget {
         const SizedBox(width: 5),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(color: AppColors.muted, fontSize: 12),
@@ -3455,7 +3456,7 @@ class _InfoCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    value,
+                    displayPublicIds(value),
                     style: const TextStyle(
                       color: AppColors.text,
                       fontWeight: FontWeight.w700,
@@ -4620,7 +4621,7 @@ class _ReferenceCardState extends State<_ReferenceCard> {
             children: [
               Expanded(
                 child: Text(
-                  'Reference ${widget.index + 1}',
+                  displayPublicIds('Reference ${widget.index + 1}'),
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 16,
