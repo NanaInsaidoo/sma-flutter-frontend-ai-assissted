@@ -5,6 +5,7 @@ import 'package:printing/printing.dart';
 
 import '../../common/active_view_refresh.dart';
 import '../../common/approver_picker.dart';
+import '../../expenses/presentation/shop_refund_register.dart';
 import '../data/shop_api_client.dart';
 import '../domain/shop_refund_status.dart';
 import '../../theme/app_theme.dart';
@@ -367,10 +368,20 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       (receipt['cashierId'] ?? receipt['sale']?['processedBy']) ==
           _currentUserId;
 
-  bool _canReleaseReceipt(ShopJson receipt) =>
-      (_currentUserId != null && receipt['custodianId'] == _currentUserId) ||
-      (receipt['custodianId'] == null &&
-          (_context?['roles'] as List? ?? []).contains('GOODS_STAFF'));
+  bool _canReleaseReceipt(ShopJson receipt) {
+    if (receipt['splitCollection'] == true) {
+      return _currentUserId != null &&
+          _maps(receipt['sale']?['lines']).any(
+            (line) =>
+                line['holderId'] == _currentUserId &&
+                (line['releasedAt'] == null || _alreadyCollected(receipt)),
+          );
+    }
+    return (_currentUserId != null &&
+            receipt['custodianId'] == _currentUserId) ||
+        (receipt['custodianId'] == null &&
+            (_context?['roles'] as List? ?? []).contains('GOODS_STAFF'));
+  }
 
   List<ShopJson> get _scopedAuditEvents {
     if (_sellerScopeId == null) return _auditEvents;
@@ -628,14 +639,63 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           context['canBuy'] == true ||
           context['canReceiveStaffReturns'] == true ||
           context['canIssueRefunds'] == true;
-      final dashboard = operational
-          ? await widget.api.dashboard()
-          : <String, dynamic>{};
-      if (!mounted || revision != _dataRevision) return;
       final empty = Future<List<ShopJson>>.value(const []);
       final salesFrom = _salesFromDate;
       final performanceFrom = _performanceFromDate;
       final today = _ymd(DateTime.now());
+      final (dashboard, records, accountRecords) = await (
+        operational
+            ? widget.api.dashboard()
+            : Future.value(<String, dynamic>{}),
+        Future.wait([
+          widget.api.items(includeInactive: context['canBuy'] == true),
+          context['canBuy'] == true ? widget.api.purchases() : empty,
+          context['canAdjustInventory'] == true
+              ? widget.api.inventoryAdjustments()
+              : empty,
+          context['canBuy'] == true ? widget.api.stockMovements() : empty,
+          context['canConsign'] == true ||
+                  context['canSell'] == true ||
+                  context['canHoldStock'] == true
+              ? widget.api.consignments(mine: context['canConsign'] != true)
+              : empty,
+          context['canSell'] == true ||
+                  context['canSellAnyStock'] == true ||
+                  (context['roles'] as List? ?? []).contains('CASHIER')
+              ? widget.api.availableCustody()
+              : empty,
+          management ||
+                  context['isAdmin'] == true ||
+                  context['canSell'] == true ||
+                  context['canTakePayment'] == true ||
+                  context['canViewPersonalActivity'] == true ||
+                  context['canRelease'] == true ||
+                  context['canHoldStock'] == true
+              ? widget.api.receipts()
+              : empty,
+          context['canRelease'] == true ||
+                  context['canHoldStock'] == true ||
+                  context['canSell'] == true ||
+                  context['hasReleaseHistory'] == true
+              ? widget.api.releasedReceipts()
+              : empty,
+          operational ? widget.api.sales(from: salesFrom, to: today) : empty,
+          operational && performanceFrom != salesFrom
+              ? widget.api.sales(from: performanceFrom, to: today)
+              : empty,
+          operational ? widget.api.customerReturns() : empty,
+          operational ? widget.api.staffReturns() : empty,
+          context['canManageRoles'] == true ? widget.api.roles() : empty,
+          management ? widget.api.audit() : empty,
+        ]),
+        operational
+            ? Future.wait([
+                _readPendingRecords(widget.api.periods),
+                _readPendingRecords(widget.api.cashHandovers),
+              ])
+            : Future.value(<List<ShopJson>?>[[], []]),
+      ).wait;
+      if (!mounted || revision != _dataRevision) return;
       final [
         items,
         purchases,
@@ -651,58 +711,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         staffReturns,
         roles,
         audit,
-      ] = await Future.wait([
-        widget.api.items(includeInactive: context['canBuy'] == true),
-        context['canBuy'] == true ? widget.api.purchases() : empty,
-        context['canAdjustInventory'] == true
-            ? widget.api.inventoryAdjustments()
-            : empty,
-        context['canBuy'] == true ? widget.api.stockMovements() : empty,
-        context['canConsign'] == true ||
-                context['canSell'] == true ||
-                context['canHoldStock'] == true
-            ? widget.api.consignments(mine: context['canConsign'] != true)
-            : empty,
-        context['canSell'] == true ||
-                context['canSellAnyStock'] == true ||
-                (context['roles'] as List? ?? []).contains('CASHIER')
-            ? widget.api.availableCustody()
-            : empty,
-        management ||
-                context['isAdmin'] == true ||
-                context['canSell'] == true ||
-                context['canTakePayment'] == true ||
-                context['canViewPersonalActivity'] == true ||
-                context['canRelease'] == true ||
-                context['canHoldStock'] == true
-            ? widget.api.receipts()
-            : empty,
-        context['canRelease'] == true ||
-                context['canHoldStock'] == true ||
-                context['canSell'] == true ||
-                context['hasReleaseHistory'] == true
-            ? widget.api.releasedReceipts()
-            : empty,
-        operational ? widget.api.sales(from: salesFrom, to: today) : empty,
-        operational && performanceFrom != salesFrom
-            ? widget.api.sales(from: performanceFrom, to: today)
-            : empty,
-        operational ? widget.api.customerReturns() : empty,
-        operational ? widget.api.staffReturns() : empty,
-        context['canManageRoles'] == true ? widget.api.roles() : empty,
-        management ? widget.api.audit() : empty,
-      ]);
+      ] = records;
       final performanceSales = performanceFrom == salesFrom
           ? sales
           : separatePerformanceSales;
-      if (!mounted || revision != _dataRevision) return;
-      final accountRecords = operational
-          ? await Future.wait([
-              _readPendingRecords(widget.api.periods),
-              _readPendingRecords(widget.api.cashHandovers),
-            ])
-          : <List<ShopJson>>[[], []];
-      if (!mounted || revision != _dataRevision) return;
       setState(() {
         _context = context;
         _dashboard = dashboard;
@@ -3501,7 +3513,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         'releasedAt': receipt['redeemedAt'] ?? receipt['issuedAt'],
         'releasedBy': receipt['redeemedByName'],
         'cashier': receipt['cashierName'],
-        'amount': receipt['sale']?['totalAmount'],
+        'amount':
+            receipt['collectionAmount'] ?? receipt['sale']?['totalAmount'],
+        'personalCollection': receipt['collectionAmount'] != null,
         'type': 'Sale',
       },
     for (final row in _customerReturns.where(
@@ -3662,7 +3676,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 const Divider(height: 24),
                 if (row['amount'] != null) ...[
                   ShopReviewSummary(
-                    label: 'Receipt total',
+                    label: row['personalCollection'] == true
+                        ? 'Items released'
+                        : 'Receipt total',
                     value: _money(row['amount']),
                   ),
                   const SizedBox(height: 8),
@@ -4141,7 +4157,14 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       _ShopTableColumn(
                         label: 'Status',
                         sortValue: (row) => row['status'],
-                        cell: (row) => Text(_status(row['status'])),
+                        cell: (row) => Text(
+                          _awaitingCollection(row) &&
+                                  _maps(
+                                    row['lines'],
+                                  ).any((line) => line['releasedAt'] != null)
+                              ? 'Partially collected'
+                              : _status(row['status']),
+                        ),
                       ),
                       _ShopTableColumn(
                         label: 'Sale total',
@@ -5597,7 +5620,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     final current = _context?['currentUserId'];
     if (_managerWorkspace &&
         row['status'] == 'PENDING_APPROVAL' &&
-        row['approverId'] == current) {
+        row['approverId'] == current &&
+        row['requestedBy'] != current) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         spacing: 6,
@@ -5638,6 +5662,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       );
     }
     if (row['status'] == 'REFUND_PENDING') {
+      if (_managerWorkspace && _context?['canRecordRefundPayments'] == true) {
+        return FilledButton(
+          key: ValueKey('shop-record-refund-${row['id']}'),
+          onPressed: () => _recordCustomerRefund(row),
+          child: const Text('Record paid refund'),
+        );
+      }
       return TextButton(
         onPressed: () => _showCustomerReturnDetails(row),
         child: const Text('Awaiting Accounting payment'),
@@ -5754,6 +5785,22 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     }
   }
 
+  Future<void> _recordCustomerRefund(ShopJson row) async {
+    if (_shopDialogOpen) return;
+    _shopDialogOpen = true;
+    try {
+      final recorded = await showShopRefundPaymentDialog(
+        context: context,
+        api: widget.api.refundFinanceApi,
+        schoolId: widget.api.schoolId,
+        row: row,
+      );
+      if (recorded && mounted) await _load();
+    } finally {
+      _shopDialogOpen = false;
+    }
+  }
+
   Future<void> _rejectStaffReturn(ShopJson row) async {
     final reason = await _showShopReasonDialog(
       context,
@@ -5787,6 +5834,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
 
   bool _canRequestCancellation(ShopJson receipt) =>
       _awaitingCollection(receipt) &&
+      receipt['partiallyCollected'] != true &&
       (_issuedByMe(receipt) ||
           _canReleaseReceipt(receipt) ||
           (_managerWorkspace && _shopManagement));
@@ -5795,6 +5843,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     final receipt = _receiptForSale(sale);
     if (receipt != null) return _canRequestCancellation(receipt);
     return _awaitingCollection(sale) &&
+        !_maps(sale['lines']).any((line) => line['releasedAt'] != null) &&
         _saleReceiptReference(sale) != null &&
         (_currentUserId == sale['processedBy'] ||
             (_managerWorkspace && _shopManagement));
@@ -5904,8 +5953,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       suffix: ' × ${line['itemName']}',
                     ),
                     subtitle: Text(switch (sale['status']) {
-                      'PENDING_COLLECTION' ||
-                      'PENDING_PICKUP' => 'Awaiting collection',
+                      'PENDING_COLLECTION' || 'PENDING_PICKUP' =>
+                        line['holderName'] == null
+                            ? 'Awaiting collection'
+                            : "${line['holderName']} · ${line['releasedAt'] == null ? 'Awaiting collection' : 'Collected'}",
                       'CANCELLATION_PENDING' =>
                         'Cancellation awaiting approval',
                       _ =>
@@ -6040,12 +6091,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                       'RETURN_ONLY' => 'Approve the stock return only.',
                       _ =>
                         row['requestType'] == 'UNCOLLECTED_CANCELLATION'
-                            ? 'Approval releases the stock reservation. Accounting records the refund payment.'
-                            : 'Accounting records the refund payment after approval.',
+                            ? 'Approval releases the stock reservation and creates a refund requisition against the main school account.'
+                            : 'Approval creates a refund requisition against the main school account.',
                     }
                   : 'Awaiting payment in Accounting → Shop refunds.',
               style: const TextStyle(color: AppColors.muted),
             ),
+          ],
+          if (!approving && row['requisitionCode'] != null) ...[
+            const SizedBox(height: 8),
+            Text('Requisition ${row['requisitionCode']}'),
           ],
           if (!approving && row['accountingBook'] != null) ...[
             const SizedBox(height: 8),
@@ -6404,7 +6459,11 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         _ShopTableColumn(
           label: 'Status',
           sortValue: (row) => row['status'],
-          cell: (row) => Text(_status(row['status'])),
+          cell: (row) => Text(
+            row['partiallyCollected'] == true && _awaitingCollection(row)
+                ? 'Partially collected'
+                : _status(row['status']),
+          ),
         ),
         _ShopTableColumn(
           label: 'Amount',
@@ -6430,9 +6489,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       0,
       (total, line) => total + ((line['quantity'] ?? 0) as num).toInt(),
     );
-    final typeLabel = lines.length == 1 ? 'item type' : 'item types';
+    final types = lines
+        .map((line) => line['itemId'] ?? line['itemName'])
+        .toSet()
+        .length;
+    final typeLabel = types == 1 ? 'item type' : 'item types';
     final unitLabel = quantity == 1 ? 'unit' : 'units';
-    return '${lines.length} $typeLabel · $quantity $unitLabel';
+    return '$types $typeLabel · $quantity $unitLabel';
   }
 
   Future<void> _showIssuedReceipt(ShopJson receipt) async {
@@ -6543,7 +6606,7 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
       _matches = [];
     });
     try {
-      final rows = await widget.api.receipts(query: query);
+      final rows = await widget.api.receipts(query: query, forRelease: true);
       if (mounted && _query.trim() == query) {
         setState(() {
           _matches = rows.where(widget.canRelease).toList()
@@ -6593,8 +6656,13 @@ class _ReleaseGoodsDialogState extends State<_ReleaseGoodsDialog> {
                 const SizedBox(height: 16),
                 ShopReviewSummary(
                   key: const ValueKey('shop-release-amount-summary'),
-                  label: 'Receipt total',
-                  value: _money(receipt['sale']?['totalAmount']),
+                  label: receipt['collectionAmount'] == null
+                      ? 'Receipt total'
+                      : 'Your items',
+                  value: _money(
+                    receipt['collectionAmount'] ??
+                        receipt['sale']?['totalAmount'],
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -9487,7 +9555,7 @@ class _ConsignmentDialogState extends State<_ConsignmentDialog> {
                       TextFormField(
                         controller: _location,
                         decoration: const InputDecoration(
-                          labelText: 'Store or location (optional)',
+                          labelText: 'Collection point (optional)',
                           hintText: 'Main store, Primary block',
                         ),
                       ),
@@ -10896,14 +10964,11 @@ class _ReturnDialogState extends State<_ReturnDialog> {
 }
 
 class _SaleLineDraft {
-  _SaleLineDraft();
-  int? choiceId;
-  final itemSearch = TextEditingController();
-  final quantity = TextEditingController(text: '1');
-  void dispose() {
-    itemSearch.dispose();
-    quantity.dispose();
-  }
+  _SaleLineDraft(this.choice);
+
+  final ShopJson choice;
+  String quantity = '1';
+  int get count => int.tryParse(quantity) ?? 0;
 }
 
 class _SaleDialog extends StatefulWidget {
@@ -10927,11 +10992,14 @@ class _SaleDialogState extends State<_SaleDialog> {
       _buyerName = TextEditingController(),
       _buyerReference = TextEditingController(),
       _momo = TextEditingController();
-  final List<_SaleLineDraft> _lines = [_SaleLineDraft()];
+  final _itemSearch = TextEditingController();
+  final _itemFocus = FocusNode();
+  final List<_SaleLineDraft> _lines = [];
+  bool _addingItem = false;
+  late final _itemChoices = _groupAvailableStock();
   List<ShopJson> _students = [];
   ShopJson? _student, _result;
   int? _staffBuyer;
-  int? _collectionHolderId;
   Timer? _studentSearchDebounce;
   int _studentSearchGeneration = 0;
   String _buyerType = 'STUDENT';
@@ -10945,9 +11013,8 @@ class _SaleDialogState extends State<_SaleDialog> {
     _buyerName.dispose();
     _buyerReference.dispose();
     _momo.dispose();
-    for (final l in _lines) {
-      l.dispose();
-    }
+    _itemSearch.dispose();
+    _itemFocus.dispose();
     super.dispose();
   }
 
@@ -10964,23 +11031,15 @@ class _SaleDialogState extends State<_SaleDialog> {
   String _stockHolderName(ShopJson choice) =>
       '${choice['holderName'] ?? choice['sellerName'] ?? 'Stock holder'}';
 
-  Map<int, List<ShopJson>> get _stockByHolder {
-    final holders = <int, List<ShopJson>>{};
-    for (final choice in widget.choices) {
-      final holderId = _stockHolderId(choice);
-      if (holderId != null && _available(choice) > 0) {
-        holders.putIfAbsent(holderId, () => []).add(choice);
-      }
-    }
-    return holders;
-  }
-
-  List<ShopJson> get _itemChoices {
-    final stock = widget.collectFromStore
-        ? (_stockByHolder[_collectionHolderId] ?? [])
-        : widget.choices;
+  List<ShopJson> _groupAvailableStock() {
     final grouped = <(int?, dynamic), ShopJson>{};
-    for (final choice in stock) {
+    for (final choice in widget.choices) {
+      if (_available(choice) <= 0 ||
+          (choice['status'] != null &&
+              !const {'ACTIVE', 'SOLD_OUT'}.contains(choice['status'])) ||
+          (widget.collectFromStore && _stockHolderId(choice) == null)) {
+        continue;
+      }
       final key = (_stockHolderId(choice), choice['itemId']);
       final item = grouped.putIfAbsent(
         key,
@@ -10989,62 +11048,6 @@ class _SaleDialogState extends State<_SaleDialog> {
       item['availableQuantity'] = _available(item) + _available(choice);
     }
     return grouped.values.toList();
-  }
-
-  bool get _collectionReady =>
-      !widget.collectFromStore ||
-      (_collectionHolderId != null && _itemChoices.isNotEmpty);
-
-  void _selectCollectionHolder(int? holderId) {
-    if (holderId == _collectionHolderId) return;
-    setState(() {
-      _collectionHolderId = holderId;
-      for (final line in _lines) {
-        line.choiceId = null;
-        line.itemSearch.clear();
-        line.quantity.text = '1';
-      }
-    });
-  }
-
-  Widget _collectionHolderPicker() {
-    final holders = _stockByHolder.entries.toList()
-      ..sort(
-        (a, b) => _stockHolderName(
-          a.value.first,
-        ).compareTo(_stockHolderName(b.value.first)),
-      );
-    return DropdownButtonFormField<int>(
-      key: const ValueKey('shop-collection-holder'),
-      value: _collectionHolderId,
-      isExpanded: true,
-      decoration: const InputDecoration(
-        labelText: 'Stock holder / collection point',
-        helperText:
-            'Select the person who will release the items. Changing the holder clears the selected items.',
-        helperMaxLines: 2,
-        prefixIcon: Icon(Icons.storefront_outlined),
-      ),
-      hint: const Text('Choose stock holder'),
-      items: holders.map((entry) {
-        final name = _stockHolderName(entry.value.first);
-        final locations = entry.value
-            .map((choice) => '${choice['locationName'] ?? ''}'.trim())
-            .where((location) => location.isNotEmpty)
-            .toSet()
-            .join(', ');
-        final ownStock = entry.key == widget.contextData['currentUserId'];
-        final label =
-            '$name${ownStock ? ' (your stock)' : ''}${locations.isEmpty ? '' : ' · $locations'}';
-        return DropdownMenuItem<int>(
-          value: entry.key,
-          child: Text(label, overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
-      onChanged: _saving ? null : _selectCollectionHolder,
-      autovalidateMode: AutovalidateMode.onUserInteraction,
-      validator: (value) => value == null ? 'Select a stock holder' : null,
-    );
   }
 
   String _staffName(ShopJson person) =>
@@ -11081,17 +11084,9 @@ class _SaleDialogState extends State<_SaleDialog> {
     'OTHER' => 'Other buyer',
     _ => 'Buyer',
   };
-  ShopJson? _choice(int? id) {
-    if (id == null) return null;
-    for (final c in _itemChoices) {
-      if (_id(c) == id) return c;
-    }
-    return null;
-  }
-
-  List<ShopJson> _itemMatches(_SaleLineDraft line) {
-    final query = line.itemSearch.text.trim().toLowerCase();
-    if (line.choiceId != null || query.isEmpty) return const [];
+  List<ShopJson> get _itemMatches {
+    final query = _itemSearch.text.trim().toLowerCase();
+    if (query.isEmpty) return const [];
     final terms = query.split(RegExp(r'\s+'));
     final matches = _itemChoices.where((choice) {
       final searchable = [
@@ -11107,156 +11102,212 @@ class _SaleDialogState extends State<_SaleDialog> {
       final leftPrefix = leftName.startsWith(query);
       final rightPrefix = rightName.startsWith(query);
       if (leftPrefix != rightPrefix) return leftPrefix ? -1 : 1;
-      return leftName.compareTo(rightName);
+      final byName = leftName.compareTo(rightName);
+      return byName != 0
+          ? byName
+          : _stockHolderName(left).compareTo(_stockHolderName(right));
     });
     return matches;
   }
 
-  String _itemSuggestionDetail(ShopJson choice) {
-    final location = choice['locationName'];
-    return 'Held by ${_stockHolderName(choice)}${location == null ? '' : ' · $location'}';
+  void _addItem(ShopJson choice) {
+    if (_lines.any((line) => line.choice == choice)) {
+      _errorSnack(
+        context,
+        'This item is already in the basket. Change its quantity there.',
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _lines.add(_SaleLineDraft(choice));
+      _itemSearch.clear();
+      _addingItem = false;
+    });
   }
 
-  Widget _saleItemLine(int index) {
-    final line = _lines[index];
-    final selected = _choice(line.choiceId);
-    final matches = _itemMatches(line);
-    final query = line.itemSearch.text.trim();
-    final item = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  void _startAddingItem() {
+    setState(() => _addingItem = true);
+    _itemFocus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final field = _itemFocus.context;
+      if (mounted && field != null) {
+        Scrollable.ensureVisible(field, alignment: 0.2);
+      }
+    });
+  }
+
+  Widget _itemPicker() {
+    final matches = _itemMatches;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextFormField(
-          key: ValueKey('shop-sale-item-search-$index'),
-          controller: line.itemSearch,
-          style: selected == null
-              ? null
-              : const TextStyle(fontWeight: FontWeight.w600),
-          onChanged: (value) => setState(() {
-            if (selected != null && value.trim() != _name(selected).trim()) {
-              line.choiceId = null;
-            }
-          }),
-          minLines: 1,
-          maxLines: 2,
-          decoration: InputDecoration(
-            labelText: 'Item',
-            hintText: 'Search item name or code',
-            helperText: selected == null
-                ? query.isEmpty
-                      ? 'Type an item name or code to search.'
-                      : 'Choose a matching item.'
-                : null,
-            suffixIcon: selected == null
-                ? const Icon(Icons.search)
-                : const Icon(Icons.check_circle, color: AppColors.green),
-          ),
-          autovalidateMode: AutovalidateMode.onUserInteraction,
-          validator: (_) => _choice(line.choiceId) == null
-              ? 'Select a valid item from the suggestions'
-              : null,
-        ),
-        if (selected != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6, left: 12, right: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _SaleStockFacts(
-                  key: ValueKey('shop-selected-item-facts-$index'),
-                  available: _available(selected),
-                  unitPrice: _money(selected['sellingPrice']),
-                ),
-                Text(
-                  _itemSuggestionDetail(selected),
-                  style: const TextStyle(color: AppColors.muted, fontSize: 12),
-                ),
-              ],
+        for (final line in _lines) _basketRow(line),
+        if (_lines.isNotEmpty && !_addingItem)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _startAddingItem,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add another item'),
             ),
-          ),
-        if (matches.isNotEmpty)
-          _ItemSuggestions(
-            key: ValueKey('shop-sale-item-suggestions-$index'),
-            query: query,
-            rows: matches,
-            nameOf: _name,
-            availableOf: _available,
-            detailOf: _itemSuggestionDetail,
-            onSelected: (choice) => setState(() {
-              line.choiceId = _id(choice);
-              line.itemSearch.text = _name(choice);
-            }),
-          ),
-        if (selected == null && query.isNotEmpty && matches.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 6, left: 12),
-            child: Text(
-              'No available items match your search.',
-              style: TextStyle(color: AppColors.muted),
+          )
+        else ...[
+          if (_lines.isNotEmpty) const SizedBox(height: 12),
+          TextFormField(
+            key: const ValueKey('shop-sale-item-search-0'),
+            focusNode: _itemFocus,
+            controller: _itemSearch,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'Search item name or code',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _lines.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Cancel adding item',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() {
+                        _itemSearch.clear();
+                        _addingItem = false;
+                      }),
+                    )
+                  : _itemSearch.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () => setState(_itemSearch.clear),
+                    ),
             ),
+            validator: (_) =>
+                _lines.isEmpty ? 'Select at least one item.' : null,
           ),
+          if (matches.isNotEmpty)
+            _ItemSuggestions(
+              key: const ValueKey('shop-sale-item-suggestions-0'),
+              query: _itemSearch.text.trim(),
+              rows: matches,
+              nameOf: _name,
+              availableOf: _available,
+              detailOf: _stockHolderName,
+              onSelected: _addItem,
+            )
+          else if (_itemSearch.text.trim().isNotEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'No available items match your search.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            ),
+        ],
       ],
     );
-    final quantity = TextFormField(
-      key: ValueKey('shop-sale-quantity-$index'),
-      controller: line.quantity,
-      onChanged: (_) => setState(() {}),
-      keyboardType: TextInputType.number,
-      decoration: const InputDecoration(labelText: 'Qty'),
-      autovalidateMode: AutovalidateMode.onUserInteraction,
-      validator: (value) {
-        final basic = _positiveWholeNumberValidator(value);
-        if (basic != null) return basic;
-        final choice = _choice(line.choiceId);
-        return choice != null && int.parse(value!) > _available(choice)
-            ? 'Max ${_available(choice)}'
-            : null;
-      },
+  }
+
+  String? _quantityError(_SaleLineDraft line) {
+    if (line.count <= 0) return 'Enter a whole quantity above zero.';
+    final available = _available(line.choice);
+    return line.count > available
+        ? 'Only $available available from this seller.'
+        : null;
+  }
+
+  Widget _basketRow(_SaleLineDraft line) {
+    final item = line.choice;
+    final error = _quantityError(line);
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(_name(item), style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(
+          '${_stockHolderName(item)} · ${_money(_price(item))} each',
+          style: const TextStyle(color: AppColors.muted, fontSize: 13),
+        ),
+      ],
     );
-    final remove = IconButton(
-      tooltip: 'Remove item',
-      onPressed: _lines.length == 1
-          ? null
-          : () => setState(() {
-              final removed = _lines.removeAt(index);
-              removed.dispose();
-            }),
-      icon: const Icon(Icons.remove_circle_outline),
+    final quantity = Semantics(
+      label: 'Quantity of ${_name(item)} from ${_stockHolderName(item)}',
+      child: SizedBox(
+        width: 68,
+        child: TextFormField(
+          key: ValueKey('shop-sale-quantity-${_id(item)}'),
+          initialValue: line.quantity,
+          onChanged: (value) => setState(() => line.quantity = value),
+          textAlign: TextAlign.center,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            isDense: true,
+            hintText: 'Qty',
+            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          ),
+        ),
+      ),
+    );
+    final controls = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        quantity,
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            _money(_price(item) * line.count),
+            textAlign: TextAlign.right,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Remove ${_name(item)} from ${_stockHolderName(item)}',
+          onPressed: () => setState(() => _lines.remove(line)),
+          icon: const Icon(Icons.close, size: 18),
+        ),
+      ],
     );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: LayoutBuilder(
-        builder: (context, constraints) => constraints.maxWidth < 480
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+      key: ObjectKey(line),
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 420) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    details,
+                    const SizedBox(height: 4),
+                    Align(alignment: Alignment.centerRight, child: controls),
+                  ],
+                );
+              }
+              return Row(
                 children: [
-                  item,
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(child: quantity),
-                      remove,
-                    ],
+                  Expanded(child: details),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: controls,
+                    ),
                   ),
                 ],
-              )
-            : Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: item),
-                  const SizedBox(width: 8),
-                  SizedBox(width: 100, child: quantity),
-                  remove,
-                ],
-              ),
+              );
+            },
+          ),
+          if (error != null)
+            Text(
+              error,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          if (line != _lines.last) const Divider(height: 12),
+        ],
       ),
     );
   }
 
-  double get _total => _lines.fold(0, (sum, l) {
-    final c = _choice(l.choiceId);
-    final q = int.tryParse(l.quantity.text) ?? 0;
-    return sum + (c == null ? 0 : _price(c) * q);
-  });
+  double get _total =>
+      _lines.fold(0, (sum, line) => sum + _price(line.choice) * line.count);
 
   void _studentSearchChanged(String value) {
     if (_student != null && value.trim() != '${_student!['name']}'.trim()) {
@@ -11300,10 +11351,9 @@ class _SaleDialogState extends State<_SaleDialog> {
   }
 
   Future<void> _save() async {
-    if (_saving || !_collectionReady || !_form.currentState!.validate()) return;
-    final ids = _lines.map((l) => l.choiceId).toList();
-    if (ids.toSet().length != ids.length) {
-      _errorSnack(context, 'Each item can appear only once.');
+    if (_saving ||
+        !_form.currentState!.validate() ||
+        _lines.any((line) => _quantityError(line) != null)) {
       return;
     }
     setState(() => _saving = true);
@@ -11329,12 +11379,12 @@ class _SaleDialogState extends State<_SaleDialog> {
             ? 'STORE_COLLECTION'
             : 'IMMEDIATE_RELEASE',
         'lines': _lines.map((l) {
-          final c = _choice(l.choiceId)!;
+          final c = l.choice;
           return {
             'itemId': c['itemId'],
             'consignmentId': c['id'],
             'stockHolderId': _stockHolderId(c),
-            'quantity': int.parse(l.quantity.text),
+            'quantity': l.count,
             'expectedUnitPrice': _price(c),
           };
         }).toList(),
@@ -11361,28 +11411,39 @@ class _SaleDialogState extends State<_SaleDialog> {
     final saleLines = sale['lines'] is List
         ? sale['lines']
         : _lines.map((line) {
-            final choice = _choice(line.choiceId)!;
-            final quantity = int.tryParse(line.quantity.text) ?? 0;
+            final choice = line.choice;
+            final quantity = line.count;
             final unitPrice = _price(choice);
             return {
               'itemName': _name(choice),
+              'itemId': choice['itemId'],
+              'holderId': _stockHolderId(choice),
+              'holderName': _stockHolderName(choice),
+              'locationName': choice['locationName'],
               'quantity': quantity,
               'unitPrice': unitPrice,
               'lineTotal': unitPrice * quantity,
             };
           }).toList();
+    final split =
+        widget.collectFromStore &&
+        _lines.map((line) => _stockHolderId(line.choice)).toSet().length > 1;
     return {
       ...?_result,
+      'splitCollection': split,
       'issuedAt': _result?['issuedAt'] ?? DateTime.now().toIso8601String(),
       'cashierName':
           _result?['cashierName'] ?? widget.contextData['currentUserName'],
-      'custodianName':
-          _result?['custodianName'] ??
-          (_lines.isEmpty
-              ? null
-              : _choice(_lines.first.choiceId)?['holderName']),
+      if (!split)
+        'custodianName':
+            _result?['custodianName'] ?? _stockHolderName(_lines.first.choice),
       'sale': {
         ...sale,
+        'modelType':
+            sale['modelType'] ??
+            (widget.collectFromStore
+                ? 'STORE_COLLECTION'
+                : 'IMMEDIATE_RELEASE'),
         'buyerType': sale['buyerType'] ?? _buyerType,
         'buyerName': sale['buyerName'] ?? buyerName,
         'paymentMethod': sale['paymentMethod'] ?? _payment,
@@ -11404,32 +11465,7 @@ class _SaleDialogState extends State<_SaleDialog> {
         onDone: () => Navigator.pop(context, true),
       );
     }
-    if (!_collectionReady) {
-      return AlertDialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        title: const Text('Sell for later collection'),
-        content: SizedBox(
-          width: 560,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _collectionHolderPicker(),
-              const SizedBox(height: 16),
-              const Text(
-                'Choose the stock holder to see their available items and continue the sale.',
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-        ],
-      );
-    }
+    final compact = MediaQuery.sizeOf(context).width < 520;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(
@@ -11446,10 +11482,8 @@ class _SaleDialogState extends State<_SaleDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (widget.collectFromStore) ...[
-                  _collectionHolderPicker(),
-                  const SizedBox(height: 16),
-                ],
+                _itemPicker(),
+                const Divider(height: 28),
                 DropdownButtonFormField<String>(
                   key: const ValueKey('shop-buyer-type'),
                   value: _buyerType,
@@ -11610,19 +11644,6 @@ class _SaleDialogState extends State<_SaleDialog> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 16),
-                const Text(
-                  'Items',
-                  style: TextStyle(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 6),
-                for (var index = 0; index < _lines.length; index++)
-                  _saleItemLine(index),
-                TextButton.icon(
-                  onPressed: () => setState(() => _lines.add(_SaleLineDraft())),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add another item'),
-                ),
                 const Divider(height: 28),
                 SegmentedButton<String>(
                   segments: const [
@@ -11651,28 +11672,41 @@ class _SaleDialogState extends State<_SaleDialog> {
                     validator: _required,
                   ),
                 ],
-                const SizedBox(height: 16),
-                ShopReviewSummary(label: 'Sale total', value: _money(_total)),
-                if (widget.collectFromStore)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      'Payment reserves the selected goods with ${_stockHolderName(_itemChoices.first)} until pickup.',
-                      style: const TextStyle(color: AppColors.muted),
-                    ),
-                  ),
+                if (!compact) ...[
+                  const SizedBox(height: 16),
+                  ShopReviewSummary(label: 'Sale total', value: _money(_total)),
+                ],
               ],
             ),
           ),
         ),
       ),
       actions: [
+        if (compact)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Sale total'),
+              Text(
+                _money(_total),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 18,
+                ),
+              ),
+            ],
+          ),
         TextButton(
           onPressed: _saving ? null : () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: _saving || !_collectionReady ? null : _save,
+          onPressed:
+              _saving ||
+                  _lines.isEmpty ||
+                  _lines.any((line) => _quantityError(line) != null)
+              ? null
+              : _save,
           child: Text(
             _saving
                 ? 'Saving…'
@@ -11711,7 +11745,6 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
   ShopJson get _sale => widget.receipt['sale'] is Map
       ? Map<String, dynamic>.from(widget.receipt['sale'] as Map)
       : <String, dynamic>{};
-  List<ShopJson> get _lines => groupShopReceiptLines(_maps(_sale['lines']));
   String get _reference => '${widget.receipt['reference'] ?? 'SHOP-RECEIPT'}';
   String get _fileName =>
       '${_reference.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-')}.pdf';
@@ -11761,8 +11794,18 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
     final paymentLabel = paymentMethod == 'MOMO'
         ? 'Mobile Money${paymentReference.isEmpty ? '' : ' · $paymentReference'}'
         : _status(paymentMethod);
+    final compact = MediaQuery.sizeOf(context).width < 580;
     return AlertDialog(
-      titlePadding: const EdgeInsets.fromLTRB(24, 20, 12, 12),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 40,
+        vertical: 24,
+      ),
+      contentPadding: compact
+          ? const EdgeInsets.all(12)
+          : const EdgeInsets.fromLTRB(24, 20, 24, 24),
+      titlePadding: compact
+          ? const EdgeInsets.fromLTRB(16, 10, 8, 0)
+          : const EdgeInsets.fromLTRB(24, 20, 12, 12),
       title: Row(
         children: [
           const Icon(Icons.check_circle, color: AppColors.green),
@@ -11776,7 +11819,7 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
         child: SingleChildScrollView(
           child: Container(
             key: const ValueKey('shop-receipt-preview'),
-            padding: const EdgeInsets.all(22),
+            padding: EdgeInsets.all(compact ? 12 : 22),
             decoration: BoxDecoration(
               color: Colors.white,
               border: Border.all(color: AppColors.border),
@@ -11785,38 +11828,44 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 12,
+                  runSpacing: 8,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.schoolName,
-                            style: const TextStyle(
-                              color: AppColors.navy,
-                              fontSize: 20,
-                              fontWeight: FontWeight.w900,
-                            ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.schoolName,
+                          style: const TextStyle(
+                            color: AppColors.navy,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
                           ),
-                          const Text(
-                            'SCHOOL SHOP RECEIPT',
-                            style: TextStyle(
-                              color: AppColors.green,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.1,
-                            ),
+                        ),
+                        const Text(
+                          'SCHOOL SHOP RECEIPT',
+                          style: TextStyle(
+                            color: AppColors.green,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.1,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                     _ReceiptStatusPill(shopReceiptStatusLabel(widget.receipt)),
                   ],
                 ),
-                const Divider(height: 30),
-                _ReceiptDetail(label: 'Receipt number', value: _reference),
+                Divider(height: compact ? 18 : 30),
+                if (compact)
+                  SelectableText(
+                    _reference,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  )
+                else
+                  _ReceiptDetail(label: 'Receipt number', value: _reference),
                 _ReceiptDetail(
                   label: 'Date',
                   value:
@@ -11833,7 +11882,7 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
                   value:
                       '${widget.receipt['cashierName'] ?? _sale['processedByName'] ?? 'School shop'}',
                 ),
-                const SizedBox(height: 18),
+                SizedBox(height: compact ? 8 : 18),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -11879,57 +11928,96 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
                     ],
                   ),
                 ),
-                for (final line in _lines)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(color: AppColors.border),
+                for (final section in shopReceiptSections(widget.receipt)) ...[
+                  if (section.heading != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 14, 10, 4),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            section.heading!,
+                            style: const TextStyle(
+                              color: AppColors.navy,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (section.status != null)
+                            Text(
+                              section.status!,
+                              style: const TextStyle(
+                                color: AppColors.green,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${line['itemName'] ?? 'Item'}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
+                  for (final line in section.lines)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 10,
+                      ),
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: AppColors.border),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${line['itemName'] ?? 'Item'}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                '${_money(line['unitPrice'])} each',
-                                style: const TextStyle(
-                                  color: AppColors.muted,
-                                  fontSize: 12,
+                                if (shopReceiptLineRefund(line).isNotEmpty)
+                                  Text(
+                                    shopReceiptLineRefund(line),
+                                    style: const TextStyle(
+                                      color: AppColors.green,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                Text(
+                                  '${_money(line['unitPrice'])} each',
+                                  style: const TextStyle(
+                                    color: AppColors.muted,
+                                    fontSize: 12,
+                                  ),
                                 ),
+                              ],
+                            ),
+                          ),
+                          SizedBox(
+                            width: 45,
+                            child: Text(
+                              '${line['quantity'] ?? 0}',
+                              textAlign: TextAlign.right,
+                            ),
+                          ),
+                          SizedBox(
+                            width: 100,
+                            child: Text(
+                              _money(line['lineTotal']),
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
                               ),
-                            ],
+                            ),
                           ),
-                        ),
-                        SizedBox(
-                          width: 45,
-                          child: Text(
-                            '${line['quantity'] ?? 0}',
-                            textAlign: TextAlign.right,
-                          ),
-                        ),
-                        SizedBox(
-                          width: 100,
-                          child: Text(
-                            _money(line['lineTotal']),
-                            textAlign: TextAlign.right,
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
+                ],
                 Padding(
                   padding: const EdgeInsets.only(top: 16),
                   child: Row(
@@ -11943,13 +12031,16 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
                         ),
                       ),
                       const SizedBox(width: 18),
-                      Text(
-                        _money(_sale['totalAmount']),
-                        key: const ValueKey('shop-receipt-total'),
-                        style: const TextStyle(
-                          color: AppColors.navy,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w900,
+                      Flexible(
+                        child: Text(
+                          _money(_sale['totalAmount']),
+                          key: const ValueKey('shop-receipt-total'),
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                            color: AppColors.navy,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
                       ),
                     ],
@@ -12003,7 +12094,9 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
                           ),
                         ),
                         Text(
-                          'Present this receipt and token to ${widget.receipt['custodianName'] ?? 'the store'} to collect the items.',
+                          widget.receipt['splitCollection'] == true
+                              ? 'Show this token to each seller to collect your items.'
+                              : 'Present this receipt and token to ${widget.receipt['custodianName'] ?? 'the store'} to collect the items.',
                           textAlign: TextAlign.center,
                           style: const TextStyle(color: AppColors.muted),
                         ),
@@ -12021,26 +12114,49 @@ class _ShopReceiptDialogState extends State<_ShopReceiptDialog> {
       actionsOverflowAlignment: OverflowBarAlignment.end,
       actions: [
         ...widget.additionalActions,
-        OutlinedButton.icon(
-          key: const ValueKey('shop-share-receipt'),
-          onPressed: _working == null ? () => _runReceiptAction('share') : null,
-          icon: const Icon(Icons.ios_share_outlined),
-          label: const Text('Share'),
-        ),
-        OutlinedButton.icon(
-          key: const ValueKey('shop-download-receipt'),
-          onPressed: _working == null
-              ? () => _runReceiptAction('download')
-              : null,
-          icon: const Icon(Icons.download_outlined),
-          label: const Text('Download PDF'),
-        ),
-        OutlinedButton.icon(
-          key: const ValueKey('shop-print-receipt'),
-          onPressed: _working == null ? () => _runReceiptAction('print') : null,
-          icon: const Icon(Icons.print_outlined),
-          label: const Text('Print'),
-        ),
+        if (compact)
+          PopupMenuButton<String>(
+            tooltip: 'Receipt options',
+            enabled: _working == null,
+            onSelected: _runReceiptAction,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'download', child: Text('Download PDF')),
+              PopupMenuItem(value: 'print', child: Text('Print')),
+              PopupMenuItem(value: 'share', child: Text('Share')),
+            ],
+            icon: const ExcludeSemantics(
+              child: Text(
+                'Receipt options',
+                style: TextStyle(color: AppColors.green),
+              ),
+            ),
+          )
+        else ...[
+          OutlinedButton.icon(
+            key: const ValueKey('shop-share-receipt'),
+            onPressed: _working == null
+                ? () => _runReceiptAction('share')
+                : null,
+            icon: const Icon(Icons.ios_share_outlined),
+            label: const Text('Share'),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('shop-download-receipt'),
+            onPressed: _working == null
+                ? () => _runReceiptAction('download')
+                : null,
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('Download PDF'),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('shop-print-receipt'),
+            onPressed: _working == null
+                ? () => _runReceiptAction('print')
+                : null,
+            icon: const Icon(Icons.print_outlined),
+            label: const Text('Print'),
+          ),
+        ],
         FilledButton(
           onPressed: _working == null ? widget.onDone : null,
           child: Text(_working == null ? 'Done' : 'Preparing…'),
@@ -12061,12 +12177,13 @@ class _ReceiptDetail extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 120,
+        Flexible(
+          flex: 2,
           child: Text(label, style: const TextStyle(color: AppColors.muted)),
         ),
         const SizedBox(width: 12),
         Expanded(
+          flex: 3,
           child: SelectableText(
             value,
             textAlign: TextAlign.right,
@@ -12152,28 +12269,6 @@ class _BuyerSuggestions extends StatelessWidget {
   );
 }
 
-class _SaleStockFacts extends StatelessWidget {
-  const _SaleStockFacts({
-    super.key,
-    required this.available,
-    required this.unitPrice,
-  });
-
-  final int available;
-  final String unitPrice;
-
-  @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 16,
-    runSpacing: 2,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      ShopReviewText(value: '$available', suffix: ' available', valueSize: 16),
-      ShopReviewText(value: unitPrice, suffix: ' each', valueSize: 16),
-    ],
-  );
-}
-
 class _ItemSuggestions extends StatelessWidget {
   const _ItemSuggestions({
     super.key,
@@ -12248,23 +12343,16 @@ class _ItemSuggestions extends StatelessWidget {
                     color: AppColors.navy,
                   ),
                 ),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+                subtitle: Wrap(
+                  spacing: 12,
+                  runSpacing: 2,
                   children: [
-                    const SizedBox(height: 3),
-                    _SaleStockFacts(
-                      available: availableOf(item),
-                      unitPrice: _money(item['sellingPrice']),
-                    ),
-                    const SizedBox(height: 3),
                     Text(
                       detailOf(item),
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
-                      ),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
+                    Text('${availableOf(item)} available'),
+                    Text('${_money(item['sellingPrice'])} each'),
                   ],
                 ),
                 onTap: () => onSelected(item),

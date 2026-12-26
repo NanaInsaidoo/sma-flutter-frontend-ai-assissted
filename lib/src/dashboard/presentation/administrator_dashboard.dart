@@ -24,6 +24,7 @@ import '../../assessments/presentation/evaluation_management_screen.dart';
 import '../../classes/presentation/grade_streams_screen.dart';
 import '../../classes/presentation/teacher_classes_screen.dart';
 import '../../expenses/presentation/expenses_screen.dart';
+import '../../expenses/presentation/transactions_screen.dart';
 import '../../fees/presentation/fee_management_screen.dart';
 import '../../fees/data/fee_api_client.dart';
 import '../../fees/domain/fee_models.dart' hide FeeSummary;
@@ -76,6 +77,8 @@ enum _SchoolAdminPage {
   fees,
   shop,
   expenses,
+  transactions,
+  transactionAccounts,
   incidents,
   reports,
   calendar,
@@ -106,6 +109,7 @@ _SchoolAdminPage _schoolAdminPageFromName(String? value) {
     'fees' => _SchoolAdminPage.fees,
     'shop' => _SchoolAdminPage.shop,
     'expenses' => _SchoolAdminPage.expenses,
+    'transactions' => _SchoolAdminPage.transactions,
     'audit' => _SchoolAdminPage.auditActivity,
     'incidents' => _SchoolAdminPage.incidents,
     'reports' => _SchoolAdminPage.reports,
@@ -171,6 +175,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   bool _openRecordPaymentOnNextFees = false;
   String? _recordPaymentStudentId;
   bool _openNewRequisitionOnNextExpenses = false;
+  int? _recordToOpenId;
   bool _openAddEventOnNextCalendar = false;
   bool _openAddStaffOnNextStaff = false;
   bool _openFeeStructureOnNextFees = false;
@@ -207,6 +212,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   void didUpdateWidget(covariant AdministratorDashboard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialPage != oldWidget.initialPage) {
+      _recordToOpenId = null;
       _selectedPage = _schoolAdminPageFromName(widget.initialPage);
       if (_selectedPage == _SchoolAdminPage.approvals) {
         _approvalInbox = _loadApprovalInbox();
@@ -214,6 +220,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     }
     if (!_availableRoles.contains(_activeRole)) {
       _activeRole = _initialRole();
+      _recordToOpenId = null;
       _selectedPage = _SchoolAdminPage.dashboard;
       _dashboard = _loadDashboard();
       _feeWorkflowSummary = _loadFeeWorkflowSummary();
@@ -254,6 +261,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     if (role == _activeRole) return;
     setState(() {
       _activeRole = role;
+      _recordToOpenId = null;
       _selectedPage = _SchoolAdminPage.dashboard;
       _dashboard = _loadDashboard();
       _feeWorkflowSummary = _loadFeeWorkflowSummary();
@@ -457,7 +465,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     );
   }
 
-  void _selectPage(_SchoolAdminPage page) {
+  void _selectPage(_SchoolAdminPage page, {int? recordId}) {
     if (_isTeachingRole(_activeRole) &&
         (page == _SchoolAdminPage.assessments ||
             page == _SchoolAdminPage.evaluations)) {
@@ -480,6 +488,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
       _focusStudentSearchOnNextStudents = false;
       _studentProfileToOpenId = null;
       _openNewRequisitionOnNextExpenses = false;
+      _recordToOpenId = recordId;
       _assessmentStreamId = null;
       _evaluationStreamId = null;
       _evaluationStreamName = null;
@@ -646,6 +655,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
 
   void _openRecordExpense() {
     setState(() {
+      _recordToOpenId = null;
       _openNewRequisitionOnNextExpenses = true;
       _selectedPage = _SchoolAdminPage.expenses;
     });
@@ -737,6 +747,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                         selectedPage: _selectedPage,
                         pageReloadRevision: _pageReloadRevision,
                         onSelectPage: _selectPage,
+                        recordToOpenId: _recordToOpenId,
                         assessmentStreamId: _assessmentStreamId,
                         evaluationStreamId: _evaluationStreamId,
                         evaluationStreamName: _evaluationStreamName,
@@ -834,6 +845,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                 selectedPage: _selectedPage,
                 pageReloadRevision: _pageReloadRevision,
                 onSelectPage: _selectPage,
+                recordToOpenId: _recordToOpenId,
                 assessmentStreamId: _assessmentStreamId,
                 evaluationStreamId: _evaluationStreamId,
                 evaluationStreamName: _evaluationStreamName,
@@ -931,6 +943,7 @@ class _DashboardBody extends StatelessWidget {
     required this.selectedPage,
     required this.pageReloadRevision,
     required this.onSelectPage,
+    required this.recordToOpenId,
     this.assessmentStreamId,
     this.evaluationStreamId,
     this.evaluationStreamName,
@@ -983,7 +996,8 @@ class _DashboardBody extends StatelessWidget {
   final bool showMenu;
   final _SchoolAdminPage selectedPage;
   final int pageReloadRevision;
-  final ValueChanged<_SchoolAdminPage> onSelectPage;
+  final void Function(_SchoolAdminPage, {int? recordId}) onSelectPage;
+  final int? recordToOpenId;
   final int? assessmentStreamId;
   final int? evaluationStreamId;
   final String? evaluationStreamName;
@@ -1044,6 +1058,55 @@ class _DashboardBody extends StatelessWidget {
               notifications: notifications,
               onNotifications: onOpenNotifications,
             ),
+            if (selectedPage == _SchoolAdminPage.dashboard)
+              FutureBuilder<ApprovalInbox?>(
+                future: approvalInbox,
+                builder: (context, inbox) {
+                  final data = inbox.data;
+                  if (data == null) return const SizedBox.shrink();
+                  bool isRequisition(ApprovalItem item) =>
+                      item.type == 'FINANCE_REQUISITION' && item.entityId > 0;
+                  void open(int id) =>
+                      onSelectPage(_SchoolAdminPage.expenses, recordId: id);
+                  final notices = [
+                    for (final item in data.myRequests)
+                      if (isRequisition(item) &&
+                          item.status == 'CHANGE_DISPUTED')
+                        RequisitionChangeNotice.discrepancy(
+                          key: ValueKey('change-discrepancy-${item.entityId}'),
+                          reference: item.subtitle.split(' · ').first,
+                          title: item.title,
+                          onOpen: () => open(item.entityId),
+                        ),
+                    for (final item in data.myApprovals)
+                      if (isRequisition(item) &&
+                          item.status == 'AWAITING_CHANGE_CONFIRMATION')
+                        RequisitionChangeNotice.returned(
+                          key: ValueKey('change-returned-${item.entityId}'),
+                          reference: item.subtitle.split(' · ').first,
+                          title: item.title,
+                          amount: num.tryParse(
+                            item.detailSections
+                                    .expand((section) => section.entries)
+                                    .map((entry) => entry.fieldValue('Change'))
+                                    .whereType<String>()
+                                    .firstOrNull ??
+                                '',
+                          ),
+                          onOpen: () => open(item.entityId),
+                        ),
+                  ];
+                  if (notices.isEmpty) return const SizedBox.shrink();
+                  return ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .3,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(children: notices),
+                    ),
+                  );
+                },
+              ),
             if (showNotice)
               _GlobalFinanceWorkflowBanner(
                 summary: summary,
@@ -1103,8 +1166,26 @@ class _DashboardBody extends StatelessWidget {
             onSelectPage(_SchoolAdminPage.incidents);
           } else if (item.sourcePage == 'shop') {
             onSelectPage(_SchoolAdminPage.shop);
+          } else if (item.sourcePage == 'transactionAccounts') {
+            onSelectPage(
+              _SchoolAdminPage.transactionAccounts,
+              recordId: item.entityId,
+            );
+          } else if (item.sourcePage == 'transactions') {
+            onSelectPage(
+              _SchoolAdminPage.transactions,
+              recordId: item.entityId,
+            );
           } else if (item.sourcePage == 'expenses') {
-            onSelectPage(_SchoolAdminPage.expenses);
+            onSelectPage(
+              _SchoolAdminPage.expenses,
+              recordId:
+                  item.type == 'FINANCE_REQUISITION' &&
+                      item.pending &&
+                      item.entityId > 0
+                  ? item.entityId
+                  : null,
+            );
           } else if (item.sourcePage == 'assessments') {
             onSelectPage(_SchoolAdminPage.assessments);
           } else if (item.sourcePage == 'evaluations') {
@@ -1297,6 +1378,20 @@ class _DashboardBody extends StatelessWidget {
       );
     }
 
+    if (selectedPage == _SchoolAdminPage.transactions ||
+        selectedPage == _SchoolAdminPage.transactionAccounts) {
+      final accounts = selectedPage == _SchoolAdminPage.transactionAccounts;
+      return TransactionsScreen(
+        key: ValueKey(selectedPage),
+        schoolId: schoolId,
+        accessToken: accessToken,
+        onRefreshAccessToken: onRefreshAccessToken,
+        initialMovementId: accounts ? null : recordToOpenId,
+        initialAccountId: accounts ? recordToOpenId : null,
+        onChanged: onFeeWorkflowChanged,
+      );
+    }
+
     if (selectedPage == _SchoolAdminPage.expenses) {
       return ExpensesScreen(
         customSchoolId: schoolId,
@@ -1308,6 +1403,7 @@ class _DashboardBody extends StatelessWidget {
         currentUserId: userId,
         role: role,
         openNewRequisitionOnLoad: openNewRequisitionOnNextExpenses,
+        initialRequisitionId: recordToOpenId,
         onNewRequisitionRequestConsumed: onNewRequisitionRequestConsumed,
       );
     }
@@ -3684,45 +3780,86 @@ class _SchoolCalendarPageState extends State<_SchoolCalendarPage> {
     return DateTime(_visibleMonth.year, _visibleMonth.month);
   }
 
-  Future<void> _addEvent({DateTime? initialDate}) async {
-    try {
-      final types = await widget.repository.getCalendarEventTypes();
-      if (!mounted) return;
-      if (types.isEmpty) {
-        _showMessage('Event types could not be loaded.');
-        return;
-      }
-      final payload = await showGeneralDialog<CalendarEventPayload>(
-        context: context,
-        barrierDismissible: false,
-        barrierLabel: 'Close event editor',
-        barrierColor: Colors.black.withValues(alpha: .45),
-        transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (context, animation, secondaryAnimation) => Align(
-          alignment: Alignment.centerRight,
-          child: _CalendarEventEditor(
-            eventTypes: types,
-            initialDate: initialDate ?? _defaultEventDate(),
-            academicTermId: widget.data.academicTermId,
-          ),
-        ),
-        transitionBuilder: (context, animation, secondaryAnimation, child) =>
-            SlideTransition(
-              position:
-                  Tween<Offset>(
-                    begin: const Offset(1, 0),
-                    end: Offset.zero,
-                  ).animate(
-                    CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    ),
+  Future<CalendarEventPayload?> _openEventEditor({
+    SchoolEvent? event,
+    DateTime? initialDate,
+  }) {
+    final types = widget.repository.getCalendarEventTypes();
+    final date = initialDate ?? _defaultEventDate();
+    return showGeneralDialog<CalendarEventPayload>(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: 'Close event editor',
+      barrierColor: Colors.black.withValues(alpha: .45),
+      transitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (context, animation, secondaryAnimation) => Align(
+        alignment: Alignment.centerRight,
+        child: FutureBuilder<List<CalendarEventType>>(
+          future: types,
+          builder: (context, snapshot) {
+            final options = snapshot.data;
+            if (options != null && options.isNotEmpty) {
+              return _CalendarEventEditor(
+                event: event,
+                eventTypes: options,
+                initialDate: date,
+                academicTermId:
+                    event?.academicTermId ?? widget.data.academicTermId,
+              );
+            }
+            final loading = snapshot.connectionState != ConnectionState.done;
+            return Material(
+              color: Colors.white,
+              child: SizedBox(
+                width: 440,
+                child: SafeArea(
+                  child: Column(
+                    children: [
+                      ListTile(
+                        title: Text(
+                          event == null
+                              ? 'Add calendar event'
+                              : 'Edit calendar event',
+                        ),
+                        trailing: const CloseButton(),
+                      ),
+                      Expanded(
+                        child: Center(
+                          child: loading
+                              ? const CircularProgressIndicator(
+                                  semanticsLabel: 'Loading event types',
+                                )
+                              : const Text('Event types could not be loaded.'),
+                        ),
+                      ),
+                    ],
                   ),
-              child: child,
-            ),
-      );
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      transitionBuilder: (context, animation, secondaryAnimation, child) =>
+          SlideTransition(
+            position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
+                .animate(
+                  CurvedAnimation(
+                    parent: animation,
+                    curve: Curves.easeOutCubic,
+                  ),
+                ),
+            child: child,
+          ),
+    );
+  }
+
+  Future<void> _addEvent({DateTime? initialDate}) async {
+    if (_eventActionBusy) return;
+    setState(() => _eventActionBusy = true);
+    try {
+      final payload = await _openEventEditor(initialDate: initialDate);
       if (payload == null || !mounted) return;
-      setState(() => _eventActionBusy = true);
       await widget.repository.createCalendarEvent(
         schoolId: widget.schoolId,
         event: payload,
@@ -3784,44 +3921,11 @@ class _SchoolCalendarPageState extends State<_SchoolCalendarPage> {
       _showMessage('This event cannot be edited because it has no event ID.');
       return;
     }
+    if (_eventActionBusy) return;
+    setState(() => _eventActionBusy = true);
     try {
-      final types = await widget.repository.getCalendarEventTypes();
-      if (!mounted) return;
-      if (types.isEmpty) {
-        _showMessage('Event types could not be loaded.');
-        return;
-      }
-      final payload = await showGeneralDialog<CalendarEventPayload>(
-        context: context,
-        barrierDismissible: false,
-        barrierLabel: 'Close event editor',
-        barrierColor: Colors.black.withValues(alpha: .45),
-        transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (context, animation, secondaryAnimation) => Align(
-          alignment: Alignment.centerRight,
-          child: _CalendarEventEditor(
-            event: event,
-            eventTypes: types,
-            academicTermId: event.academicTermId ?? widget.data.academicTermId,
-          ),
-        ),
-        transitionBuilder: (context, animation, secondaryAnimation, child) =>
-            SlideTransition(
-              position:
-                  Tween<Offset>(
-                    begin: const Offset(1, 0),
-                    end: Offset.zero,
-                  ).animate(
-                    CurvedAnimation(
-                      parent: animation,
-                      curve: Curves.easeOutCubic,
-                    ),
-                  ),
-              child: child,
-            ),
-      );
+      final payload = await _openEventEditor(event: event);
       if (payload == null || !mounted) return;
-      setState(() => _eventActionBusy = true);
       await widget.repository.updateCalendarEvent(
         schoolId: widget.schoolId,
         eventId: event.id!.trim(),
@@ -7024,6 +7128,8 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
       _SchoolAdminPage.fees,
       _SchoolAdminPage.shop,
       _SchoolAdminPage.expenses,
+      _SchoolAdminPage.transactions,
+      _SchoolAdminPage.transactionAccounts,
     }.contains(page)) {
       return _SidebarSectionId.finance;
     }
@@ -7247,6 +7353,19 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                   : 'Expenses & Petty Cash',
               page: _SchoolAdminPage.expenses,
             ),
+            if (const {
+              'ADMIN',
+              'ADMINISTRATOR',
+              'SUPER_ADMIN',
+              'BURSAR',
+              'HEADMASTER',
+              'HEAD_TEACHER',
+            }.contains(role?.trim().toUpperCase()))
+              _navButton(
+                icon: Icons.swap_horiz_rounded,
+                label: 'Transactions',
+                page: _SchoolAdminPage.transactions,
+              ),
           ],
         ),
         _SidebarSection(

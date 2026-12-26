@@ -119,6 +119,66 @@ void main() {
     },
   );
 
+  testWidgets(
+    'pop-up searches a long list and keeps the selected approver on dismissal',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      int? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => ApproverFormField<int>(
+                openInPopup: true,
+                options: [
+                  for (var id = 1; id <= 100; id++)
+                    ApproverOption(
+                      value: id,
+                      name: 'Staff member $id',
+                      role: id == 99 ? 'HEAD_TEACHER' : 'ADMINISTRATOR',
+                    ),
+                ],
+                value: selected,
+                onChanged: (value) => setState(() => selected = value),
+              ),
+            ),
+          ),
+        ),
+      );
+      final search = find.byKey(const Key('approver-picker-search'));
+      await tester.tap(find.text('Choose approver'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(search.hitTestable(), findsOneWidget);
+      await tester.enterText(search, 'mEmBer 100');
+      await tester.pumpAndSettle();
+      expect(find.text('Staff member 100'), findsOneWidget);
+      await tester.enterText(search, 'head teacher');
+      await tester.pumpAndSettle();
+      expect(find.text('Staff member 100'), findsNothing);
+      await tester.tap(find.text('Staff member 99'));
+      await tester.pumpAndSettle();
+      expect(selected, 99);
+      expect(search, findsNothing);
+      await tester.tap(find.text('Staff member 99 · Head teacher'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      await tester.tap(find.byTooltip('Close approver picker'));
+      await tester.pumpAndSettle();
+      expect(selected, 99);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('single approver field follows a reset from the parent', (
     tester,
   ) async {

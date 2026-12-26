@@ -18,6 +18,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    var reversalLoads = 0;
     final api = FeeApiClient(
       accessToken: 'token',
       client: MockClient((request) async {
@@ -30,6 +31,7 @@ void main() {
             200,
           );
         }
+        reversalLoads++;
         return http.Response(
           jsonEncode([
             {
@@ -76,6 +78,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ama Serwaa Ofori'));
     await tester.pumpAndSettle();
+    expect(reversalLoads, 1);
   }
 
   testWidgets('requester sees requester actions but not approval actions', (

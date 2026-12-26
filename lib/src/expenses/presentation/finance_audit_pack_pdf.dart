@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -16,14 +15,19 @@ class FinanceAuditSection {
 }
 
 Future<Uint8List> buildFinanceAuditPackPdf({
+  required String title,
   required String schoolId,
   required String termLabel,
   required String generatedBy,
   required DateTime generatedAt,
   required List<FinanceAuditSection> sections,
 }) async {
+  final regular = await rootBundle.load(
+    'assets/report_fonts/NotoSans-Regular.ttf',
+  );
+  final bold = await rootBundle.load('assets/report_fonts/NotoSans-Bold.ttf');
   final document = pw.Document(
-    title: 'Expenses and Petty Cash Audit Pack',
+    title: title,
     author: generatedBy,
     subject: '$schoolId - $termLabel',
   );
@@ -37,9 +41,12 @@ Future<Uint8List> buildFinanceAuditPackPdf({
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4.landscape,
       margin: const pw.EdgeInsets.all(28),
+      maxPages:
+          20 +
+          sections.fold(0, (count, section) => count + section.rows.length),
       theme: pw.ThemeData.withFont(
-        base: pw.Font.helvetica(),
-        bold: pw.Font.helveticaBold(),
+        base: pw.Font.ttf(regular),
+        bold: pw.Font.ttf(bold),
       ),
       header: (context) => context.pageNumber == 1
           ? pw.SizedBox.shrink()
@@ -52,7 +59,7 @@ Future<Uint8List> buildFinanceAuditPackPdf({
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Text(
-                    'EXPENSES AND PETTY CASH AUDIT PACK',
+                    title,
                     style: pw.TextStyle(
                       color: teal,
                       fontSize: 8,
@@ -81,7 +88,7 @@ Future<Uint8List> buildFinanceAuditPackPdf({
       ),
       build: (_) => [
         pw.Text(
-          'Expenses & Petty Cash',
+          title,
           style: pw.TextStyle(
             color: navy,
             fontSize: 24,
@@ -90,7 +97,7 @@ Future<Uint8List> buildFinanceAuditPackPdf({
         ),
         pw.SizedBox(height: 4),
         pw.Text(
-          'AUDIT PACK',
+          'Expenses & Petty Cash',
           style: pw.TextStyle(
             color: teal,
             fontSize: 10,
@@ -115,20 +122,22 @@ Future<Uint8List> buildFinanceAuditPackPdf({
           ),
         ),
         pw.SizedBox(height: 10),
-        pw.Text(
-          'This pack reports the records held in the finance workspace. Long receipt references show their final 8 characters; the CSV retains the full reference. Receipt files remain securely linked to their expense records and are not embedded in this PDF.',
-          style: pw.TextStyle(color: muted, fontSize: 8),
-        ),
+        if (sections.any((section) => section.headers.contains('Receipt')))
+          pw.Text(
+            'Long receipt references show the last eight characters. The CSV includes the full references.',
+            style: pw.TextStyle(color: muted, fontSize: 8),
+          ),
         for (final section in sections) ...[
           pw.SizedBox(height: 18),
-          pw.Text(
-            _pdfText(section.title),
-            style: pw.TextStyle(
-              color: navy,
-              fontSize: 14,
-              fontWeight: pw.FontWeight.bold,
+          if (section.title != title)
+            pw.Text(
+              _pdfText(section.title),
+              style: pw.TextStyle(
+                color: navy,
+                fontSize: 14,
+                fontWeight: pw.FontWeight.bold,
+              ),
             ),
-          ),
           pw.SizedBox(height: 7),
           if (section.rows.isEmpty)
             pw.Container(
@@ -144,24 +153,12 @@ Future<Uint8List> buildFinanceAuditPackPdf({
               ),
             )
           else
-            pw.TableHelper.fromTextArray(
-              headers: section.headers.map(_pdfText).toList(),
-              data: section.rows
-                  .map((row) => row.map(_pdfText).toList())
-                  .toList(),
-              border: pw.TableBorder.all(color: border, width: .5),
-              headerDecoration: pw.BoxDecoration(color: soft),
-              headerStyle: pw.TextStyle(
-                color: teal,
-                fontSize: 7,
-                fontWeight: pw.FontWeight.bold,
-              ),
-              cellStyle: pw.TextStyle(color: navy, fontSize: 6.5),
-              cellPadding: const pw.EdgeInsets.symmetric(
-                horizontal: 4,
-                vertical: 4,
-              ),
-              cellAlignment: pw.Alignment.centerLeft,
+            ..._reportTable(
+              section,
+              border: border,
+              soft: soft,
+              teal: teal,
+              navy: navy,
             ),
         ],
       ],
@@ -169,6 +166,56 @@ Future<Uint8List> buildFinanceAuditPackPdf({
   );
 
   return document.save();
+}
+
+List<pw.Widget> _reportTable(
+  FinanceAuditSection section, {
+  required PdfColor border,
+  required PdfColor soft,
+  required PdfColor teal,
+  required PdfColor navy,
+}) {
+  // A PDF table row must fit on one page. Long notes can span pages below it.
+  final details = <pw.Widget>[];
+  final rows = <List<String>>[];
+  for (final row in section.rows) {
+    final cells = row.map(_pdfText).toList();
+    for (final (index, value) in cells.indexed) {
+      if (value.length <= 300 && '\n'.allMatches(value).length < 5) continue;
+      final heading = section.headers[index];
+      details.addAll([
+        pw.SizedBox(height: 10),
+        pw.Text(
+          '${row[1]} · $heading',
+          style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
+        ),
+        pw.Text(
+          value,
+          overflow: pw.TextOverflow.span,
+          style: const pw.TextStyle(fontSize: 10),
+        ),
+      ]);
+      cells[index] = 'See details below';
+    }
+    rows.add(cells);
+  }
+  return [
+    pw.TableHelper.fromTextArray(
+      headers: section.headers.map(_pdfText).toList(),
+      data: rows,
+      border: pw.TableBorder.all(color: border, width: .5),
+      headerDecoration: pw.BoxDecoration(color: soft),
+      headerStyle: pw.TextStyle(
+        color: teal,
+        fontSize: 8,
+        fontWeight: pw.FontWeight.bold,
+      ),
+      cellStyle: pw.TextStyle(color: navy, fontSize: 8),
+      cellPadding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      cellAlignment: pw.Alignment.centerLeft,
+    ),
+    ...details,
+  ];
 }
 
 pw.Widget _meta(String label, String value, PdfColor navy, PdfColor muted) {
@@ -203,8 +250,4 @@ String _dateTime(DateTime value) {
   return '${two(value.day)}/${two(value.month)}/${value.year} ${two(value.hour)}:${two(value.minute)}';
 }
 
-String _pdfText(String value) => value
-    .replaceAll('GH\u00A2', 'GHS ')
-    .replaceAll('\u00B7', '-')
-    .replaceAll(RegExp(r'[^\x20-\x7E]'), ' ')
-    .trim();
+String _pdfText(String value) => value.replaceAll('GH\u00A2', 'GHS ').trim();

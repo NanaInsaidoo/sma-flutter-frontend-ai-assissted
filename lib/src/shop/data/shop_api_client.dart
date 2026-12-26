@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
+import '../../expenses/data/finance_api_client.dart';
 
 typedef ShopJson = Map<String, dynamic>;
 
@@ -17,6 +18,11 @@ class ShopApiClient {
   String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
+  FinanceApiClient get refundFinanceApi => FinanceApiClient(
+    accessToken: accessToken,
+    onRefreshAccessToken: onRefreshAccessToken,
+    client: _client,
+  );
   String get _base =>
       '${ApiConfig.baseUrl}/api/schools/${Uri.encodeComponent(schoolId)}/shop';
 
@@ -295,11 +301,16 @@ class ShopApiClient {
 
   Future<ShopJson> issueReceipt(ShopJson body) async =>
       Map<String, dynamic>.from(await _send('POST', '/receipts', body: body));
-  Future<List<ShopJson>> receipts({String? status, String? query}) async {
+  Future<List<ShopJson>> receipts({
+    String? status,
+    String? query,
+    bool forRelease = false,
+  }) async {
     final q = Uri(
       queryParameters: {
         if (status?.isNotEmpty == true) 'status': status,
         if (query?.isNotEmpty == true) 'q': query,
+        if (forRelease) 'forRelease': 'true',
       },
     ).query;
     return (await _send('GET', '/receipts${q.isEmpty ? '' : '?$q'}') as List)

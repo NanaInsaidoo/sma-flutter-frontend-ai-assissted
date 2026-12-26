@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -15,6 +16,7 @@ void main() {
         final row = <String, dynamic>{
           'id': 70,
           'receiptReference': 'SHOP-TEST-70',
+          'requisitionCode': 'REQ-SHOP-70',
           'buyerName': 'Frank Owusu',
           'approverName': 'Julis Attaka',
           'refundAmount': 9,
@@ -22,6 +24,7 @@ void main() {
           'refundStatus': 'REFUND_PENDING',
           'version': 1,
         };
+        final paymentResponse = Completer<void>();
         Map<String, dynamic>? payment;
         int paymentCalls = 0;
         String? paymentPath;
@@ -33,11 +36,12 @@ void main() {
               paymentPath = request.url.path;
               paymentCalls++;
               payment = jsonDecode(request.body) as Map<String, dynamic>;
+              await paymentResponse.future;
               row.addAll({
                 'status': 'COMPLETED',
                 'refundStatus': paidStatus,
                 'refundReference': payment!['reference'],
-                'accountingBook': payment!['accountingBook'],
+                'accountingBook': 'Main school account',
                 'accountingPaymentDate': payment!['paymentDate'],
                 'refundedByName': 'Bursar',
               });
@@ -81,22 +85,11 @@ void main() {
         expect(find.text('Record customer refund payment'), findsOneWidget);
         final submit = find.byKey(const ValueKey('accounting-refund-submit'));
         expect(tester.widget<FilledButton>(submit).onPressed, isNull);
-        await tester.enterText(
-          find.byKey(const ValueKey('accounting-refund-book')),
-          'School bank book',
-        );
+        expect(find.text('Main school account'), findsOneWidget);
+        expect(find.text('Requisition REQ-SHOP-70'), findsOneWidget);
         await tester.enterText(
           find.byKey(const ValueKey('accounting-refund-reference')),
           'VOUCHER-09',
-        );
-        expect(
-          tester
-              .widget<TextFormField>(
-                find.byKey(const ValueKey('accounting-refund-book')),
-              )
-              .controller!
-              .text,
-          'School bank book',
         );
         expect(
           tester
@@ -116,6 +109,12 @@ void main() {
         final record = tester.widget<FilledButton>(submit).onPressed!;
         record();
         record();
+        await tester.pump();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Recording…'), findsOneWidget);
+        expect(paymentCalls, 1);
+        paymentResponse.complete();
         await tester.pumpAndSettle();
         expect(find.text("Required"), findsNothing);
         expect(paymentPath, endsWith('/finance/shop-refunds/70/payment'));
@@ -123,7 +122,8 @@ void main() {
         expect(payment?['amount'], 9);
         expect(payment?['version'], 1);
         expect(payment?['reference'], 'VOUCHER-09');
-        expect(payment?['accountingBook'], 'School bank book');
+        expect(payment?['method'], 'BANK_TRANSFER');
+        expect(payment?.containsKey('accountingBook'), isFalse);
         expect(pendingCount, 0);
         expect(
           find.text(
@@ -133,6 +133,7 @@ void main() {
         );
         expect(find.text('VOUCHER-09'), findsOneWidget);
         expect(button, findsNothing);
+        expect(tester.takeException(), isNull);
       },
     );
   }

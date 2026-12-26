@@ -115,25 +115,29 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
     return values;
   }
 
+  bool _openingReversal = false;
+
   Future<void> _open(PaymentReversal reversal) async {
-    await _load(background: true);
-    if (!mounted) return;
-    final current = _rows.where((row) => row.id == reversal.id).firstOrNull;
-    if (current == null) return;
-    final changed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _ReversalQueueDialog(
-        api: widget.api,
-        customSchoolId: widget.customSchoolId,
-        currentUserId: widget.currentUserId,
-        reversal: current,
-      ),
-    );
-    if (changed == true) {
-      if (!mounted) return;
-      await _load();
-      if (mounted) await widget.onChanged();
+    if (_openingReversal) return;
+    _openingReversal = true;
+    try {
+      final changed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ReversalQueueDialog(
+          api: widget.api,
+          customSchoolId: widget.customSchoolId,
+          currentUserId: widget.currentUserId,
+          reversal: reversal,
+        ),
+      );
+      if (changed == true) {
+        if (!mounted) return;
+        await _load();
+        if (mounted) await widget.onChanged();
+      }
+    } finally {
+      _openingReversal = false;
     }
   }
 

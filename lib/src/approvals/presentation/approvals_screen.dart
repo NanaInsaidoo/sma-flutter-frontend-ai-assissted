@@ -10,6 +10,8 @@ import '../../admissions/presentation/admission_approver_dialog.dart';
 import '../../admissions/presentation/student_record_changes.dart'
     show RecordChangeValue, StudentRecordChangeDetails;
 import '../../fees/data/fee_api_client.dart';
+import '../../expenses/data/finance_api_client.dart';
+import '../../expenses/presentation/account_file_link.dart';
 import '../../fees/domain/fee_models.dart';
 import '../../fees/presentation/fee_adjustments_content.dart';
 import '../../fees/presentation/waiver_applications_content.dart';
@@ -623,10 +625,29 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
 
   Future<void> _openItem(BuildContext context, ApprovalItem item) async {
     if (_openingItem) return;
+    if (!_showHistory &&
+        _myApprovals &&
+        item.type == 'FINANCE_REQUISITION' &&
+        item.sourcePage == 'expenses' &&
+        item.entityId > 0 &&
+        (item.status == 'PENDING_APPROVAL' || item.status == 'PENDING') &&
+        widget.onOpenSource != null) {
+      // The destination checks the assignment. Skip the inbox refresh scheduled by this tap.
+      _markRefreshStarted();
+      widget.onOpenSource!(item);
+      return;
+    }
     final fromHistory = _showHistory;
     final schoolId = widget.schoolId;
-    // The inbox supplies the full read-only return details and the versioned
-    // handover details. The handover action validates its version on the server.
+    // These rows already include the details needed by the panel. Decisions
+    // send the row's state token for server-side validation.
+    final hasFeeStructureDetails =
+        item.type == 'FEE_STRUCTURE' &&
+        item.stateToken.isNotEmpty &&
+        item.detailSections.any(
+          (section) =>
+              section.title == 'Fee items' && section.entries.isNotEmpty,
+        );
     final hasHandoverDetails =
         item.type == 'SHOP_STOCK_HANDOVER' &&
         item.stateToken.isNotEmpty &&
@@ -639,7 +660,23 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
         item.detailSections.any((section) => section.entries.isNotEmpty) &&
         (item.stateToken.isNotEmpty ||
             (!item.canApprove && !item.canReject && !item.canWithdraw));
-    final canOpenImmediately = hasHandoverDetails || hasReturnDetails;
+    final hasReadOnlyRequisitionDetails =
+        item.type == 'FINANCE_REQUISITION' &&
+        !item.canApprove &&
+        !item.canReject &&
+        !item.canWithdraw &&
+        !item.canChangeApprover &&
+        item.detailSections.any(
+          (section) =>
+              section.title == 'Requisition' && section.entries.isNotEmpty,
+        );
+    final canOpenImmediately =
+        item.type == 'SCHOOL_MOVEMENT' ||
+        item.type == 'SCHOOL_ACCOUNT' ||
+        hasFeeStructureDetails ||
+        hasHandoverDetails ||
+        hasReturnDetails ||
+        hasReadOnlyRequisitionDetails;
     setState(() {
       _openingItem = true;
       _checkingItem = !canOpenImmediately;
@@ -1386,7 +1423,12 @@ class _ApprovalMobileCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      _ApprovalStatusText(status: item.status),
+                      Flexible(
+                        child: _ApprovalStatusText(
+                          status: item.status,
+                          maxLines: 2,
+                        ),
+                      ),
                     ],
                   ),
                   if (item.subtitle.trim().isNotEmpty) ...[
@@ -1825,7 +1867,8 @@ class _ApprovalTableRow extends StatelessWidget {
 }
 
 class _ApprovalStatusText extends StatelessWidget {
-  const _ApprovalStatusText({required this.status});
+  const _ApprovalStatusText({required this.status, this.maxLines = 1});
+  final int maxLines;
   final String status;
 
   @override
@@ -1843,7 +1886,7 @@ class _ApprovalStatusText extends StatelessWidget {
     };
     return Text(
       _statusText(status),
-      maxLines: 1,
+      maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700),
     );
@@ -2107,6 +2150,8 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
     final isStudentRecordChange = item.type == 'STUDENT_RECORD_CHANGE';
     final isStudentTransfer = item.type == 'STUDENT_TRANSFER';
     final isQuantityChange = item.type == 'STUDENT_ITEM_QUANTITY_ADJUSTMENT';
+    final isRequisition = item.type == 'FINANCE_REQUISITION';
+    final isMovement = item.type == 'SCHOOL_MOVEMENT';
     final compactDialog = isStudentTransfer || isQuantityChange;
     final compactDecision = isStudentRecordChange || compactDialog;
     final decisionSections = item.detailSections.where(
@@ -2153,6 +2198,10 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                             ? 'Reconciliation review'
                             : item.type == 'FINANCE_EXPENSE_REVERSAL'
                             ? 'Expense reversal'
+                            : isRequisition
+                            ? 'Requisition details'
+                            : isMovement
+                            ? item.title
                             : _isReportCorrection(item)
                             ? 'Report correction'
                             : 'Approval details',
@@ -2198,6 +2247,13 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                           item: item,
                           onOpenSource: widget.onOpenSource,
                         )
+                      else if (isRequisition)
+                        _RequisitionDetails(item: item)
+                      else if (isMovement)
+                        _MovementApproval(
+                          item: item,
+                          onOpenSource: widget.onOpenSource,
+                        )
                       else if (_isReportCorrection(item))
                         _ReportCorrectionRequest(item: item)
                       else ...[
@@ -2208,6 +2264,23 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                         ],
                         const SizedBox(height: 16),
                         _DecisionDetails(item: item),
+                        if (item.accountFiles.isNotEmpty &&
+                            widget.correctionRepository != null &&
+                            widget.schoolId != null) ...[
+                          const SizedBox(height: 12),
+                          for (final file in item.accountFiles)
+                            AccountFileLink(
+                              file: file,
+                              schoolId: widget.schoolId!,
+                              api: FinanceApiClient(
+                                accessToken:
+                                    widget.correctionRepository!.accessToken,
+                                onRefreshAccessToken: widget
+                                    .correctionRepository!
+                                    .onRefreshAccessToken,
+                              ),
+                            ),
+                        ],
                         if (item.detailSections.isNotEmpty) ...[
                           const SizedBox(height: 16),
                           _AdditionalRequestDetails(item: item),
@@ -2223,6 +2296,7 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                         ],
                       ],
                       if (widget.onOpenSource != null &&
+                          !isMovement &&
                           item.type != 'SHOP_STOCK_HANDOVER' &&
                           item.type != 'FINANCE_EXPENSE_REVERSAL') ...[
                         const SizedBox(height: 16),
@@ -2232,7 +2306,9 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                           label: Text(_sourceActionLabel(item)),
                         ),
                       ],
-                      if (widget.fromHistory && !isStudentTransfer) ...[
+                      if (widget.fromHistory &&
+                          !isStudentTransfer &&
+                          !isMovement) ...[
                         const SizedBox(height: 16),
                         _PanelCard(
                           title: 'Decision',
@@ -2241,10 +2317,11 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                             spacing: 14,
                             runSpacing: 14,
                             children: [
-                              _PanelField(
-                                label: 'Outcome',
-                                value: _statusText(item.status),
-                              ),
+                              if (!isRequisition)
+                                _PanelField(
+                                  label: 'Outcome',
+                                  value: _statusText(item.status),
+                                ),
                               if (item.approverName.isNotEmpty)
                                 _PanelField(
                                   label: 'Decided by',
@@ -2255,7 +2332,8 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                   label: 'Decided on',
                                   value: _dateText(item.decidedAt),
                                 ),
-                              if (item.requesterName.isNotEmpty)
+                              if (!isRequisition &&
+                                  item.requesterName.isNotEmpty)
                                 _PanelField(
                                   label: 'Requested by',
                                   value: item.requesterName,
@@ -3134,6 +3212,239 @@ class _ShopReconciliationRequest extends StatelessWidget {
   }
 }
 
+class _MovementApproval extends StatelessWidget {
+  const _MovementApproval({required this.item, this.onOpenSource});
+  final ApprovalItem item;
+  final VoidCallback? onOpenSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = _primarySection(item)?.entries.firstOrNull;
+    final route = item.subtitle.split(' → ');
+    final from = entry?.fieldValue('From') ?? route.first;
+    final to = entry?.fieldValue('To') ?? (route.length > 1 ? route.last : '');
+    final handler = entry?.fieldValue('Handled by') ?? '';
+    final recipient = entry?.fieldValue('Cash recipient') ?? '';
+    final amount = item.amount == null
+        ? entry?.fieldValue('Amount') ?? ''
+        : 'GH₵ ${item.amount!.toStringAsFixed(2)}';
+    final showAction =
+        item.status == 'PENDING_DISBURSEMENT' ||
+        item.status == 'AWAITING_RECIPIENT_CONFIRMATION';
+    String shortAccount(String value) =>
+        value.replaceFirst(RegExp(r' · ACC-\d+$'), '');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                amount,
+                style: const TextStyle(
+                  color: AppColors.navy,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            _StatusPill(status: item.status),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _StockHandoverField(label: 'From', value: shortAccount(from)),
+        _StockHandoverField(label: 'To', value: shortAccount(to)),
+        if (recipient.isNotEmpty)
+          _StockHandoverField(label: 'Cash recipient', value: recipient),
+        if (item.requesterNote.trim().isNotEmpty) ...[
+          const SizedBox(height: 18),
+          const Text('Purpose', style: TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(item.requesterNote.trim()),
+        ],
+        const SizedBox(height: 16),
+        if (item.requesterName.isNotEmpty)
+          Text(
+            'Requested by ${item.requesterName}',
+            style: const TextStyle(color: AppColors.muted),
+          ),
+        if (handler.isNotEmpty && handler != item.requesterName)
+          Text(
+            'Handled by $handler',
+            style: const TextStyle(color: AppColors.muted),
+          ),
+        if (showAction && onOpenSource != null) ...[
+          const SizedBox(height: 16),
+          OutlinedButton(
+            onPressed: onOpenSource,
+            child: const Text('Open in Transactions'),
+          ),
+        ],
+        const SizedBox(height: 8),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('More details'),
+          children: [
+            for (final detail in <String, String>{
+              'From account': from,
+              'To account': to,
+              'Approver': item.approverName,
+              'Requested on': _dateText(item.submittedAt ?? item.createdAt),
+              if (item.decidedAt != null)
+                'Decided on': _dateText(item.decidedAt),
+              'Decision note': item.reason,
+              'Academic term': item.academicPeriod,
+              for (final field
+                  in entry?.fields ?? const <ApprovalDetailField>[])
+                if (!const {
+                  'Amount',
+                  'From',
+                  'To',
+                  'Handled by',
+                  'Cash recipient',
+                }.contains(field.label))
+                  field.label: field.value,
+            }.entries)
+              if (detail.value.isNotEmpty)
+                _StockHandoverField(label: detail.key, value: detail.value),
+            if (!showAction && onOpenSource != null)
+              TextButton(
+                onPressed: onOpenSource,
+                child: const Text('Open in Transactions'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _RequisitionDetails extends StatelessWidget {
+  const _RequisitionDetails({required this.item});
+
+  final ApprovalItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = _primarySection(item)?.entries.firstOrNull;
+    final subtitle = item.subtitle.split(' · ');
+    final reference = entry?.title.trim().isNotEmpty == true
+        ? entry!.title
+        : subtitle.first;
+    final requested = entry?.fieldValue('Requested')?.trim();
+    final amount = item.amount ?? double.tryParse(requested ?? '');
+    final funding =
+        entry?.fieldValue('Funding source')?.trim() ??
+        (subtitle.length > 1 ? subtitle.last : '');
+    final fundingLabel = switch (funding.toUpperCase()) {
+      'SCHOOL_FUNDS' => 'School funds',
+      'PETTY_CASH' => 'Petty cash',
+      _ => funding,
+    };
+    final released = double.tryParse(
+      entry?.fieldValue('Released amount') ?? '',
+    );
+    final disburser = entry?.fieldValue('Disburser')?.trim();
+    final payee = entry?.fieldValue('Vendor')?.trim();
+    final category = entry?.fieldValue('Category')?.trim();
+    final purpose = item.requesterNote.trim();
+    final requestDate = item.submittedAt ?? item.createdAt;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: AppColors.green.withValues(alpha: .08),
+            border: Border.all(color: AppColors.green.withValues(alpha: .22)),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _StatusPill(status: item.status),
+              const SizedBox(height: 12),
+              Text(
+                item.title,
+                style: const TextStyle(
+                  color: AppColors.navy,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (reference.isNotEmpty)
+                Text(reference, style: const TextStyle(color: AppColors.muted)),
+              const SizedBox(height: 16),
+              Text(released == null ? 'Amount requested' : 'Amount released'),
+              Text(
+                released != null
+                    ? 'GH₵ ${released.toStringAsFixed(2)}'
+                    : amount == null
+                    ? requested ?? 'Unavailable'
+                    : 'GH₵ ${amount.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  color: AppColors.navy,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (fundingLabel.isNotEmpty) Text(fundingLabel),
+            ],
+          ),
+        ),
+        if (purpose.isNotEmpty &&
+            purpose.toLowerCase() != item.title.trim().toLowerCase()) ...[
+          const SizedBox(height: 22),
+          const Text('Purpose', style: TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          Text(purpose),
+        ],
+        const SizedBox(height: 12),
+        if (entry != null && entry.fields.any((field) => field.label == 'Item'))
+          ExpansionTile(
+            initiallyExpanded:
+                item.status == 'PENDING_APPROVAL' || item.canApprove,
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Requested items'),
+            children: [
+              for (final field in entry.fields.where(
+                (field) => field.label == 'Item',
+              ))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(field.value),
+                ),
+            ],
+          ),
+        _StockHandoverField(label: 'Requested by', value: item.requesterName),
+        _StockHandoverField(
+          label: 'Assigned approver',
+          value:
+              item.approverName.isEmpty ||
+                  item.approverName == 'Selected approver'
+              ? 'Unassigned'
+              : item.approverName,
+        ),
+        if (disburser?.isNotEmpty ?? false)
+          _StockHandoverField(label: 'Disburser', value: disburser!),
+        if (requestDate != null)
+          _StockHandoverField(
+            label: 'Requested on',
+            value: _dateText(requestDate),
+          ),
+        if (payee != null && payee.isNotEmpty && payee != 'Not specified')
+          _StockHandoverField(label: 'Payee', value: payee),
+        if (category != null &&
+            category.isNotEmpty &&
+            category != 'Not specified')
+          _StockHandoverField(label: 'Category', value: category),
+      ],
+    );
+  }
+}
+
 class _ExpenseReversalRequest extends StatelessWidget {
   const _ExpenseReversalRequest({
     required this.item,
@@ -3145,204 +3456,133 @@ class _ExpenseReversalRequest extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final entries = item.detailSections.expand((section) => section.entries);
-    final entry = entries.isEmpty ? null : entries.first;
-    String value(String label, [String fallback = 'Not provided']) {
-      if (entry == null) return fallback;
-      final result = _fieldValue(entry, label)?.trim();
-      return result == null || result.isEmpty ? fallback : result;
+    final entry = _primarySection(item)?.entries.firstOrNull;
+    String? value(String label) {
+      final text = entry?.fieldValue(label)?.trim();
+      return text == null ||
+              text.isEmpty ||
+              const {
+                'Not available',
+                'Not provided',
+                'Not recorded',
+              }.contains(text)
+          ? null
+          : text;
     }
 
-    final expenseId = value('Expense ID', item.subtitle);
-    final description = value('Description', 'Expense record');
-    final amount = value(
-      'Amount to reverse',
-      item.amount == null
-          ? 'Not provided'
-          : 'GH₵ ${item.amount!.toStringAsFixed(2)}',
-    );
+    final expenseId =
+        value('Expense ID') ??
+        (item.subtitle.startsWith('EXP-') ? item.subtitle : null);
+    final amount =
+        value('Amount to reverse') ??
+        (item.amount == null ? null : 'GH₵ ${item.amount!.toStringAsFixed(2)}');
+    final channel = value('Payment channel');
+    final channelLabel = switch (channel) {
+      'SCHOOL_CASH' || 'FLOAT_CASH' || 'CASH' => 'Cash',
+      'MOMO' || 'FLOAT_MOMO' || 'DIRECT_MOMO' => 'MoMo',
+      'BANK_TRANSFER' => 'Bank transfer',
+      'CHEQUE' => 'Cheque',
+      _ => channel,
+    };
+    final effect = value('Financial effect')
+        ?.replaceFirst('$amount will ', 'This amount will ')
+        .replaceAll('CASH pocket', 'Cash pocket')
+        .replaceAll('MOMO pocket', 'MoMo pocket');
+    final note = item.requesterNote.trim();
+    final reasonType = value('Reason type');
+    final requestDate = item.submittedAt ?? item.createdAt;
+    final recordedAmount = value('Recorded amount');
+    final details = <(String, String?)>[
+      if (recordedAmount != amount) ('Recorded amount', recordedAmount),
+      ('Funding source', value('Funding source')),
+      ('Payment method', channelLabel),
+      ('Payee', value('Payee')),
+      ('Receipt', value('Receipt')),
+      ('Requested by', value('Requester') ?? item.requesterName),
+      ('Assigned approver', value('Approver') ?? item.approverName),
+      if (requestDate != null) ('Requested on', _dateText(requestDate)),
+      if (!item.pending) ('Financial effect', effect),
+    ].where((field) => field.$2?.isNotEmpty ?? false);
 
-    return Container(
+    return Column(
       key: const ValueKey('expense-reversal-compact-details'),
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _StatusPill(status: item.status),
-          const SizedBox(height: 16),
-          Text(
-            'Reverse $expenseId',
-            style: const TextStyle(
-              color: AppColors.navy,
-              fontSize: 21,
-              fontWeight: FontWeight.w900,
-            ),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _StatusPill(status: item.status),
+        const SizedBox(height: 12),
+        Text(
+          value('Description') ?? 'Expense record',
+          style: const TextStyle(
+            color: AppColors.navy,
+            fontSize: 23,
+            fontWeight: FontWeight.w900,
           ),
-          const SizedBox(height: 4),
-          Text(
-            description,
-            style: const TextStyle(
-              color: AppColors.text,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
+        ),
+        if (expenseId != null)
+          Text(expenseId, style: const TextStyle(color: AppColors.muted)),
+        const SizedBox(height: 14),
+        const Text(
+          'Full amount to reverse',
+          style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          amount ?? 'Not available',
+          style: const TextStyle(
+            color: AppColors.navy,
+            fontSize: 30,
+            fontWeight: FontWeight.w900,
           ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: AppColors.green.withValues(alpha: .08),
-              border: Border.all(color: AppColors.green.withValues(alpha: .25)),
-              borderRadius: BorderRadius.circular(16),
+        ),
+        if (reasonType != null || note.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          if (reasonType != null)
+            Text(
+              reasonType,
+              style: const TextStyle(fontWeight: FontWeight.w800),
             ),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'FULL AMOUNT TO REVERSE',
-                    style: TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                Text(
-                  amount,
-                  style: const TextStyle(
-                    color: AppColors.green,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          _PanelCard(
-            title: 'Original expense',
-            icon: Icons.receipt_long_outlined,
-            child: Column(
-              children: [
-                _StockHandoverField(label: 'Expense ID', value: expenseId),
-                _StockHandoverField(
-                  label: 'Recorded amount',
-                  value: value('Recorded amount', amount),
-                  emphasized: true,
-                ),
-                _StockHandoverField(
-                  label: 'Funding source',
-                  value: value('Funding source'),
-                ),
-                _StockHandoverField(
-                  label: 'Payment channel',
-                  value: value('Payment channel'),
-                ),
-                _StockHandoverField(label: 'Payee', value: value('Payee')),
-                _StockHandoverField(label: 'Receipt', value: value('Receipt')),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          _PanelCard(
-            title: 'Why this is requested',
-            icon: Icons.notes_rounded,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _StockHandoverField(
-                  label: 'Reason type',
-                  value: value('Reason type'),
-                ),
-                if (item.requesterNote.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    item.requesterNote,
-                    style: const TextStyle(
-                      color: AppColors.text,
-                      fontWeight: FontWeight.w600,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.amber.withValues(alpha: .08),
-              border: Border.all(color: AppColors.amber.withValues(alpha: .25)),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.account_balance_wallet_outlined,
-                  color: AppColors.amber,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Financial effect if approved',
-                        style: TextStyle(
-                          color: AppColors.navy,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        value('Financial effect'),
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          height: 1.4,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          _PanelCard(
-            title: 'Request information',
-            icon: Icons.assignment_ind_outlined,
-            child: Wrap(
-              spacing: 18,
-              runSpacing: 18,
-              children: [
-                _PanelField(
-                  label: 'Requested by',
-                  value: value('Requester', item.requesterName),
-                ),
-                _PanelField(
-                  label: 'Assigned approver',
-                  value: value('Approver', item.approverName),
-                ),
-                _PanelField(
-                  label: 'Requested',
-                  value: _dateText(item.submittedAt ?? item.createdAt),
-                ),
-              ],
-            ),
-          ),
-          if (onOpenSource != null) ...[
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              key: const ValueKey('expense-reversal-open-source'),
-              onPressed: onOpenSource,
-              icon: const Icon(Icons.open_in_new_rounded),
-              label: const Text('Open expense record'),
-            ),
+          if (note.isNotEmpty) ...[
+            if (reasonType != null) const SizedBox(height: 4),
+            Text(note),
           ],
         ],
-      ),
+        if (item.pending && effect != null) ...[
+          const SizedBox(height: 14),
+          const Text(
+            'If approved',
+            style: TextStyle(
+              color: AppColors.muted,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Text(effect, style: const TextStyle(color: AppColors.muted)),
+        ],
+        if (details.isNotEmpty || onOpenSource != null) ...[
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+            title: const Text('Original expense details'),
+            children: [
+              for (final (label, detail) in details)
+                _StockHandoverField(label: label, value: detail!),
+              if (onOpenSource != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const ValueKey('expense-reversal-open-source'),
+                    onPressed: onOpenSource,
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    label: const Text('Open expense record'),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }
@@ -4525,6 +4765,36 @@ class _DecisionRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (item.type == 'SCHOOL_ACCOUNT') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final field in entry.fields)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      field.label,
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: Text(
+                      field.value,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      );
+    }
     if (item.type == 'SHOP_INVENTORY_ADJUSTMENT') {
       return _InventoryAdjustmentDecisionRow(entry: entry);
     }
@@ -4817,6 +5087,7 @@ ApprovalDetailSection? _primarySection(ApprovalItem item) {
     'STUDENT_TRANSFER' => 'Transfer request',
     'SHOP_INVENTORY_ADJUSTMENT' => 'Inventory change',
     'SHOP_STOCK_HANDOVER' => 'Stock handover',
+    'FINANCE_REQUISITION' => 'Requisition',
     'FINANCE_EXPENSE_REVERSAL' => 'Expense reversal request',
     _ => '',
   };
@@ -4846,6 +5117,7 @@ String? _transferRoute(ApprovalDetailEntry entry) {
 }
 
 String _decisionSectionTitle(String type) => switch (type) {
+  'SCHOOL_ACCOUNT' => 'Account details',
   'SHOP_RECONCILIATION' => 'Counts and adjustments',
   'FEE_STRUCTURE' => 'Fees in this request',
   'CLASS_REQUIREMENT' => 'Items in this request',
@@ -5119,8 +5391,13 @@ class _ErrorState extends StatelessWidget {
 }
 
 String _statusText(String value) => switch (value) {
+  'PENDING_DISBURSEMENT' => 'Awaiting recording',
   'PENDING_REVIEW' => 'Pending review',
   'PENDING_APPROVAL' => 'Pending approval',
+  'AWAITING_SPEND_RECORD' => 'Awaiting spend record',
+  'CHANGE_DUE' => 'Change to return',
+  'CHANGE_DISPUTED' => 'Change discrepancy',
+  'AWAITING_CHANGE_CONFIRMATION' => 'Awaiting change confirmation',
   'APPROVED_REGENERATION_REQUIRED' => 'Approved · regeneration required',
   'REGENERATION_IN_PROGRESS' => 'Regenerating report',
   'REGENERATION_FAILED' => 'Regeneration failed · retry required',
@@ -5156,7 +5433,12 @@ String _sourceActionLabel(ApprovalItem item) {
     'finalreports' => 'View report details',
     'students' => 'View student record',
     'fees' => 'View fee record',
+    'expenses' when item.type == 'FINANCE_REQUISITION' =>
+      'Open in Expenses & Petty Cash',
     'expenses' => 'View expense record',
+    'transactions' => 'Open in Transactions',
+    'transactionaccounts' when item.canWithdraw => 'Edit request',
+    'transactionaccounts' => 'View account',
     'shop' => 'View inventory record',
     _ => 'Review original entry',
   };

@@ -10,19 +10,28 @@ typedef ReceiptJson = Map<String, dynamic>;
 /// Cost allocations may split an item across handovers. Show one receipt line
 /// for identical items sold at the same price.
 List<ReceiptJson> groupShopReceiptLines(List<ReceiptJson> lines) {
-  final grouped = <(dynamic, dynamic, dynamic), ReceiptJson>{};
+  final grouped =
+      <(dynamic, dynamic, dynamic, dynamic, dynamic), ReceiptJson>{};
   for (final line in lines) {
     final key = (
       line['itemId'] ?? line['itemName'],
       line['unitPrice'],
       line['condition'],
+      line['holderId'],
+      line['locationName'],
     );
     final previous = grouped[key];
     if (previous == null) {
       grouped[key] = {...line};
       continue;
     }
-    for (final field in ['quantity', 'lineTotal', 'returnableQuantity']) {
+    for (final field in [
+      'quantity',
+      'lineTotal',
+      'returnableQuantity',
+      'refundedAmount',
+      'pendingRefundAmount',
+    ]) {
       if (line[field] != null || previous[field] != null) {
         previous[field] =
             (previous[field] as num? ?? 0) + (line[field] as num? ?? 0);
@@ -35,10 +44,58 @@ List<ReceiptJson> groupShopReceiptLines(List<ReceiptJson> lines) {
 bool shopReceiptAwaitingCollection(ReceiptJson receipt) =>
     {'PENDING_COLLECTION', 'PENDING_PICKUP'}.contains(receipt['status']);
 
+/// Keep each seller's items together on screen and in print, including when
+/// the same product was bought from different sellers or collection points.
+List<({String? heading, String? status, List<ReceiptJson> lines})>
+shopReceiptSections(ReceiptJson receipt) {
+  final sale = _map(receipt['sale']);
+  final groups = <(dynamic, String?, String?), List<ReceiptJson>>{};
+  for (final line in groupShopReceiptLines(_maps(sale['lines']))) {
+    final seller =
+        const {'IMMEDIATE_RELEASE', 'CONSIGNMENT'}.contains(sale['modelType'])
+        ? null
+        : line['holderName'] ?? receipt['custodianName'];
+    final location = '${line['locationName'] ?? ''}'.trim();
+    final point = location.isNotEmpty
+        ? location
+        : shopReceiptAwaitingCollection(receipt) && line['releasedAt'] == null
+        ? 'Ask Shop Office for directions'
+        : '';
+    final heading = seller == null
+        ? null
+        : point.isEmpty
+        ? '$seller'
+        : '$seller · $point';
+    final status = receipt['splitCollection'] != true
+        ? null
+        : line['releasedAt'] != null
+        ? 'Collected'
+        : shopReceiptAwaitingCollection(receipt)
+        ? 'Awaiting collection'
+        : null;
+    final key = (line['holderId'] ?? receipt['custodianId'], heading, status);
+    groups.putIfAbsent(key, () => []).add(line);
+  }
+  return [
+    for (final entry in groups.entries)
+      (heading: entry.key.$2, status: entry.key.$3, lines: entry.value),
+  ];
+}
+
+String shopReceiptLineRefund(ReceiptJson line) => [
+  if ((line['refundedAmount'] as num? ?? 0) > 0)
+    'Refunded ${_money(line['refundedAmount'])}',
+  if ((line['pendingRefundAmount'] as num? ?? 0) > 0)
+    'Refund pending ${_money(line['pendingRefundAmount'])}',
+].join(' · ');
+
 String shopReceiptStatusLabel(ReceiptJson receipt) =>
     shopRefundStatusLabel(receipt['status']) ??
     switch (receipt['status']) {
-      'PENDING_COLLECTION' || 'PENDING_PICKUP' => 'Paid · Awaiting collection',
+      'PENDING_COLLECTION' || 'PENDING_PICKUP' =>
+        receipt['partiallyCollected'] == true
+            ? 'Paid · Partially collected'
+            : 'Paid · Awaiting collection',
       'COLLECTED' => 'Paid · Collected',
       'CANCELLATION_PENDING' => 'Cancellation pending',
       'CANCELLED' => 'Cancelled',
@@ -50,7 +107,7 @@ Future<Uint8List> buildShopReceiptPdf({
   required String schoolName,
 }) async {
   final sale = _map(receipt['sale']);
-  final lines = groupShopReceiptLines(_maps(sale['lines']));
+  final sections = shopReceiptSections(receipt);
   final reference = '${receipt['reference'] ?? 'SHOP-RECEIPT'}';
   final token = '${receipt['pickupToken'] ?? ''}'.trim();
   final pendingCollection =
@@ -123,9 +180,9 @@ Future<Uint8List> buildShopReceiptPdf({
             ),
           ],
         ),
-        pw.SizedBox(height: 18),
+        pw.SizedBox(height: 12),
         pw.Container(height: 1, color: border),
-        pw.SizedBox(height: 14),
+        pw.SizedBox(height: 10),
         _detailRow('Receipt number', reference, navy, muted),
         _detailRow('Date', _dateText(receipt['issuedAt']), navy, muted),
         _detailRow(
@@ -141,40 +198,72 @@ Future<Uint8List> buildShopReceiptPdf({
           navy,
           muted,
         ),
-        pw.SizedBox(height: 14),
-        pw.Table(
-          border: pw.TableBorder(
-            top: pw.BorderSide(color: border),
-            bottom: pw.BorderSide(color: border),
-            horizontalInside: pw.BorderSide(color: border),
-          ),
-          columnWidths: const {
-            0: pw.FlexColumnWidth(4),
-            1: pw.FlexColumnWidth(1),
-            2: pw.FlexColumnWidth(1.7),
-            3: pw.FlexColumnWidth(1.8),
-          },
-          children: [
-            pw.TableRow(
-              decoration: pw.BoxDecoration(color: soft),
-              children: [
-                _cell('ITEM', bold: true, color: muted),
-                _cell('QTY', bold: true, color: muted, right: true),
-                _cell('UNIT PRICE', bold: true, color: muted, right: true),
-                _cell('TOTAL', bold: true, color: muted, right: true),
-              ],
-            ),
-            for (final line in lines)
-              pw.TableRow(
+        pw.SizedBox(height: 8),
+        for (final section in sections) ...[
+          if (section.heading != null)
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 8, bottom: 6),
+              child: pw.Row(
                 children: [
-                  _cell('${line['itemName'] ?? 'Item'}', color: navy),
-                  _cell('${line['quantity'] ?? 0}', color: navy, right: true),
-                  _cell(_money(line['unitPrice']), color: navy, right: true),
-                  _cell(_money(line['lineTotal']), color: navy, right: true),
+                  pw.Expanded(
+                    child: pw.Text(
+                      _pdfText(section.heading!),
+                      style: pw.TextStyle(
+                        color: navy,
+                        fontSize: 11,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  if (section.status != null)
+                    pw.Text(
+                      section.status!,
+                      style: pw.TextStyle(color: teal, fontSize: 9),
+                    ),
                 ],
               ),
-          ],
-        ),
+            ),
+          pw.Table(
+            border: pw.TableBorder(
+              top: pw.BorderSide(color: border),
+              bottom: pw.BorderSide(color: border),
+              horizontalInside: pw.BorderSide(color: border),
+            ),
+            columnWidths: const {
+              0: pw.FlexColumnWidth(4),
+              1: pw.FlexColumnWidth(1),
+              2: pw.FlexColumnWidth(1.7),
+              3: pw.FlexColumnWidth(1.8),
+            },
+            children: [
+              pw.TableRow(
+                decoration: pw.BoxDecoration(color: soft),
+                children: [
+                  _cell('ITEM', bold: true, color: muted),
+                  _cell('QTY', bold: true, color: muted, right: true),
+                  _cell('UNIT PRICE', bold: true, color: muted, right: true),
+                  _cell('TOTAL', bold: true, color: muted, right: true),
+                ],
+              ),
+              for (final line in section.lines)
+                pw.TableRow(
+                  children: [
+                    _cell(
+                      [
+                        '${line['itemName'] ?? 'Item'}',
+                        if (shopReceiptLineRefund(line).isNotEmpty)
+                          shopReceiptLineRefund(line),
+                      ].join('\n'),
+                      color: navy,
+                    ),
+                    _cell('${line['quantity'] ?? 0}', color: navy, right: true),
+                    _cell(_money(line['unitPrice']), color: navy, right: true),
+                    _cell(_money(line['lineTotal']), color: navy, right: true),
+                  ],
+                ),
+            ],
+          ),
+        ],
         pw.SizedBox(height: 14),
         pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.end,
@@ -208,10 +297,10 @@ Future<Uint8List> buildShopReceiptPdf({
           ),
         ],
         if (pendingCollection) ...[
-          pw.SizedBox(height: 18),
+          pw.SizedBox(height: 12),
           pw.Container(
             width: double.infinity,
-            padding: const pw.EdgeInsets.all(15),
+            padding: const pw.EdgeInsets.all(10),
             decoration: pw.BoxDecoration(
               color: soft,
               border: pw.Border.all(color: teal, width: .7),
@@ -241,7 +330,9 @@ Future<Uint8List> buildShopReceiptPdf({
                 pw.SizedBox(height: 5),
                 pw.Text(
                   _pdfText(
-                    'Present this receipt and token to ${receipt['custodianName'] ?? 'the store'} to collect the items.',
+                    receipt['splitCollection'] == true
+                        ? 'Show this token to each seller to collect your items.'
+                        : 'Present this receipt and token to ${receipt['custodianName'] ?? 'the store'} to collect the items.',
                   ),
                   textAlign: pw.TextAlign.center,
                   style: pw.TextStyle(color: muted, fontSize: 9),
@@ -250,12 +341,6 @@ Future<Uint8List> buildShopReceiptPdf({
             ),
           ),
         ],
-        pw.SizedBox(height: 22),
-        pw.Text(
-          'Thank you. Keep this receipt for collection, returns, and enquiries.',
-          textAlign: pw.TextAlign.center,
-          style: pw.TextStyle(color: muted, fontSize: 9),
-        ),
       ],
       footer: (context) => pw.Padding(
         padding: const pw.EdgeInsets.only(top: 14),
@@ -313,7 +398,7 @@ pw.Widget _cell(
   bool bold = false,
   bool right = false,
 }) => pw.Padding(
-  padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 8),
+  padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 6),
   child: pw.Text(
     _pdfText(value),
     textAlign: right ? pw.TextAlign.right : pw.TextAlign.left,

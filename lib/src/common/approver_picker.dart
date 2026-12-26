@@ -32,7 +32,7 @@ List<ApproverOption<String>> usernameApproverOptions(
     .toList();
 
 /// Single-approver field with the same validation and value semantics as other
-/// form fields. The selection list expands in the form's scrollable content.
+/// form fields. The picker can expand inline or open a separate search panel.
 class ApproverFormField<T extends Object> extends FormField<T> {
   ApproverFormField({
     super.key,
@@ -40,6 +40,7 @@ class ApproverFormField<T extends Object> extends FormField<T> {
     required List<ApproverOption<T>> options,
     required ValueChanged<T?>? onChanged,
     InputDecoration decoration = const InputDecoration(labelText: 'Approver'),
+    bool openInPopup = false,
     super.validator,
   }) : super(
          autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -49,6 +50,7 @@ class ApproverFormField<T extends Object> extends FormField<T> {
          enabled: onChanged != null && options.isNotEmpty,
          builder: (state) => ApproverPicker<T>(
            options: options,
+           openInPopup: openInPopup,
            selected: {if (state.value != null) state.value!},
            decoration: decoration.copyWith(
              errorText: state.errorText ?? decoration.errorText,
@@ -83,6 +85,7 @@ class ApproverPicker<T extends Object> extends StatefulWidget {
     required this.selected,
     required this.onChanged,
     this.multiple = false,
+    this.openInPopup = false,
     this.decoration,
     this.triggerKey,
   });
@@ -91,6 +94,7 @@ class ApproverPicker<T extends Object> extends StatefulWidget {
   final Set<T> selected;
   final void Function(T value, bool checked)? onChanged;
   final bool multiple;
+  final bool openInPopup;
   final InputDecoration? decoration;
   final Key? triggerKey;
 
@@ -99,37 +103,80 @@ class ApproverPicker<T extends Object> extends StatefulWidget {
 }
 
 class _ApproverPickerState<T extends Object> extends State<ApproverPicker<T>> {
-  static const _visibleRows = 4;
-  static const _listHeight = 288.0;
-  final _searchController = TextEditingController();
-  final _listController = ScrollController();
   bool _expanded = false;
   bool _focused = false;
-  String _query = '';
-
   bool get _enabled => widget.onChanged != null && widget.options.isNotEmpty;
+  bool get _popup => widget.openInPopup && !widget.multiple;
 
-  @override
-  void dispose() {
-    _searchController.dispose();
-    _listController.dispose();
-    super.dispose();
-  }
-
-  void _toggle() {
+  Future<void> _toggle() async {
     if (!_expanded) FocusScope.of(context).unfocus();
-    setState(() {
-      _expanded = !_expanded;
-      if (!_expanded) {
-        _searchController.clear();
-        _query = '';
-      }
-    });
-  }
+    if (!_popup) {
+      setState(() => _expanded = !_expanded);
+      return;
+    }
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    Widget panel(BuildContext context) {
+      final media = MediaQuery.of(context);
+      final available = media.size.height - media.viewInsets.bottom;
+      return Padding(
+        padding: EdgeInsets.only(bottom: phone ? media.viewInsets.bottom : 0),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            width: 460,
+            height: (available * .8).clamp(0.0, 540.0),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          widget.decoration?.labelText ?? 'Select approver',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close approver picker',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  Expanded(
+                    child: _ApproverList<T>(
+                      picker: widget,
+                      popup: true,
+                      onChoose: (value, _) => Navigator.pop(context, value),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
-  void _search(String value) {
-    setState(() => _query = value.trim().toLowerCase());
-    if (_listController.hasClients) _listController.jumpTo(0);
+    final selection = phone
+        ? showModalBottomSheet<T>(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: panel,
+          )
+        : showDialog<T>(
+            context: context,
+            builder: (context) => Dialog(child: panel(context)),
+          );
+    final chosen = await selection;
+    if (mounted &&
+        chosen != null &&
+        widget.options.any((person) => person.value == chosen)) {
+      widget.onChanged?.call(chosen, true);
+    }
   }
 
   void _choose(T value, bool checked) {
@@ -143,7 +190,6 @@ class _ApproverPickerState<T extends Object> extends State<ApproverPicker<T>> {
     final selected = widget.options
         .where((option) => widget.selected.contains(option.value))
         .toList();
-    final selectedValue = selected.isEmpty ? null : selected.first.value;
     final label = switch (selected.length) {
       0 =>
         widget.decoration?.hintText ??
@@ -153,45 +199,6 @@ class _ApproverPickerState<T extends Object> extends State<ApproverPicker<T>> {
       1 => widget.multiple ? selected.first.name : selected.first.label,
       _ => '${selected.length} approvers selected',
     };
-    final matching = widget.options.where((person) {
-      return person.name.toLowerCase().contains(_query) ||
-          person.roleLabel.toLowerCase().contains(_query);
-    }).toList();
-
-    Widget approverTile(ApproverOption<T> person) {
-      final isSelected = widget.selected.contains(person.value);
-      final title = Text(person.name);
-      final subtitle = person.roleLabel.isEmpty
-          ? null
-          : Text(person.roleLabel, style: theme.textTheme.bodySmall);
-      final selectedColor = theme.colorScheme.primary.withValues(alpha: 0.08);
-      if (widget.multiple) {
-        return CheckboxListTile(
-          key: ValueKey(person.value),
-          controlAffinity: ListTileControlAffinity.leading,
-          value: isSelected,
-          onChanged: (checked) => _choose(person.value, checked == true),
-          selected: isSelected,
-          selectedTileColor: selectedColor,
-          title: title,
-          subtitle: subtitle,
-        );
-      }
-      return RadioListTile<T>(
-        key: ValueKey(person.value),
-        controlAffinity: ListTileControlAffinity.leading,
-        value: person.value,
-        groupValue: selectedValue,
-        onChanged: (value) {
-          if (value != null) _choose(value, true);
-        },
-        selected: isSelected,
-        selectedTileColor: selectedColor,
-        title: title,
-        subtitle: subtitle,
-      );
-    }
-
     final expanded = _expanded && _enabled;
     final decoration = widget.decoration;
     return Column(
@@ -226,7 +233,11 @@ class _ApproverPickerState<T extends Object> extends State<ApproverPicker<T>> {
                 enabled: _enabled,
                 floatingLabelBehavior: FloatingLabelBehavior.always,
                 suffixIcon: Icon(
-                  expanded ? Icons.expand_less : Icons.expand_more,
+                  _popup
+                      ? Icons.search_rounded
+                      : expanded
+                      ? Icons.expand_less
+                      : Icons.expand_more,
                 ),
               ),
               isFocused: _enabled && (expanded || _focused),
@@ -244,62 +255,167 @@ class _ApproverPickerState<T extends Object> extends State<ApproverPicker<T>> {
           ),
         if (expanded) ...[
           const SizedBox(height: 8),
-          if (widget.options.length > _visibleRows) ...[
-            TextField(
-              key: const Key('approver-picker-search'),
-              controller: _searchController,
-              onChanged: _search,
-              decoration: InputDecoration(
-                hintText: 'Search by name or role',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Clear search',
-                        onPressed: () {
-                          _searchController.clear();
-                          _search('');
-                        },
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
-          if (matching.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12),
-              child: Text('No approvers match your search.'),
-            )
-          else
-            Material(
-              key: const Key('approver-picker-list'),
-              color: theme.colorScheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(9),
-                side: BorderSide(color: theme.colorScheme.outlineVariant),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: matching.length <= _visibleRows
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: matching.map(approverTile).toList(),
-                    )
-                  : SizedBox(
-                      height: _listHeight,
-                      child: Scrollbar(
-                        controller: _listController,
-                        thumbVisibility: true,
-                        child: ListView.builder(
-                          controller: _listController,
-                          itemCount: matching.length,
-                          itemBuilder: (context, index) =>
-                              approverTile(matching[index]),
-                        ),
-                      ),
+          _ApproverList<T>(picker: widget, onChoose: _choose),
+        ],
+      ],
+    );
+  }
+}
+
+class _ApproverList<T extends Object> extends StatefulWidget {
+  const _ApproverList({
+    required this.picker,
+    required this.onChoose,
+    this.popup = false,
+  });
+
+  final ApproverPicker<T> picker;
+  final bool popup;
+  final void Function(T, bool) onChoose;
+
+  @override
+  State<_ApproverList<T>> createState() => _ApproverListState<T>();
+}
+
+class _ApproverListState<T extends Object> extends State<_ApproverList<T>> {
+  static const _visibleRows = 4;
+  static const _listHeight = 288.0;
+  final _searchController = TextEditingController();
+  final _listController = ScrollController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _listController.dispose();
+    super.dispose();
+  }
+
+  void _search(String value) {
+    setState(() => _query = value.trim().toLowerCase());
+    if (_listController.hasClients) _listController.jumpTo(0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final picker = widget.picker;
+    final theme = Theme.of(context);
+    final selectedValue = picker.selected.firstOrNull;
+    final matching = picker.options.where((person) {
+      return person.name.toLowerCase().contains(_query) ||
+          person.roleLabel.toLowerCase().contains(_query);
+    }).toList();
+
+    Widget approverTile(ApproverOption<T> person) {
+      final isSelected = picker.selected.contains(person.value);
+      final title = Text(person.name);
+      final subtitle = person.roleLabel.isEmpty
+          ? null
+          : Text(person.roleLabel, style: theme.textTheme.bodySmall);
+      final selectedColor = theme.colorScheme.primary.withValues(alpha: 0.08);
+      if (picker.multiple) {
+        return CheckboxListTile(
+          key: ValueKey(person.value),
+          controlAffinity: ListTileControlAffinity.leading,
+          value: isSelected,
+          onChanged: (checked) =>
+              widget.onChoose(person.value, checked == true),
+          selected: isSelected,
+          selectedTileColor: selectedColor,
+          title: title,
+          subtitle: subtitle,
+        );
+      }
+      return RadioListTile<T>(
+        key: ValueKey(person.value),
+        controlAffinity: ListTileControlAffinity.leading,
+        value: person.value,
+        groupValue: selectedValue,
+        onChanged: (value) {
+          if (value != null) widget.onChoose(value, true);
+        },
+        selected: isSelected,
+        selectedTileColor: selectedColor,
+        title: title,
+        subtitle: subtitle,
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.popup || picker.options.length > _visibleRows) ...[
+          TextField(
+            key: const Key('approver-picker-search'),
+            controller: _searchController,
+            autofocus: widget.popup && MediaQuery.sizeOf(context).width >= 600,
+            onChanged: _search,
+            decoration: InputDecoration(
+              hintText: 'Search by name or role',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      onPressed: () {
+                        _searchController.clear();
+                        _search('');
+                      },
+                      icon: const Icon(Icons.close_rounded),
                     ),
             ),
+          ),
+          const SizedBox(height: 8),
         ],
+        if (widget.popup)
+          Expanded(
+            child: matching.isEmpty
+                ? const Center(child: Text('No approvers match your search.'))
+                : Scrollbar(
+                    controller: _listController,
+                    thumbVisibility: matching.length > _visibleRows,
+                    child: ListView.builder(
+                      controller: _listController,
+                      itemCount: matching.length,
+                      itemBuilder: (context, index) =>
+                          approverTile(matching[index]),
+                    ),
+                  ),
+          )
+        else if (matching.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text('No approvers match your search.'),
+          )
+        else
+          Material(
+            key: const Key('approver-picker-list'),
+            color: theme.colorScheme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(9),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: matching.length <= _visibleRows
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: matching.map(approverTile).toList(),
+                  )
+                : SizedBox(
+                    height: _listHeight,
+                    child: Scrollbar(
+                      controller: _listController,
+                      thumbVisibility: true,
+                      child: ListView.builder(
+                        controller: _listController,
+                        itemCount: matching.length,
+                        itemBuilder: (context, index) =>
+                            approverTile(matching[index]),
+                      ),
+                    ),
+                  ),
+          ),
       ],
     );
   }

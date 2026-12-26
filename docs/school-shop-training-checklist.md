@@ -41,7 +41,7 @@ Use **Shop Office → Shop staff** to add or edit permissions. Each person shoul
 
 ## 3. Stock handovers to sellers
 
-- [ ] Prepare a handover from central stock to Seller A and verify that the quantity becomes reserved.
+- [ ] Prepare a handover from central stock to Seller A, enter the collection point and verify that the quantity becomes reserved.
 - [ ] Confirm the prepared handover as Seller A from My stock or Requests & Approvals.
 - [ ] Enter an incorrect received quantity and verify that confirmation is blocked until the physical count matches exactly.
 - [ ] Attempt to confirm without confirming physical possession of the goods.
@@ -68,15 +68,18 @@ Use **Shop Office → Shop staff** to add or edit permissions. Each person shoul
 
 ## 5. Cashier payments and later collections
 
-- [ ] In Shop Office → Sales, use Receive payment and choose the stock holder before selecting items.
-- [ ] Create a paid order for stock with Seller A and another paid order for stock with Seller B.
-- [ ] Verify that the item picker displays only the selected holder's available stock and that changing the holder clears the selected lines.
+- [ ] In Shop Office → Sales → Receive payment, search by item name or code. Check that only sellers with confirmed, available stock appear.
+- [ ] Search for an item held only in central stock. Prepare a handover, check again while pending, then confirm it and reopen checkout to find the item.
+- [ ] Select two items from Seller A and one from Seller B using Add another item. Remove one line, add it back and check the updated total.
+- [ ] Select the same product from both sellers. Check that the basket keeps the quantities and seller names separate.
+- [ ] Take one payment. Verify that the screen and PDF group items by seller and collection point. Check the directions for a missing collection point.
 - [ ] Check that paid-but-uncollected stock is reserved while its physical custody remains with the seller.
 - [ ] Give the customer the receipt and collection token.
-- [ ] As the assigned seller, find the order in Release goods using a token, receipt number or buyer name.
-- [ ] Attempt to release the order using the wrong seller, an incorrect token or an already-used token.
-- [ ] Confirm the physical handover and verify that the order appears in the Released goods history and the reservation is removed.
-- [ ] Attempt to release the same order a second time and verify that no second stock movement occurs.
+- [ ] As the first seller, find the order in Release goods using the token. Confirm only that seller’s items and check Partially collected on the cashier’s receipt.
+- [ ] Reuse the same token as the second seller. Complete the remaining handover and check Collected. Repeat the lookup by receipt number and buyer name.
+- [ ] Check that the first seller cannot release their items twice and that an unrelated seller sees no matching order.
+- [ ] Check that Start return is unavailable until all items are collected and that whole-order cancellation is unavailable after the first handover.
+- [ ] Compare each seller’s released goods history and verify that both sellers’ reservations are cleared.
 - [ ] Reopen an outstanding receipt outside the selected Sales date range and locate its token.
 - [ ] Request cancellation of a paid order that the buyer has not yet collected, approve the request and check that the reservation is released and Accounting receives the refund.
 - [ ] Reject a cancellation request and verify that the original collection can proceed.
@@ -96,7 +99,9 @@ Start from the seller who released the goods using **Seller → Release goods �
 - [ ] Approve a damaged or unsellable-item return and verify that quarantined stock increases at approval.
 - [ ] Reject a customer return and verify that recorded stock and payments are preserved.
 - [ ] Check the number of pending customer returns and the request details in the Customer returns view.
-- [ ] Record a partial refund in **Expenses & Petty Cash → Shop refunds**, including the accounting book, payment method, date and reference.
+- [ ] On a shared receipt, return one item through the seller who released it. Verify that only that seller’s eligible items appear.
+- [ ] Record a partial refund in **Expenses & Petty Cash → Shop refunds**. Verify the main school account, select the method and date, enter the reference and confirm payment.
+- [ ] Compare the receipt and PDF before and after payment. Check the refunded item, the original payment, the amount refunded and the net payment.
 - [ ] Verify that the sale and receipt show Partially refunded after actual payment.
 - [ ] Record the remaining approved refund and verify that both show Fully refunded.
 - [ ] Test two approved refunds for one sale. Pay one and confirm the sale remains Refund pending while another approved payment is outstanding.

@@ -1040,6 +1040,66 @@ void main() {
     expect(find.text('Nothing is waiting for you'), findsOneWidget);
   });
 
+  testWidgets('fee structure opens once without reloading the inbox', (
+    tester,
+  ) async {
+    await _useDesktopSurface(tester);
+    final item = ApprovalItem.fromJson({
+      'key': 'FEE_STRUCTURE:17',
+      'type': 'FEE_STRUCTURE',
+      'entityId': 17,
+      'title': 'Fee structure · Creche',
+      'category': 'Fees',
+      'status': 'DRAFT',
+      'stateToken': 'DRAFT|2026-12-18T23:52:00',
+      'detailSections': [
+        {
+          'title': 'Fee items',
+          'entries': [
+            {
+              'title': 'Activities Fee',
+              'fields': [
+                {'label': 'Amount', 'value': 'GH₵ 2.00'},
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    final api = _DelayedApprovalRefreshApiClient(item, asRequester: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('My requests'));
+    await tester.pumpAndSettle();
+    final loadsBeforeOpen = api.inboxLoads;
+    api.refreshGate = Completer<void>();
+    addTearDown(() => api.refreshGate?.complete());
+    final open = tester
+        .widget<InkWell>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('approval-row-${item.key}')),
+                matching: find.byType(InkWell),
+              )
+              .first,
+        )
+        .onTap!;
+    open();
+    open();
+    await tester.pumpAndSettle();
+
+    expect(api.inboxLoads, loadsBeforeOpen);
+    expect(find.text('Approval details'), findsOneWidget);
+    expect(find.text('Activities Fee'), findsOneWidget);
+  });
+
   testWidgets('approval table sorts and paginates eight records at a time', (
     tester,
   ) async {
@@ -1810,72 +1870,305 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'expense reversal approval shows decision-critical expense facts',
-    (tester) async {
-      await _useDesktopSurface(tester);
-      final item = _expenseReversalApproval();
-      final api = _SingleApprovalApiClient(item);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: Scaffold(
-            body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+  for (final width in [1200.0, 390.0]) {
+    testWidgets(
+      'movement shows the route and amount before extra details at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'SCHOOL_MOVEMENT:3',
+          'type': 'SCHOOL_MOVEMENT',
+          'entityId': 3,
+          'title': 'Account transfer · MOV-3',
+          'category': 'Transactions',
+          'status': 'PENDING_APPROVAL',
+          'amount': 6000,
+          'requesterName': 'Ben Benasco',
+          'approverName': 'Julis Attaka',
+          'requesterNote': 'Buy electricity',
+          'sourcePage': 'transactions',
+          'canApprove': true,
+          'canReject': true,
+          'detailSections': [
+            {
+              'title': 'Money movement',
+              'entries': [
+                {
+                  'title': 'MOV-3',
+                  'fields': [
+                    {
+                      'label': 'From',
+                      'value': 'MoMo · MTN Ghana Limited · •••• 2926 · ACC-5',
+                    },
+                    {
+                      'label': 'To',
+                      'value': 'Bank · EcoBank · •••• 2183 · ACC-3',
+                    },
+                    {'label': 'Handled by', 'value': 'Ben Benasco'},
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        final api = _SingleApprovalApiClient(item);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (_) {},
+              ),
+            ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(item.title));
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(find.text('GH₵ 6000.00'), findsOneWidget);
+        expect(
+          find.text('MoMo · MTN Ghana Limited · •••• 2926'),
+          findsOneWidget,
+        );
+        expect(find.text('Bank · EcoBank · •••• 2183'), findsOneWidget);
+        expect(find.text('Buy electricity'), findsOneWidget);
+        expect(find.text('Requested by Ben Benasco'), findsOneWidget);
+        expect(find.text('Handled by Ben Benasco'), findsNothing);
+        expect(find.textContaining('ACC-5'), findsNothing);
+        expect(find.text('Open in Transactions'), findsNothing);
+        await tester.ensureVisible(find.text('More details'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('More details'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ACC-5'), findsOneWidget);
+        expect(find.text('Open in Transactions'), findsOneWidget);
+        expect(find.text('Approve'), findsOneWidget);
+        expect(find.text('Reject'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
-      expect(find.text('Expense reversal'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('expense-reversal-compact-details')),
-        findsOneWidget,
-      );
-      for (final text in [
-        'Reverse EXP-2026-D6CB5C27',
-        'Monitor repair',
-        'GH₵ 500.00',
-        'Float - Cash',
-        'Cash',
-        'Mr. Tech',
-        'RCT-1002',
-        'Recording error',
-        'Return GH₵ 500.00 to the Cash petty-cash pocket.',
-        'Expense was recorded mistakenly.',
-      ]) {
-        expect(find.text(text), findsWidgets);
-      }
-      expect(find.text('Request summary'), findsNothing);
-      expect(find.text('View additional details'), findsNothing);
-      expect(find.text('Approve').hitTestable(), findsOneWidget);
-      await tester.tap(find.text('Approve').hitTestable());
-      await tester.pumpAndSettle();
-      expect(find.text('Approve expense reversal'), findsOneWidget);
-      expect(
-        find.text('Explain why reversing this expense is correct.'),
-        findsOneWidget,
-      );
-      expect(api.actions, 0);
-      await tester.enterText(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(TextFormField),
-        ),
-        'The original expense and evidence were verified.',
-      );
-      await tester.tap(find.text('Approve reversal'));
-      await tester.pumpAndSettle();
-      expect(api.actions, 1);
-      expect(api.lastAction, 'APPROVE');
-      expect(
-        api.lastReason,
-        'The original expense and evidence were verified.',
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
+    testWidgets(
+      'an approver opens the selected requisition directly at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'FINANCE_REQUISITION:8',
+          'type': 'FINANCE_REQUISITION',
+          'entityId': 8,
+          'title': 'Kitchen supplies',
+          'status': 'PENDING_APPROVAL',
+          'sourcePage': 'expenses',
+        });
+        final api = _DelayedApprovalRefreshApiClient(item);
+        ApprovalItem? opened;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (value) => opened = value,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final loads = api.inboxLoads;
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(opened?.entityId, 8);
+        expect(api.inboxLoads, loads);
+        expect(find.text('Requisition details'), findsNothing);
+        expect(api.actions, 0);
+      },
+    );
+
+    testWidgets(
+      'requisition puts amount, purpose and approver up front at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'FINANCE_REQUISITION:8',
+          'type': 'FINANCE_REQUISITION',
+          'entityId': 8,
+          'category': 'Expenses & petty cash',
+          'title': 'School Bus fuel',
+          'subtitle': 'REQ-2026-0E17600C · SCHOOL_FUNDS',
+          'status': 'AWAITING_CHANGE_CONFIRMATION',
+          'amount': 240,
+          'requesterName': 'Julis Attaka',
+          'approverName': 'Ben Benasco',
+          'requesterNote': 'Fuel for the school bus',
+          'submittedAt': '2026-12-23T23:57:00',
+          'sourcePage': 'expenses',
+          'detailSections': [
+            {
+              'title': 'Requisition',
+              'entries': [
+                {
+                  'title': 'REQ-2026-0E17600C',
+                  'subtitle': 'School Bus fuel',
+                  'fields': [
+                    {'label': 'Requested', 'value': '240.00'},
+                    {'label': 'Funding source', 'value': 'SCHOOL_FUNDS'},
+                    {'label': 'Vendor', 'value': 'Not specified'},
+                    {'label': 'Category', 'value': 'Transport'},
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        ApprovalItem? opened;
+        final api = _DelayedApprovalRefreshApiClient(item, asRequester: true);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (value) => opened = value,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('My requests'));
+        await tester.pumpAndSettle();
+        final loadsBeforeOpen = api.inboxLoads;
+        final refreshGate = Completer<void>();
+        api.refreshGate = refreshGate;
+        addTearDown(refreshGate.complete);
+        await tester.ensureVisible(find.text(item.title));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(api.inboxLoads, loadsBeforeOpen);
+
+        final drawer = find
+            .ancestor(
+              of: find.text('Requisition details'),
+              matching: find.byType(Material),
+            )
+            .first;
+        for (final text in [
+          'School Bus fuel',
+          'REQ-2026-0E17600C',
+          'Amount requested',
+          'GH₵ 240.00',
+          'School funds',
+          'Fuel for the school bus',
+          'Ben Benasco',
+          'Transport',
+        ]) {
+          expect(
+            find.descendant(of: drawer, matching: find.text(text)),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Request summary'), findsNothing);
+        expect(find.text('View additional details'), findsNothing);
+        expect(find.text('Not specified'), findsNothing);
+        final action = find.text('Open in Expenses & Petty Cash');
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(opened?.entityId, 8);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final width in [1200.0, 390.0]) {
+    testWidgets(
+      'expense reversal approval keeps decision-critical facts visible at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = _expenseReversalApproval();
+        final api = _SingleApprovalApiClient(item);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Expense reversal'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('expense-reversal-compact-details')),
+          findsOneWidget,
+        );
+        final body = find.byKey(
+          const ValueKey('expense-reversal-compact-details'),
+        );
+        Finder detail(String text) =>
+            find.descendant(of: body, matching: find.text(text));
+        for (final text in [
+          'EXP-2026-D6CB5C27',
+          'Monitor repair',
+          'Full amount to reverse',
+          'GH₵ 500.00',
+          'Recording error',
+          'This amount will return to the Cash pocket.',
+          'Expense was recorded mistakenly.',
+          'Original expense details',
+        ]) {
+          expect(detail(text), findsOneWidget);
+        }
+        expect(detail('Mr. Tech'), findsNothing);
+        expect(detail('RCT-1002'), findsNothing);
+        await tester.tap(detail('Original expense details'));
+        await tester.pumpAndSettle();
+        for (final text in ['Float - Cash', 'Cash', 'Mr. Tech', 'RCT-1002']) {
+          expect(detail(text), findsOneWidget);
+        }
+        expect(detail('GH₵ 500.00'), findsOneWidget);
+        await tester.tap(detail('Original expense details'));
+        await tester.pumpAndSettle();
+        expect(find.text('Request summary'), findsNothing);
+        expect(find.text('View additional details'), findsNothing);
+        expect(find.text('Approve').hitTestable(), findsOneWidget);
+        await tester.tap(find.text('Approve').hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.text('Approve expense reversal'), findsOneWidget);
+        expect(
+          find.text('Explain why reversing this expense is correct.'),
+          findsOneWidget,
+        );
+        expect(api.actions, 0);
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextFormField),
+          ),
+          'The original expense and evidence were verified.',
+        );
+        await tester.tap(find.text('Approve reversal'));
+        await tester.pumpAndSettle();
+        expect(api.actions, 1);
+        expect(api.lastAction, 'APPROVE');
+        expect(
+          api.lastReason,
+          'The original expense and evidence were verified.',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }
 
 Future<void> _useDesktopSurface(WidgetTester tester) async {
@@ -2028,13 +2321,13 @@ ApprovalItem _expenseReversalApproval() => ApprovalItem.fromJson({
             {'label': 'Recorded amount', 'value': 'GH₵ 500.00'},
             {'label': 'Amount to reverse', 'value': 'GH₵ 500.00'},
             {'label': 'Funding source', 'value': 'Float - Cash'},
-            {'label': 'Payment channel', 'value': 'Cash'},
+            {'label': 'Payment channel', 'value': 'FLOAT_CASH'},
             {'label': 'Payee', 'value': 'Mr. Tech'},
             {'label': 'Receipt', 'value': 'RCT-1002'},
             {'label': 'Reason type', 'value': 'Recording error'},
             {
               'label': 'Financial effect',
-              'value': 'Return GH₵ 500.00 to the Cash petty-cash pocket.',
+              'value': 'GH₵ 500.00 will return to the CASH pocket.',
             },
             {'label': 'Requester', 'value': 'Kofi Nketia'},
             {'label': 'Approver', 'value': 'Adjoa Mensah'},

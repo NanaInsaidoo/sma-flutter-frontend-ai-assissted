@@ -79,6 +79,7 @@ class ApprovalItem {
     this.stateToken = '',
     this.stockHandoverQuantity,
     this.detailSections = const [],
+    this.accountFiles = const [],
     required this.canApprove,
     required this.canReject,
     required this.canWithdraw,
@@ -114,6 +115,7 @@ class ApprovalItem {
   final String stateToken;
   final int? stockHandoverQuantity;
   final List<ApprovalDetailSection> detailSections;
+  final List<Map<String, dynamic>> accountFiles;
   final bool canApprove;
   final bool canReject;
   final bool canWithdraw;
@@ -162,6 +164,10 @@ class ApprovalItem {
       status == 'PENDING_DISBURSEMENT' ||
       status == 'AWAITING_RECIPIENT_CONFIRMATION' ||
       status == 'PENDING_CORRECTION' ||
+      status == 'AWAITING_SPEND_RECORD' ||
+      status == 'CHANGE_DUE' ||
+      status == 'CHANGE_DISPUTED' ||
+      status == 'AWAITING_CHANGE_CONFIRMATION' ||
       status == 'REFUND_PENDING' ||
       status == 'APPROVED_REGENERATION_REQUIRED' ||
       status == 'REGENERATION_IN_PROGRESS' ||
@@ -215,6 +221,8 @@ class ApprovalItem {
       version: (json['version'] as num?)?.toInt(),
       stateToken: text('stateToken'),
       stockHandoverQuantity: (json['stockHandoverQuantity'] as num?)?.toInt(),
+      accountFiles: (json['accountFiles'] as List? ?? const [])
+          .cast<Map<String, dynamic>>(),
       detailSections: (json['detailSections'] as List? ?? const [])
           .whereType<Map>()
           .map(

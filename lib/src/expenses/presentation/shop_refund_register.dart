@@ -6,6 +6,20 @@ import '../../shop/domain/shop_refund_status.dart';
 import '../../shop/presentation/shop_review_summary.dart';
 import '../data/finance_api_client.dart';
 
+Future<bool> showShopRefundPaymentDialog({
+  required BuildContext context,
+  required FinanceApiClient api,
+  required String schoolId,
+  required Map<String, dynamic> row,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) =>
+          _ShopRefundPaymentDialog(api: api, schoolId: schoolId, row: row),
+    ) ==
+    true;
+
 class ShopRefundRegister extends StatefulWidget {
   const ShopRefundRegister({
     super.key,
@@ -38,7 +52,7 @@ class ShopRefundRegister extends StatefulWidget {
 
 class _ShopRefundRegisterState extends State<ShopRefundRegister> {
   List<Map<String, dynamic>> _rows = [];
-  bool _loading = true;
+  bool _loading = false;
   bool _paying = false;
   String? _error;
 
@@ -49,6 +63,8 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
   }
 
   Future<void> _load() async {
+    if (_loading) return;
+    setState(() => _loading = true);
     try {
       final rows = await ShopRefundRegister.load(widget.api, widget.schoolId);
       if (!mounted) return;
@@ -67,19 +83,16 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
   }
 
   Future<void> _recordPayment(Map<String, dynamic> row) async {
-    if (_paying) return;
+    if (_paying || _loading) return;
     setState(() => _paying = true);
     try {
-      final changed = await showDialog<bool>(
+      final changed = await showShopRefundPaymentDialog(
         context: context,
-        barrierDismissible: false,
-        builder: (_) => _ShopRefundPaymentDialog(
-          api: widget.api,
-          schoolId: widget.schoolId,
-          row: row,
-        ),
+        api: widget.api,
+        schoolId: widget.schoolId,
+        row: row,
       );
-      if (changed == true && mounted) await _load();
+      if (changed && mounted) await _load();
     } finally {
       if (mounted) setState(() => _paying = false);
     }
@@ -91,9 +104,10 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
     final paid = _rows.where((row) => row['status'] == 'COMPLETED');
     return ActiveViewRefresh(
       onInteraction: false,
+      enabled: !_paying,
       onRefresh: _load,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
@@ -111,14 +125,14 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
             ],
           ),
           const Text(
-            'Pay approved customer refunds through your accounting account or book and record the payment reference here.',
+            'Pay approved refunds from the main school account, then record the payment reference here.',
             style: TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 16),
           if (_loading) const LinearProgressIndicator(),
           if (_error != null)
             Text(_error!, style: const TextStyle(color: AppColors.red)),
-          if (!_loading && _error == null) ...[
+          if ((!_loading || _rows.isNotEmpty) && _error == null) ...[
             _table('Awaiting payment', pending.toList(), true),
             const SizedBox(height: 16),
             _table('Paid refunds', paid.toList(), false),
@@ -153,6 +167,7 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
               child: DataTable(
                 columns: [
                   const DataColumn(label: Text('Receipt')),
+                  const DataColumn(label: Text('Requisition')),
                   const DataColumn(label: Text('Customer')),
                   const DataColumn(label: Text('Approver')),
                   const DataColumn(
@@ -173,6 +188,7 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
                       (row) => DataRow(
                         cells: [
                           DataCell(Text('${row['receiptReference'] ?? "—"}')),
+                          DataCell(Text('${row['requisitionCode'] ?? "—"}')),
                           DataCell(Text('${row['buyerName'] ?? "—"}')),
                           DataCell(Text('${row['approverName'] ?? "—"}')),
                           DataCell(Text(_money(row['refundAmount']))),
@@ -199,15 +215,17 @@ class _ShopRefundRegisterState extends State<ShopRefundRegister> {
                           ],
                           if (payable)
                             DataCell(
-                              FilledButton(
-                                key: ValueKey(
-                                  'accounting-pay-shop-refund-${row['id']}',
-                                ),
-                                onPressed: _paying
-                                    ? null
-                                    : () => _recordPayment(row),
-                                child: const Text('Record paid refund'),
-                              ),
+                              row['canRecordPayment'] == false
+                                  ? const Text('Awaiting Accounting')
+                                  : FilledButton(
+                                      key: ValueKey(
+                                        'accounting-pay-shop-refund-${row['id']}',
+                                      ),
+                                      onPressed: _paying || _loading
+                                          ? null
+                                          : () => _recordPayment(row),
+                                      child: const Text('Record paid refund'),
+                                    ),
                             ),
                         ],
                       ),
@@ -239,9 +257,8 @@ class _ShopRefundPaymentDialog extends StatefulWidget {
 
 class _ShopRefundPaymentDialogState extends State<_ShopRefundPaymentDialog> {
   final _form = GlobalKey<FormState>();
-  final _book = TextEditingController();
   final _reference = TextEditingController();
-  String _method = 'CASH';
+  String _method = 'BANK_TRANSFER';
   DateTime _paymentDate = DateTime.now();
   bool _paid = false;
   bool _saving = false;
@@ -249,7 +266,6 @@ class _ShopRefundPaymentDialogState extends State<_ShopRefundPaymentDialog> {
 
   @override
   void dispose() {
-    _book.dispose();
     _reference.dispose();
     super.dispose();
   }
@@ -258,7 +274,8 @@ class _ShopRefundPaymentDialogState extends State<_ShopRefundPaymentDialog> {
       value == null || value.trim().isEmpty ? 'Required' : null;
 
   Future<void> _save() async {
-    if (_saving || !_paid || !_form.currentState!.validate()) return;
+    if (_saving || !_paid || _form.currentState?.validate() != true) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       _saving = true;
       _error = null;
@@ -270,127 +287,145 @@ class _ShopRefundPaymentDialogState extends State<_ShopRefundPaymentDialog> {
           'version': widget.row['version'],
           'amount': widget.row['refundAmount'],
           'method': _method,
-          'accountingBook': _book.text.trim(),
           'reference': _reference.text.trim(),
           'paymentDate': _paymentDate.toIso8601String().split('T').first,
         },
       );
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() {
+          _error = '$error';
+          _saving = false;
+        });
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Record customer refund payment'),
-    scrollable: true,
-    content: SizedBox(
-      width: 480,
-      child: Form(
-        key: _form,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '${widget.row['buyerName']}',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-            ),
-            Text(
-              '${widget.row['receiptReference']}',
-              style: const TextStyle(color: AppColors.muted),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: ShopReviewSummary(
-                key: const ValueKey('accounting-refund-amount-summary'),
-                label: 'Approved refund amount',
-                value: _money(widget.row['refundAmount']),
-              ),
-            ),
-            DropdownButtonFormField<String>(
-              key: const ValueKey('accounting-refund-method'),
-              value: _method,
-              decoration: const InputDecoration(labelText: 'Payment method'),
-              items: const [
-                DropdownMenuItem(value: 'CASH', child: Text('Cash')),
-                DropdownMenuItem(value: 'MOMO', child: Text('Mobile Money')),
-                DropdownMenuItem(
-                  value: 'BANK_TRANSFER',
-                  child: Text('Bank transfer'),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      title: const Text('Record customer refund payment'),
+      scrollable: true,
+      content: SizedBox(
+        width: 480,
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '${widget.row['buyerName']}',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
                 ),
-                DropdownMenuItem(value: 'CHEQUE', child: Text('Cheque')),
-                DropdownMenuItem(value: 'OTHER', child: Text('Other')),
-              ],
-              onChanged: (value) => setState(() => _method = value ?? 'CASH'),
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              key: const ValueKey('accounting-refund-book'),
-              controller: _book,
-              maxLength: 120,
-              decoration: const InputDecoration(
-                labelText: 'Accounting book / payment account',
               ),
-              validator: _required,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-            ),
-            TextFormField(
-              key: const ValueKey('accounting-refund-reference'),
-              controller: _reference,
-              maxLength: 120,
-              decoration: const InputDecoration(
-                labelText: 'Payment or voucher reference',
+              Text(
+                '${widget.row['receiptReference']}',
+                style: const TextStyle(color: AppColors.muted),
               ),
-              validator: _required,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Payment date'),
-              subtitle: Text(_dateText(_paymentDate.toIso8601String())),
-              trailing: const Icon(Icons.calendar_today_outlined),
-              onTap: () async {
-                final date = await showDatePicker(
-                  context: context,
-                  initialDate: _paymentDate,
-                  firstDate: DateTime(2020),
-                  lastDate: DateTime.now(),
-                );
-                if (date != null && mounted) {
-                  setState(() => _paymentDate = date);
-                }
-              },
-            ),
-            CheckboxListTile(
-              key: const ValueKey('accounting-refund-paid'),
-              contentPadding: EdgeInsets.zero,
-              value: _paid,
-              onChanged: (value) => setState(() => _paid = value == true),
-              title: const Text(
-                'I confirm the approved amount has been paid to the customer.',
+              if (widget.row['requisitionCode'] != null)
+                Text('Requisition ${widget.row['requisitionCode']}'),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: ShopReviewSummary(
+                  key: const ValueKey('accounting-refund-amount-summary'),
+                  label: 'Approved refund amount',
+                  value: _money(widget.row['refundAmount']),
+                ),
               ),
-            ),
-            if (_error != null)
-              Text(_error!, style: const TextStyle(color: AppColors.red)),
-          ],
+              DropdownButtonFormField<String>(
+                key: const ValueKey('accounting-refund-method'),
+                value: _method,
+                decoration: const InputDecoration(labelText: 'Payment method'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'SCHOOL_CASH',
+                    child: Text('School cash'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'DIRECT_MOMO',
+                    child: Text('School Mobile Money'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'BANK_TRANSFER',
+                    child: Text('Bank transfer'),
+                  ),
+                  DropdownMenuItem(value: 'CHEQUE', child: Text('Cheque')),
+                ],
+                onChanged: _saving
+                    ? null
+                    : (value) =>
+                          setState(() => _method = value ?? 'BANK_TRANSFER'),
+              ),
+              const SizedBox(height: 12),
+              const InputDecorator(
+                decoration: InputDecoration(labelText: 'Funding account'),
+                child: Text('Main school account'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const ValueKey('accounting-refund-reference'),
+                controller: _reference,
+                readOnly: _saving,
+                maxLength: 120,
+                decoration: const InputDecoration(
+                  labelText: 'Payment or voucher reference',
+                ),
+                validator: _required,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Payment date'),
+                subtitle: Text(_dateText(_paymentDate.toIso8601String())),
+                trailing: const Icon(Icons.calendar_today_outlined),
+                onTap: _saving
+                    ? null
+                    : () async {
+                        final date = await showDatePicker(
+                          context: context,
+                          initialDate: _paymentDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime.now(),
+                        );
+                        if (date != null && mounted) {
+                          setState(() => _paymentDate = date);
+                        }
+                      },
+              ),
+              CheckboxListTile(
+                key: const ValueKey('accounting-refund-paid'),
+                contentPadding: EdgeInsets.zero,
+                value: _paid,
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() => _paid = value == true),
+                title: const Text(
+                  'I confirm the approved amount has been paid to the customer.',
+                ),
+              ),
+              if (_error != null)
+                Text(_error!, style: const TextStyle(color: AppColors.red)),
+            ],
+          ),
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('accounting-refund-submit'),
+          onPressed: !_paid || _saving ? null : _save,
+          child: Text(_saving ? 'Recording…' : 'Record payment'),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: _saving ? null : () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(
-        key: const ValueKey('accounting-refund-submit'),
-        onPressed: !_paid || _saving ? null : _save,
-        child: Text(_saving ? 'Recording…' : 'Record payment'),
-      ),
-    ],
   );
 }
 
