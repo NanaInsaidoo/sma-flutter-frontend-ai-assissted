@@ -1573,12 +1573,6 @@ class _DashboardBody extends StatelessWidget {
         onOpenFinalReports: () => onSelectPage(_SchoolAdminPage.finalReports),
         onOpenIncidents: () => onSelectPage(_SchoolAdminPage.incidents),
         onOpenSettings: () => onSelectPage(_SchoolAdminPage.settings),
-        onOpenTermDates: () => showPreparedTermDateEditor(
-          context: context,
-          schoolId: schoolId,
-          accessToken: accessToken,
-          onRefreshAccessToken: onRefreshAccessToken,
-        ),
         onEditCurrentTermDates: canManageTermClosure
             ? (termId) async {
                 final saved = await showCurrentTermDateEditor(

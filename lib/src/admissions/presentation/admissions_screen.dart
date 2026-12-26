@@ -541,6 +541,7 @@ class HouseholdsGuardiansScreen extends StatefulWidget {
 
 class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
   String _search = '';
+  GuardianSetupStatus? _setupFilter;
   late final AdmissionsApiClient _api;
   late Future<List<_HouseholdRecord>> _householdsFuture;
 
@@ -563,9 +564,12 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
 
   List<_HouseholdRecord> _visibleHouseholds(List<_HouseholdRecord> households) {
     final query = _search.trim().toLowerCase();
-    if (query.isEmpty) return households;
     return households.where((household) {
-      return (household.directoryHousehold?.matches(query) ?? false) ||
+      if (_setupFilter != null && household.directoryHousehold?.guardianSetup != _setupFilter) {
+        return false;
+      }
+      return query.isEmpty ||
+          (household.directoryHousehold?.matches(query) ?? false) ||
           household.householdName.toLowerCase().contains(query) ||
           household.primaryGuardian.toLowerCase().contains(query) ||
           household.phone.toLowerCase().contains(query);
@@ -605,6 +609,8 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                         _HouseholdSummaryCards(households: households),
                         const SizedBox(height: 18),
                         _HouseholdFilters(
+                          setupFilter: _setupFilter,
+                          onSetupChanged: (value) => setState(() => _setupFilter = value),
                           onSearchChanged: (value) =>
                               setState(() => _search = value),
                         ),
@@ -822,9 +828,7 @@ class _HouseholdSummaryCards extends StatelessWidget {
   Widget build(BuildContext context) {
     final incomplete = households
         .where(
-          (item) =>
-              item.status == 'Guardian incomplete' ||
-              item.status == 'No student added',
+          (item) => item.directoryHousehold?.guardianSetup == GuardianSetupStatus.detailsIncomplete,
         )
         .length;
     final pendingReviews = households.fold<int>(
@@ -1014,29 +1018,15 @@ class _AdmissionsFilters extends StatelessWidget {
 }
 
 class _HouseholdFilters extends StatelessWidget {
-  const _HouseholdFilters({required this.onSearchChanged});
-  final ValueChanged<String> onSearchChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return _FilterBar(
-      searchHint: 'Search by guardian name, phone, or household',
-      onSearchChanged: onSearchChanged,
-      filters: const ['All statuses', 'All guardians'],
-    );
-  }
-}
-
-class _FilterBar extends StatelessWidget {
-  const _FilterBar({
-    required this.searchHint,
+  const _HouseholdFilters({
     required this.onSearchChanged,
-    required this.filters,
+    required this.setupFilter,
+    required this.onSetupChanged,
   });
 
-  final String searchHint;
   final ValueChanged<String> onSearchChanged;
-  final List<String> filters;
+  final GuardianSetupStatus? setupFilter;
+  final ValueChanged<GuardianSetupStatus?> onSetupChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -1052,22 +1042,27 @@ class _FilterBar extends StatelessWidget {
               width: 420,
               child: TextField(
                 onChanged: onSearchChanged,
-                decoration: InputDecoration(
-                  hintText: searchHint,
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                decoration: const InputDecoration(
+                  hintText: 'Search by guardian name, phone, or household',
+                  prefixIcon: Icon(Icons.search_rounded),
+                  contentPadding: EdgeInsets.symmetric(vertical: 13),
                 ),
               ),
             ),
-            ...filters.map(
-              (filter) => SizedBox(
-                width: 170,
-                child: DropdownButtonFormField<String>(
-                  value: filter,
-                  isExpanded: true,
-                  items: [DropdownMenuItem(value: filter, child: Text(filter))],
-                  onChanged: (_) {},
-                ),
+            SizedBox(
+              width: 216,
+              child: DropdownButtonFormField<GuardianSetupStatus>(
+                key: const Key('guardian-setup-filter'),
+                value: setupFilter,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Guardian setup'),
+                hint: const Text('All statuses'),
+                items: [
+                  const DropdownMenuItem(child: Text('All statuses')),
+                  for (final status in GuardianSetupStatus.values)
+                    DropdownMenuItem(value: status, child: Text(status.label)),
+                ],
+                onChanged: onSetupChanged,
               ),
             ),
           ],
@@ -1161,7 +1156,7 @@ class _HouseholdsTable extends StatelessWidget {
               'Students',
               'Pending reviews',
               'Started',
-              'Status',
+              'Guardian setup',
             ],
           );
         }
@@ -15427,18 +15422,12 @@ _HouseholdRecord _householdFromDirectory(GuardianDirectoryHousehold household) {
     phone: household.primary.phone.isEmpty
         ? 'No phone yet'
         : household.primary.phone,
-    status: household.id == null
-        ? 'No household linked'
-        : household.incomplete
-        ? 'Guardian incomplete'
-        : household.pendingReviewCount > 0
-        ? 'Pending review'
-        : 'Ready for student',
-    statusColor: household.id == null || household.incomplete
-        ? AppColors.amber
-        : household.pendingReviewCount > 0
-        ? AppColors.blue
-        : AppColors.green,
+    status: household.guardianSetup.label,
+    statusColor: switch (household.guardianSetup) {
+      GuardianSetupStatus.complete => AppColors.green,
+      GuardianSetupStatus.awaitingApproval => AppColors.blue,
+      _ => AppColors.amber,
+    },
     students: household.studentCount,
     pendingGuardians: household.pendingCount,
     started: _formatDateText(household.primary.createdAt),

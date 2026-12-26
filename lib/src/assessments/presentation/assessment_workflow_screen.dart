@@ -8147,6 +8147,23 @@ class _CompleteAssessmentWorkflowState
     return true;
   }
 
+  List<DropdownMenuItem<String>> _correctionApproverItems(
+    List<Map<String, dynamic>> approvers,
+  ) => approvers
+      .map((entry) {
+        final username = '${entry['username'] ?? ''}'.trim();
+        final name = '${entry['name'] ?? username}'.trim();
+        final role = '${entry['role'] ?? ''}'
+            .replaceAll('_', ' ')
+            .toLowerCase();
+        return DropdownMenuItem(
+          value: username,
+          child: Text(role.isEmpty ? name : '$name · $role'),
+        );
+      })
+      .where((item) => item.value?.isNotEmpty == true)
+      .toList();
+
   String? _evaluationCriterionKey(String value) {
     final normalized = value
         .trim()
