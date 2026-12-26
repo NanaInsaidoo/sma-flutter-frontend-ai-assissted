@@ -3938,6 +3938,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               if (item.varianceResolution.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Text(_reconciliationResolutionLabel(item.varianceResolution)),
+              ] else if (item.status == _ReconciliationStatus.varianceClosed) ...[
+                const SizedBox(height: 12),
+                const Text('Reconciliation closed'),
               ],
             ],
           ],
@@ -3985,7 +3988,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ),
               if (item.varianceResolvedAt != null)
                 _ReadOnlyRow(
-                  item.varianceResolution.isEmpty ? 'Reconciliation closed' : 'Variance resolved',
+                  item.varianceResolution.isEmpty ? 'Closed by' : 'Variance resolved',
                   '${item.varianceResolvedBy ?? 'Administrator'} · ${_date(item.varianceResolvedAt!)}',
                 ),
             ],
