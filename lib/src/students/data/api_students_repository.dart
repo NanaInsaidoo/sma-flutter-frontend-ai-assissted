@@ -986,7 +986,9 @@ class ApiStudentsRepository implements StudentsRepository {
       guardianName: guardian?.displayName ?? 'Not provided',
       guardianRelationship: guardian?.relationship ?? '',
       guardianPhone: guardian?.phone ?? '',
-      householdId: detail.householdId == null
+      householdId: '${json['householdPublicId'] ?? ''}'.trim().isNotEmpty
+          ? '${json['householdPublicId']}'
+          : detail.householdId == null
           ? ''
           : 'Household ${detail.householdId}',
       householdRecordId: detail.householdId,
@@ -1267,6 +1269,7 @@ List<StudentFeeAdjustment> studentFeeAdjustmentsFromAccount(
           id: item.isTemplateAdjustment
               ? 'WAIVER-${item.adjustmentId}'
               : '${item.adjustmentId}',
+          publicId: item.publicId,
           feeName: item.feeName.isEmpty ? 'Overall fee account' : item.feeName,
           type: type.contains('SURCHARGE') || item.amount > 0
               ? StudentFeeAdjustmentType.surcharge
@@ -1289,6 +1292,7 @@ StudentFeeAdjustment _studentAdjustment(FeeAdjustment item) {
   final type = item.adjustmentType.toUpperCase();
   return StudentFeeAdjustment(
     id: '${item.id}',
+    publicId: item.publicId,
     feeName: item.feeName,
     type: type.contains('SURCHARGE') || item.amount > 0
         ? StudentFeeAdjustmentType.surcharge
@@ -1320,7 +1324,7 @@ List<StudentPayment> _payments(FeeStudentAccount? account) {
           )),
       amount: amountApplied,
       method: item.paymentMethod,
-      receiptNumber: item.referenceNumber,
+      receiptNumber: item.displayReference,
       recordedAmount: item.amount,
       refundedAmount: item.refundedAmount,
       status: status,

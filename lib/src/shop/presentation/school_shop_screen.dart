@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -1753,7 +1754,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
               _ShopTableColumn(
                 label: 'Item code',
                 sortValue: (item) => item['sku'],
-                cell: (item) => Text('${item['sku']}'),
+                cell: (item) => Text(displayPublicIds('${item['sku']}')),
               ),
               _ShopTableColumn(
                 label: 'Category',
@@ -2444,7 +2445,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
               _ShopTableColumn(
                 label: 'Reference',
                 sortValue: (row) => row['reference'],
-                cell: (row) => Text('${row['reference']}'),
+                cell: (row) => Text(displayPublicIds('${row['reference']}')),
               ),
             ],
           ),
@@ -2742,7 +2743,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        '${item['sku']} · ${item['category']}',
+                        displayPublicIds(
+                          '${item['sku']} · ${item['category']}',
+                        ),
                         style: const TextStyle(color: AppColors.muted),
                       ),
                     ),
@@ -3081,7 +3084,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                 'Recorded by ${purchase['recordedByName'] ?? purchase['buyerName']}',
               ),
               if ('${purchase['sourceReference'] ?? ''}'.trim().isNotEmpty)
-                Text('Reference: ${purchase['sourceReference']}'),
+                Text(
+                  displayPublicIds('Reference: ${purchase['sourceReference']}'),
+                ),
               const SizedBox(height: 14),
               _ModernShopTable<ShopJson>(
                 tableKey: 'shop-purchase-lines-${purchase['id']}',
@@ -4532,7 +4537,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       ]);
     }
     for (final count in _maps(report['reconciliations'])) {
-      final reference = 'RECON-${count['id']}';
+      final reference =
+          '${count['publicId'] ?? count['reference'] ?? 'RECON-${count['id']}'}';
       final cash = _reportNumber(count['cashVariance']);
       final momo = _reportNumber(count['momoVariance']);
       final stock = (count['stockVarianceUnits'] as num?)?.toInt() ?? 0;
@@ -4620,7 +4626,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           adjustment['decidedAt'] ?? adjustment['submittedAt'],
         ),
         'INVENTORY ADJUSTMENT',
-        'ADJ-${adjustment['id']}',
+        '${adjustment['publicId'] ?? adjustment['reference'] ?? 'ADJ-${adjustment['id']}'}',
         adjustment['requester'],
         adjustment['approver'],
         '',
@@ -4874,7 +4880,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                         _ShopTableColumn(
                           label: 'Receipt',
                           sortValue: (row) => row['reference'],
-                          cell: (row) => Text('${row['reference']}'),
+                          cell: (row) => Text(displayPublicIds('${row['reference']}')),
                         ),
                         _ShopTableColumn(
                           label: 'Buyer',
@@ -5080,7 +5086,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                         _ShopTableColumn(
                           label: 'Reference',
                           sortValue: (row) => row['reference'],
-                          cell: (row) => Text('${row['reference']}'),
+                          cell: (row) => Text(displayPublicIds('${row['reference']}')),
                         ),
                         _ShopTableColumn(
                           label: 'From',
@@ -6436,7 +6442,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           label: 'Receipt',
           sortValue: (row) => row['reference'],
           cell: (row) => Text(
-            '${row['reference']}',
+            displayPublicIds('${row['reference']}'),
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
@@ -7036,7 +7042,7 @@ class _CollectionLookupRow extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 2),
-        Text(reference, style: theme.textTheme.bodySmall),
+        Text(displayPublicIds(reference), style: theme.textTheme.bodySmall),
         const SizedBox(height: 8),
         DecoratedBox(
           decoration: BoxDecoration(
@@ -7138,7 +7144,7 @@ class _CollectionReviewDetails extends StatelessWidget {
         ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
       ),
       const SizedBox(height: 2),
-      Text(reference, style: const TextStyle(color: AppColors.muted)),
+      Text(displayPublicIds(reference), style: const TextStyle(color: AppColors.muted)),
       const Divider(height: 24),
       for (final line in groupShopReceiptLines(_maps(lines)))
         Padding(
@@ -7195,7 +7201,7 @@ class _Metric extends StatelessWidget {
         Text(label, style: const TextStyle(color: AppColors.muted)),
         const SizedBox(height: 4),
         Text(
-          value,
+          displayPublicIds(value),
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
         ),
       ],
@@ -7281,7 +7287,7 @@ class _InventoryQuantityCard extends StatelessWidget {
         ),
         const SizedBox(height: 5),
         Text(
-          value,
+          displayPublicIds(value),
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
         ),
       ],
@@ -7311,7 +7317,10 @@ class _InventoryInfo extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 3),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Text(
+          displayPublicIds(value),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
       ],
     ),
   );
@@ -7797,7 +7806,7 @@ class _SellerProfileDialog extends StatelessWidget {
         Text(label, style: const TextStyle(color: AppColors.muted)),
         const SizedBox(height: 3),
         Text(
-          value,
+          displayPublicIds(value),
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
         ),
       ],
@@ -7960,7 +7969,9 @@ class _SellerProfileDialog extends StatelessWidget {
                             (row) => ListTile(
                               dense: true,
                               title: Text(
-                                '${row['reference']} · ${row['buyer']}',
+                                displayPublicIds(
+                                  '${row['reference']} · ${row['buyer']}',
+                                ),
                               ),
                               subtitle: Text(
                                 '${_dateLabel(row['createdAt'])} · ${_status(row['paymentMethod'])} · ${_status(row['status'])}',
@@ -7980,7 +7991,9 @@ class _SellerProfileDialog extends StatelessWidget {
                     ListTile(
                       dense: true,
                       title: Text(
-                        '${row['reference']} · ${row['sender']} to ${row['recipient']}',
+                        displayPublicIds(
+                          '${row['reference']} · ${row['sender']} to ${row['recipient']}',
+                        ),
                       ),
                       subtitle: Text(_status(row['status'])),
                       trailing: Text(_money(row['amount'])),
@@ -7988,7 +8001,11 @@ class _SellerProfileDialog extends StatelessWidget {
                   for (final row in reconciliations.take(6))
                     ListTile(
                       dense: true,
-                      title: Text('Reconciliation #${row['id']}'),
+                      title: Text(
+                        displayPublicIds(
+                          'Reconciliation ${row['publicId'] ?? '#${row['id']}'}',
+                        ),
+                      ),
                       subtitle: Text(
                         '${_dateLabel(row['cutoff'])} · ${_status(row['status'])}',
                       ),
@@ -8550,7 +8567,7 @@ class _ItemDialogState extends State<_ItemDialog> {
                         ..._categoryOptions.map(
                           (value) => DropdownMenuItem<String>(
                             value: value,
-                            child: Text(value),
+                            child: Text(displayPublicIds(value)),
                           ),
                         ),
                         const DropdownMenuItem<String>(
@@ -10608,7 +10625,7 @@ class _CancellationRequestDialogState
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
             ),
             Text(
-              '${widget.receipt['reference']}',
+              displayPublicIds('${widget.receipt['reference']}'),
               style: const TextStyle(color: AppColors.muted),
             ),
             const SizedBox(height: 12),
@@ -12185,7 +12202,7 @@ class _ReceiptDetail extends StatelessWidget {
         Expanded(
           flex: 3,
           child: SelectableText(
-            value,
+            displayPublicIds(value),
             textAlign: TextAlign.right,
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),

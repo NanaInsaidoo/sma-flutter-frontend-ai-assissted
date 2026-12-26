@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/approver_picker.dart';
@@ -1451,7 +1452,12 @@ class _StudentRequirementTableRow extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child:
-            child ?? Text(value, overflow: TextOverflow.ellipsis, style: style),
+            child ??
+            Text(
+              displayPublicIds(value),
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
       ),
     );
     return Container(
@@ -2997,7 +3003,7 @@ class _TableValue extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.only(right: 10),
         child: Text(
-          value,
+          displayPublicIds(value),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(color: color, fontWeight: FontWeight.w600),
@@ -3535,7 +3541,7 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(value),
+                              child: Text(displayPublicIds(value)),
                             ),
                           )
                           .toList(),
@@ -3886,7 +3892,7 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(value),
+                              child: Text(displayPublicIds(value)),
                             ),
                           )
                           .toList(),

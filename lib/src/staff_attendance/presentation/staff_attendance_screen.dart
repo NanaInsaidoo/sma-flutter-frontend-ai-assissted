@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import '../../attendance/presentation/attendance_change_history_dialog.dart';
 import '../../attendance/presentation/attendance_reason_dialog.dart';
@@ -423,7 +424,7 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             color: color,
             fontSize: 26,
@@ -1074,7 +1075,7 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
   void _message(String value, {bool error = false}) =>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(value),
+          content: Text(displayPublicIds(value)),
           backgroundColor: error ? AppColors.red : AppColors.green,
         ),
       );

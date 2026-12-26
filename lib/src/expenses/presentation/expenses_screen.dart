@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -509,7 +510,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final records = _expenses.where((item) {
       final matchesQuery =
           query.isEmpty ||
-          item.expenseId.toLowerCase().contains(query) ||
+          publicIdMatches(item.expenseId, query) ||
           item.description.toLowerCase().contains(query) ||
           item.payee.toLowerCase().contains(query) ||
           item.category.toLowerCase().contains(query) ||
@@ -619,7 +620,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final query = _topUpQuery.trim().toLowerCase();
     return _topUps.where((item) {
       final matchesQuery =
-          query.isEmpty || item.requestId.toLowerCase().contains(query);
+          query.isEmpty || publicIdMatches(item.requestId, query);
       final matchesStatus =
           _topUpFilter == 'All' || item.status.label == _topUpFilter;
       return matchesQuery && matchesStatus;
@@ -630,10 +631,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final query = _transferQuery.trim().toLowerCase();
     return _pocketTransfers.where((item) {
       return query.isEmpty ||
-          item.id.toLowerCase().contains(query) ||
+          publicIdMatches(item.id, query) ||
           item.fromPocket.toLowerCase().contains(query) ||
           item.toPocket.toLowerCase().contains(query) ||
-          item.reference.toLowerCase().contains(query);
+          publicIdMatches(item.reference, query);
     }).toList();
   }
 
@@ -659,11 +660,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final records = _refunds.where((item) {
       final matchesQuery =
           query.isEmpty ||
-          item.refundId.toLowerCase().contains(query) ||
-          item.originalExpenseId.toLowerCase().contains(query) ||
+          publicIdMatches(item.refundId, query) ||
+          publicIdMatches(item.originalExpenseId, query) ||
           item.originalDescription.toLowerCase().contains(query) ||
           item.payee.toLowerCase().contains(query) ||
-          item.reference.toLowerCase().contains(query);
+          publicIdMatches(item.reference, query);
       final matchesPeriod = switch (_refundPeriodFilter) {
         'This month' =>
           item.receivedDate.year == now.year &&
@@ -2611,7 +2612,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${oldest.requestId} has not been confirmed by the receiver. Late by $lateBy ${lateBy == 1 ? 'minute' : 'minutes'}.',
+                  displayPublicIds(
+                    '${oldest.requestId} has not been confirmed by the receiver. Late by $lateBy ${lateBy == 1 ? 'minute' : 'minutes'}.',
+                  ),
                   style: const TextStyle(color: AppColors.text),
                 ),
               ],
@@ -3424,7 +3427,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(value),
+                              child: Text(displayPublicIds(value)),
                             ),
                           )
                           .toList(),
@@ -3463,7 +3466,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           ),
                           Text(item.type.label),
                           Text(item.fundingLabel),
-                          Text(item.relatedReference),
+                          Text(displayPublicIds(item.relatedReference)),
                           Text(item.owner),
                           Text(_money(item.amount)),
                           Text(
@@ -3620,7 +3623,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                   .map(
                                     (value) => DropdownMenuItem(
                                       value: value,
-                                      child: Text(value),
+                                      child: Text(displayPublicIds(value)),
                                     ),
                                   )
                                   .toList(),
@@ -3828,7 +3831,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
         const SizedBox(height: 12),
         _financeRecordCard(
-          title: 'Reconciliation ${item.reference}',
+          title: displayPublicIds('Reconciliation ${item.reference}'),
           subtitle: requested
               ? 'Requested by ${item.requestedBy} · ${_date(item.requestedAt)}'
               : '${item.statusLabel} · ${item.assignedTo}',
@@ -3873,7 +3876,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             if (linkedFollowUp != null)
               OutlinedButton(
                 onPressed: () => _openFollowUpDetailDialog(linkedFollowUp),
-                child: Text('Open ${linkedFollowUp.reference}'),
+                child: Text(displayPublicIds('Open ${linkedFollowUp.reference}')),
               ),
           ],
           summary: [
@@ -4208,7 +4211,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           ),
                           Text(_money(item.amount)),
                           Text(_money(item.fee)),
-                          Text(item.reference),
+                          Text(displayPublicIds(item.reference)),
                           Text(_date(item.date)),
                           PopupMenuButton<_TransferAction>(
                             tooltip: 'Transfer actions',
@@ -9227,7 +9230,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${item.requestId} requests ${_money(item.requestedAmount)}.',
+                  displayPublicIds(
+                    '${item.requestId} requests ${_money(item.requestedAmount)}.',
+                  ),
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
@@ -12660,7 +12665,11 @@ class _ExpenseTable extends StatelessWidget {
                 onTap: () => onView(item),
               ),
               _MainCell(title: item.source.label, subtitle: item.channel.label),
-              Text(requisitionReference(item.requisitionId) ?? 'Not linked'),
+              Text(
+                displayPublicIds(
+                  requisitionReference(item.requisitionId) ?? 'Not linked',
+                ),
+              ),
               Text(
                 _money(item.accountingAmount),
                 style: const TextStyle(fontWeight: FontWeight.w800),
@@ -13070,7 +13079,7 @@ class _RefundTable extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.originalExpenseId),
+                    Text(displayPublicIds(item.originalExpenseId)),
                     Text(
                       item.originalDescription,
                       maxLines: 1,
@@ -13432,7 +13441,7 @@ class _CompactMetricCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(
                 color: AppColors.text,
                 fontSize: 23,
@@ -13715,7 +13724,7 @@ class _ReadOnlyRow extends StatelessWidget {
           const SizedBox(width: 16),
           Flexible(
             child: Text(
-              value,
+              displayPublicIds(value),
               textAlign: TextAlign.end,
               style: const TextStyle(fontWeight: FontWeight.w800),
             ),
@@ -13837,7 +13846,7 @@ class _InfoRow extends StatelessWidget {
           const SizedBox(width: 12),
           Flexible(
             child: Text(
-              value,
+              displayPublicIds(value),
               textAlign: TextAlign.right,
               style: const TextStyle(
                 color: AppColors.text,
@@ -13991,7 +14000,7 @@ class _TransferSummaryRow extends StatelessWidget {
           ),
         ),
         Text(
-          value,
+          displayPublicIds(value),
           style: style.copyWith(
             color: emphasize ? AppColors.green : AppColors.text,
           ),
@@ -14039,7 +14048,7 @@ class _ReconciliationMetric extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  value,
+                  displayPublicIds(value),
                   style: const TextStyle(
                     color: AppColors.text,
                     fontSize: 26,
@@ -14631,7 +14640,7 @@ class _DialogSummary extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           Text(
-            value,
+            displayPublicIds(value),
             textAlign: TextAlign.right,
             style: TextStyle(
               color: color,

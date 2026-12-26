@@ -234,6 +234,7 @@ class FeeStudent {
 class FeeAdjustment {
   const FeeAdjustment({
     required this.id,
+    this.publicId = '',
     required this.customStudentId,
     required this.studentName,
     required this.studentId,
@@ -262,6 +263,7 @@ class FeeAdjustment {
   });
 
   final int id;
+  final String publicId;
   final String customStudentId;
   final String studentName;
   final int studentId;
@@ -294,6 +296,7 @@ class FeeAdjustment {
     final type = json['adjustmentType'];
     return FeeAdjustment(
       id: _intValue(json['id'] ?? json['adjustmentId']),
+      publicId: '${json['publicId'] ?? ''}',
       customStudentId:
           '${json['customStudentId'] ?? (student is Map ? student['customStudentId'] : '') ?? ''}',
       studentName:
@@ -1578,6 +1581,7 @@ class FeeAssessmentLine {
 class FeeAccountAdjustment {
   const FeeAccountAdjustment({
     required this.adjustmentId,
+    this.publicId = '',
     required this.adjustmentType,
     required this.feeName,
     required this.description,
@@ -1588,6 +1592,7 @@ class FeeAccountAdjustment {
   });
 
   final int adjustmentId;
+  final String publicId;
   final String adjustmentType;
   final String feeName;
   final String description;
@@ -1604,6 +1609,7 @@ class FeeAccountAdjustment {
   factory FeeAccountAdjustment.fromJson(Map<String, dynamic> json) {
     return FeeAccountAdjustment(
       adjustmentId: _intValue(json['adjustmentId']),
+      publicId: '${json['publicId'] ?? ''}',
       adjustmentType: '${json['adjustmentType'] ?? 'Adjustment'}',
       feeName: '${json['feeName'] ?? ''}',
       description: '${json['description'] ?? ''}',
@@ -1640,6 +1646,7 @@ class FeeStudentPayment {
     required this.paymentDate,
     required this.paymentMethod,
     required this.referenceNumber,
+    this.receiptNumber = '',
     required this.receivedBy,
     required this.termId,
     required this.status,
@@ -1659,6 +1666,9 @@ class FeeStudentPayment {
   final DateTime? paymentDate;
   final String paymentMethod;
   final String referenceNumber;
+  final String receiptNumber;
+  String get displayReference =>
+      receiptNumber.isEmpty ? referenceNumber : receiptNumber;
   final String receivedBy;
   final int termId;
   final String status;
@@ -1680,6 +1690,7 @@ class FeeStudentPayment {
       paymentMethod:
           '${json['paymentMethodName'] ?? json['paymentMethod'] ?? ''}',
       referenceNumber: '${json['referenceNumber'] ?? ''}',
+      receiptNumber: '${json['receiptNumber'] ?? ''}',
       receivedBy: '${json['receivedBy'] ?? ''}',
       termId: _intValue(json['termId']),
       status: '${json['status'] ?? ''}',

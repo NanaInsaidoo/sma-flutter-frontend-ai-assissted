@@ -831,7 +831,11 @@ class GuardianPayment {
   final String status;
   factory GuardianPayment.fromJson(Map<String, dynamic> json) =>
       GuardianPayment(
-        reference: _text(json['paymentReference']),
+        reference: _text(
+          json['receiptNumber'] ??
+              json['referenceNumber'] ??
+              json['paymentReference'],
+        ),
         amount: _number(json['amount']),
         date: _dateText(json['paymentDate']),
         method: _text(json['paymentMethod']),

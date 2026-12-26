@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -4724,7 +4725,10 @@ class _CalendarDetailRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 2),
-              Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(
+                displayPublicIds(value),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
             ],
           ),
         ),
@@ -6464,7 +6468,7 @@ class _TeacherSummaryCard extends StatelessWidget {
               ),
               const SizedBox(height: 13),
               Text(
-                value,
+                displayPublicIds(value),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -7797,7 +7801,7 @@ class _SidebarButton extends StatelessWidget {
                           : const Color(0xFFC1CAD6),
                     ),
                   if (!collapsed) ...[
-                    SizedBox(width: isSubmenu ? 10 : 12),
+                    SizedBox(width: nested ? 10 : 12),
                     Expanded(
                       child: Text(
                         label,

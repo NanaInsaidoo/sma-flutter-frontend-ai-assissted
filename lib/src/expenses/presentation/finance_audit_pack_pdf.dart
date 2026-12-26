@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../../common/public_id.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -67,7 +68,7 @@ Future<Uint8List> buildFinanceAuditPackPdf({
                     ),
                   ),
                   pw.Text(
-                    '$schoolId | $termLabel',
+                    displayPublicIds('$schoolId | $termLabel'),
                     style: pw.TextStyle(color: muted, fontSize: 8),
                   ),
                 ],
@@ -250,4 +251,4 @@ String _dateTime(DateTime value) {
   return '${two(value.day)}/${two(value.month)}/${value.year} ${two(value.hour)}:${two(value.minute)}';
 }
 
-String _pdfText(String value) => value.replaceAll('GH\u00A2', 'GHS ').trim();
+String _pdfText(String value) => displayPublicIds(value).replaceAll('GH\u00A2', 'GHS ').trim();

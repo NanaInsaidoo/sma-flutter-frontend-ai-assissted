@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
@@ -1394,7 +1395,10 @@ class _State extends State<HeadmasterTermClosureScreen> {
           label,
           style: const TextStyle(color: AppColors.muted, fontSize: 12),
         ),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
+        Text(
+          displayPublicIds(value),
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
       ],
     ),
   );

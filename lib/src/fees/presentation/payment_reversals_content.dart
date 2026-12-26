@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -102,9 +103,9 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
       if (_approver != 'ALL' && row.approverName != _approver) return false;
       if (query.isEmpty) return true;
       return row.studentName.toLowerCase().contains(query) ||
-          row.customStudentId.toLowerCase().contains(query) ||
-          row.paymentReference.toLowerCase().contains(query) ||
-          row.reversalReference.toLowerCase().contains(query);
+          publicIdMatches(row.customStudentId, query) ||
+          publicIdMatches(row.paymentReference, query) ||
+          publicIdMatches(row.reversalReference, query);
     }).toList();
     values.sort((a, b) {
       final result = _sortColumn.compare(a, b);
@@ -427,13 +428,13 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
               ),
               if (row.studentName.isNotEmpty && row.customStudentId.isNotEmpty)
                 FeeTableText(
-                  row.customStudentId,
+                  displayPublicId(row.customStudentId),
                   style: const TextStyle(fontSize: 11, color: AppColors.muted),
                 ),
             ],
           ),
         ),
-        DataCell(FeeTableText(_receiptReference(row))),
+        DataCell(FeeTableText(displayPublicId(_receiptReference(row)))),
         DataCell(
           FeeTableText(
             _money(row.amount),
@@ -946,7 +947,7 @@ class _Line extends StatelessWidget {
         ),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),

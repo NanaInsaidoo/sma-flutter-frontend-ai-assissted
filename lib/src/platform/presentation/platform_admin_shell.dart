@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -2154,7 +2155,9 @@ class _OnboardingSchoolRow extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${school.code} · ${school.town}, ${school.region}',
+                    displayPublicIds(
+                      '${school.code} · ${school.town}, ${school.region}',
+                    ),
                     style: const TextStyle(
                       color: AppColors.muted,
                       fontSize: 10.5,
@@ -2702,7 +2705,7 @@ NeedsAttentionPage _assignedSchoolAttentionPage({
     if (!matchesCategory) return false;
     if (query.isEmpty) return true;
     return school.name.toLowerCase().contains(query) ||
-        school.code.toLowerCase().contains(query) ||
+        publicIdMatches(school.code, query) ||
         school.region.toLowerCase().contains(query) ||
         school.district.toLowerCase().contains(query);
   }).toList();
@@ -4742,7 +4745,9 @@ class _GlobalSchoolSearchResult extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '${school.code}${location.isEmpty ? '' : ' · $location'}',
+                    displayPublicIds(
+                      '${school.code}${location.isEmpty ? '' : ' · $location'}',
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -4944,7 +4949,7 @@ class _SchoolListRow extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${school.code} · ${school.town}',
+                    displayPublicIds('${school.code} · ${school.town}'),
                     style: const TextStyle(
                       color: AppColors.muted,
                       fontSize: 10.5,

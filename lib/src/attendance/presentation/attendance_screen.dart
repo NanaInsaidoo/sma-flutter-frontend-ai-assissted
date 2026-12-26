@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -969,7 +970,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  entry.student.customStudentId,
+                  displayPublicIds(entry.student.customStudentId),
                   style: const TextStyle(color: AppColors.muted, fontSize: 12),
                 ),
               ],
@@ -1781,7 +1782,7 @@ class _SummaryCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    value,
+                    displayPublicIds(value),
                     style: const TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w800,

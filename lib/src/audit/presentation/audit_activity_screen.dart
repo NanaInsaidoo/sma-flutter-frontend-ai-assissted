@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -871,7 +872,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           SizedBox(
             width: 90,
             child: Text(
-              '#${record.id}',
+              displayPublicIds('#${record.id}'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
@@ -915,7 +916,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
             SizedBox(
               width: 150,
               child: Text(
-                _scopeLabel(record.customSchoolId),
+                displayPublicIds(_scopeLabel(record.customSchoolId)),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12),
@@ -1334,7 +1335,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           ),
           Expanded(
             child: Text(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),

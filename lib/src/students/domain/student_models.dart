@@ -327,6 +327,7 @@ enum StudentFeeAdjustmentStatus {
 class StudentFeeAdjustment {
   const StudentFeeAdjustment({
     required this.id,
+    this.publicId = '',
     required this.feeName,
     required this.type,
     required this.amount,
@@ -339,6 +340,8 @@ class StudentFeeAdjustment {
   });
 
   final String id;
+  final String publicId;
+  String get displayReference => publicId.isEmpty ? id : publicId;
   final String feeName;
   final StudentFeeAdjustmentType type;
   final double amount;
@@ -371,6 +374,7 @@ class StudentFeeAdjustment {
   }) {
     return StudentFeeAdjustment(
       id: id ?? this.id,
+      publicId: publicId,
       feeName: feeName ?? this.feeName,
       type: type ?? this.type,
       amount: amount ?? this.amount,

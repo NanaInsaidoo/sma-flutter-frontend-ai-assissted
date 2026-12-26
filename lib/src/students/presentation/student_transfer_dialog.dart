@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/approver_picker.dart';
@@ -749,7 +750,10 @@ class _StudentTransferDialogState extends State<StudentTransferDialog> {
                 ),
               ),
               const SizedBox(height: 4),
-              Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(
+                displayPublicIds(value),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
             ],
           ),
         ),
@@ -759,7 +763,7 @@ class _StudentTransferDialogState extends State<StudentTransferDialog> {
   Widget _error(String value) => Padding(
     padding: const EdgeInsets.only(top: 12),
     child: Text(
-      value,
+      displayPublicIds(value),
       style: const TextStyle(color: AppColors.red, fontWeight: FontWeight.w600),
     ),
   );
@@ -773,7 +777,7 @@ class _StudentTransferDialogState extends State<StudentTransferDialog> {
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
-        Text(value),
+        Text(displayPublicIds(value)),
         const SizedBox(height: 18),
         TextButton(
           onPressed: () => Navigator.pop(context),

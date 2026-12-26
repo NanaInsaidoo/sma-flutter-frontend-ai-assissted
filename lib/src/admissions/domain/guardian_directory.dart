@@ -1,3 +1,5 @@
+import '../../common/public_id.dart';
+
 /// List-only data. Full guardian profiles are deliberately kept out of this model.
 class GuardianDirectoryEntry {
   GuardianDirectoryEntry.fromJson(Map<String, dynamic> json)
@@ -8,6 +10,7 @@ class GuardianDirectoryEntry {
       ].where((part) => part != null && '$part'.trim().isNotEmpty).join(' '),
       householdId = (json['householdId'] as num?)?.toInt(),
       householdName = '${json['householdName'] ?? ''}',
+      householdPublicId = '${json['householdPublicId'] ?? ''}',
       isPrimary = json['isPrimary'] == true,
       status = '${json['status'] ?? 'DRAFT'}',
       createdAt = '${json['createdAt'] ?? ''}',
@@ -17,6 +20,7 @@ class GuardianDirectoryEntry {
       );
 
   final String id, name, householdName, status, createdAt, email;
+  final String householdPublicId;
   final int? householdId;
   final bool isPrimary;
   final List<String> phones;
@@ -24,7 +28,9 @@ class GuardianDirectoryEntry {
 
   bool matches(String query) {
     final text = query.trim().toLowerCase();
-    if (name.toLowerCase().contains(text) || id.toLowerCase().contains(text)) {
+    if (name.toLowerCase().contains(text) ||
+        publicIdMatches(id, text) ||
+        publicIdMatches(householdPublicId, text)) {
       return true;
     }
     final phoneQuery = RegExp(r'^[+\d\s().-]+$').hasMatch(text)
@@ -90,6 +96,7 @@ class GuardianDirectoryHousehold {
   final int pendingStudents;
   final GuardianDirectoryEntry primary;
   int? get id => primary.householdId;
+  String get publicId => primary.householdPublicId;
   String get key => id == null ? 'guardian-${primary.id}' : 'household-$id';
   String get name => primary.householdName.trim().isNotEmpty
       ? primary.householdName

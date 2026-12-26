@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/display_formatters.dart';
@@ -396,7 +397,9 @@ class _StaffAuthorisationsScreenState extends State<StaffAuthorisationsScreen>
                       leading: const Icon(Icons.admin_panel_settings_outlined),
                       title: Text(assignment.authorityName),
                       subtitle: Text(
-                        '${_label(assignment.scopeType)} scope${assignment.scopeId.isEmpty ? '' : ' · ${assignment.scopeId}'} · ${_label(assignment.status)}',
+                        displayPublicIds(
+                          '${_label(assignment.scopeType)} scope${assignment.scopeId.isEmpty ? '' : ' · ${assignment.scopeId}'} · ${_label(assignment.status)}',
+                        ),
                       ),
                       trailing: assignment.active
                           ? TextButton(

@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:typed_data';
 
 import 'package:pdf/pdf.dart';
@@ -436,7 +437,7 @@ String _paymentText(ReceiptJson sale) {
   return method == 'CASH' ? 'Cash' : method.replaceAll('_', ' ');
 }
 
-String _pdfText(String value) => value
+String _pdfText(String value) => displayPublicIds(value)
     .replaceAll('·', '-')
     .replaceAll('—', '-')
     .replaceAll('–', '-')

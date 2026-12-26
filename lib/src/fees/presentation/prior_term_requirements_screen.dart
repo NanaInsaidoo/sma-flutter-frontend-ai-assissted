@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -511,7 +512,9 @@ class _PriorItemsTable extends StatelessWidget {
                   Text(first.category),
                   Text('${first.originClassName} · ${first.originTerm}'),
                   Text(
-                    '${pending.map((item) => item.studentId).toSet().length}',
+                    displayPublicIds(
+                      '${pending.map((item) => item.studentId).toSet().length}',
+                    ),
                   ),
                   Text('$units ${first.unit}'),
                   Text(_money(value)),

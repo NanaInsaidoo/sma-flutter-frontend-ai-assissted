@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../platform/presentation/document_opener.dart';
@@ -2124,7 +2125,7 @@ class _StatusTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  value,
+                  displayPublicIds(value),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontWeight: FontWeight.w800, color: color),
@@ -2225,7 +2226,7 @@ class _ChildDetailCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '${child.className} · ${child.studentId}',
+                    displayPublicIds('${child.className} · ${child.studentId}'),
                     style: const TextStyle(color: Color(0xFF68778C)),
                   ),
                 ],
@@ -2331,7 +2332,7 @@ class _DetailLine extends StatelessWidget {
         const SizedBox(width: 12),
         Flexible(
           child: Text(
-            value,
+            displayPublicIds(value),
             textAlign: TextAlign.right,
             style: const TextStyle(
               color: Color(0xFF68778C),
@@ -3140,7 +3141,7 @@ class _RequirementSummary extends StatelessWidget {
       Text(label, style: const TextStyle(color: Color(0xFF68778C))),
       const SizedBox(height: 4),
       Text(
-        value,
+        displayPublicIds(value),
         style: TextStyle(
           fontSize: 24,
           fontWeight: FontWeight.w900,
@@ -3525,7 +3526,10 @@ class _MedicalMetric extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 3),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
+            Text(
+              displayPublicIds(value),
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
           ],
         ),
       ],
@@ -3981,7 +3985,7 @@ class _EmergencyContactDetail extends StatelessWidget {
             ),
             const SizedBox(height: 3),
             SelectableText(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(
                 color: Color(0xFF172033),
                 fontWeight: FontWeight.w700,
@@ -6405,7 +6409,9 @@ Future<void> _showPreviewPaymentSheet(
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              '${submission.reference} submitted. ${submission.message}',
+                              displayPublicIds(
+                                '${submission.reference} submitted. ${submission.message}',
+                              ),
                             ),
                           ),
                         );
@@ -7322,7 +7328,7 @@ class _SimpleLine extends StatelessWidget {
         const SizedBox(width: 12),
         Flexible(
           child: Text(
-            value,
+            displayPublicIds(value),
             textAlign: TextAlign.right,
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
@@ -7401,7 +7407,9 @@ class _PaymentLine extends StatelessWidget {
                 ),
                 if (payment.reference.isNotEmpty)
                   Text(
-                    '${successful ? 'Receipt' : 'Reference'} ${payment.reference}',
+                    displayPublicIds(
+                      '${successful ? 'Receipt' : 'Reference'} ${payment.reference}',
+                    ),
                     style: const TextStyle(
                       fontSize: 12,
                       color: Color(0xFF68778C),
@@ -7454,7 +7462,7 @@ class _ProfileLine extends StatelessWidget {
         ),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/active_view_refresh.dart';
@@ -2966,7 +2967,7 @@ class _ShopReconciliationRequest extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    value,
+                    displayPublicIds(value),
                     style: TextStyle(color: color, fontWeight: FontWeight.w800),
                   ),
                 ],
@@ -3720,7 +3721,7 @@ class _StockHandoverField extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: Text(
-            value,
+            displayPublicIds(value),
             textAlign: TextAlign.right,
             style: TextStyle(
               color: emphasized ? AppColors.green : AppColors.text,
@@ -4261,7 +4262,7 @@ class _ReportCorrectionRequest extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'Student ${value('Student ID', item.subtitle)}',
+            displayPublicIds('Student ${value('Student ID', item.subtitle)}'),
             style: const TextStyle(color: AppColors.muted),
           ),
           if (item.className.isNotEmpty) ...[
@@ -5035,7 +5036,7 @@ class _InventoryApprovalQuantity extends StatelessWidget {
       ),
       const SizedBox(height: 4),
       Text(
-        value,
+        displayPublicIds(value),
         style: TextStyle(
           color: emphasized ? AppColors.green : AppColors.navy,
           fontSize: 17,
@@ -5252,7 +5253,7 @@ class _PanelField extends StatelessWidget {
         ),
         const SizedBox(height: 5),
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             fontSize: emphasized ? 16 : 13,
             fontWeight: emphasized ? FontWeight.w900 : FontWeight.w600,

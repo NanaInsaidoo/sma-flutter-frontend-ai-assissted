@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5170,7 +5171,7 @@ class _DateControl extends StatelessWidget {
         labelText: label,
         suffixIcon: const Icon(Icons.calendar_month_outlined),
       ),
-      child: Text(value),
+      child: Text(displayPublicIds(value)),
     ),
   );
 }

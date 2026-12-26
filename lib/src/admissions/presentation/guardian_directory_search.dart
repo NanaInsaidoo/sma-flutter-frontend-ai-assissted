@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
@@ -146,8 +147,11 @@ class _DirectoryRow extends StatelessWidget {
       top: first ? const Radius.circular(14) : Radius.zero,
       bottom: last ? const Radius.circular(14) : Radius.zero,
     );
+    final reference = household.publicId.isEmpty
+        ? '#${household.id}'
+        : displayPublicId(household.publicId);
     final metadata = linked
-        ? 'Household #${household.id} · $count ${count == 1 ? 'student' : 'students'}'
+        ? 'Household $reference · $count ${count == 1 ? 'student' : 'students'}'
         : 'Guardian without a linked household';
     return Material(
       color: Colors.white,

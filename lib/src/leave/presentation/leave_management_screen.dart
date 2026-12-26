@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -1021,7 +1022,9 @@ class _LeaveRequestsTableState extends State<_LeaveRequestsTable> {
                           cells: [
                             DataCell(
                               Text(
-                                '#${widget.rows[i]['id']}',
+                                displayPublicIds(
+                                  '${widget.rows[i]['publicId'] ?? '#${widget.rows[i]['id']}'}',
+                                ),
                                 style: const TextStyle(color: AppColors.muted),
                               ),
                             ),
@@ -1699,7 +1702,13 @@ class _LeaveDetailState extends State<_LeaveDetail> {
       child: AlertDialog(
         title: Row(
           children: [
-            Expanded(child: Text('Leave request #${widget.id}')),
+            Expanded(
+              child: Text(
+                displayPublicIds(
+                  'Leave request ${r?['publicId'] ?? '#${widget.id}'}',
+                ),
+              ),
+            ),
             IconButton(
               tooltip: 'Refresh request',
               onPressed: _busy ? null : _load,

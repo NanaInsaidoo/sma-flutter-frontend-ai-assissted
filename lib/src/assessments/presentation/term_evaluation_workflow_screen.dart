@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -707,7 +708,7 @@ class _TermEvaluationWorkflowScreenState
             ),
             const SizedBox(height: 8),
             Text(
-              value,
+              displayPublicIds(value),
               style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w800),
             ),
           ],
@@ -790,7 +791,9 @@ class _TermEvaluationWorkflowScreenState
                               children: [
                                 Expanded(
                                   child: Text(
-                                    '${request['customStudentId']} · ${_correctionSourceLabel(request)}',
+                                    displayPublicIds(
+                                      '${request['customStudentId']} · ${_correctionSourceLabel(request)}',
+                                    ),
                                     style: const TextStyle(
                                       fontWeight: FontWeight.w800,
                                     ),
@@ -812,7 +815,9 @@ class _TermEvaluationWorkflowScreenState
                             Text('${request['reason'] ?? ''}'),
                             const SizedBox(height: 4),
                             Text(
-                              'Requested by $requesterName${requesterId.isEmpty ? '' : ' · $requesterId'}',
+                              displayPublicIds(
+                                'Requested by $requesterName${requesterId.isEmpty ? '' : ' · $requesterId'}',
+                              ),
                               style: const TextStyle(
                                 color: Colors.blueGrey,
                                 fontSize: 12,
@@ -1766,7 +1771,7 @@ class _TermEvaluationWorkflowScreenState
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    value,
+                    displayPublicIds(value),
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
@@ -2639,7 +2644,7 @@ class _TermEvaluationWorkflowScreenState
                           .map(
                             (value) => DropdownMenuItem(
                               value: value,
-                              child: Text(value),
+                              child: Text(displayPublicIds(value)),
                             ),
                           )
                           .toList(),
@@ -3904,8 +3909,10 @@ class _TermEvaluationWorkflowScreenState
                 decoration: const InputDecoration(labelText: 'Class'),
                 items: ['All classes', ...classNames]
                     .map(
-                      (value) =>
-                          DropdownMenuItem(value: value, child: Text(value)),
+                      (value) => DropdownMenuItem(
+                        value: value,
+                        child: Text(displayPublicIds(value)),
+                      ),
                     )
                     .toList(),
                 onChanged: (value) =>
@@ -3914,7 +3921,7 @@ class _TermEvaluationWorkflowScreenState
             ),
             for (final value in const ['All students', 'Ready', 'Blocked'])
               ChoiceChip(
-                label: Text(value),
+                label: Text(displayPublicIds(value)),
                 selected: _readinessFilter == value,
                 onSelected: (_) => setState(() => _readinessFilter = value),
               ),
@@ -4058,7 +4065,9 @@ class _TermEvaluationWorkflowScreenState
             ],
           ),
         ),
-        DataCell(Text(student['customStudentId']?.toString() ?? '—')),
+        DataCell(
+          Text(displayPublicIds(student['customStudentId']?.toString() ?? '—')),
+        ),
         DataCell(Text(student['streamName']?.toString() ?? 'Unassigned')),
         DataCell(Text(_termEvaluationReviewStatusLabel(reviewStatus))),
         DataCell(
@@ -4181,7 +4190,9 @@ class _TermEvaluationWorkflowScreenState
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
             ),
             Text(
-              '${student['streamName'] ?? 'Unassigned class'} · ${student['customStudentId']}',
+              displayPublicIds(
+                '${student['streamName'] ?? 'Unassigned class'} · ${student['customStudentId']}',
+              ),
               style: const TextStyle(color: Colors.blueGrey),
             ),
             const SizedBox(height: 20),
@@ -5121,7 +5132,7 @@ class _ClassEvaluationResultsViewState
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  studentId.isEmpty ? '—' : studentId,
+                  displayPublicIds(studentId.isEmpty ? '—' : studentId),
                   style: const TextStyle(color: Colors.blueGrey, fontSize: 12),
                 ),
               ],
@@ -6298,8 +6309,10 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
               value: _filter,
               items: const ['All students', 'Unrated', 'Not observed']
                   .map(
-                    (value) =>
-                        DropdownMenuItem(value: value, child: Text(value)),
+                    (value) => DropdownMenuItem(
+                      value: value,
+                      child: Text(displayPublicIds(value)),
+                    ),
                   )
                   .toList(),
               onChanged: (value) => setState(() => _filter = value!),
@@ -8498,7 +8511,9 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Raised by $requester${requesterId.isEmpty ? '' : ' · $requesterId'}',
+                    displayPublicIds(
+                      'Raised by $requester${requesterId.isEmpty ? '' : ' · $requesterId'}',
+                    ),
                     style: const TextStyle(
                       color: Color(0xFF7C2D12),
                       fontWeight: FontWeight.w800,

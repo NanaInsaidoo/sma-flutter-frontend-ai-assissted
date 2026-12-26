@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import '../../attendance/presentation/attendance_report_export.dart';
 import '../../common/display_formatters.dart';
@@ -131,7 +132,7 @@ class _StaffReportDialogState extends State<_StaffReportDialog> {
         .where(
           (person) =>
               person.name.toLowerCase().contains(query) ||
-              person.id.toLowerCase().contains(query) ||
+              publicIdMatches(person.id, query) ||
               person.role.toLowerCase().contains(query),
         )
         .toList();
@@ -220,7 +221,9 @@ class _StaffReportDialogState extends State<_StaffReportDialog> {
                                 value: _selected.contains(person.id),
                                 title: Text(person.name),
                                 subtitle: Text(
-                                  '${displayRoleName(person.role)} · ${person.id}',
+                                  displayPublicIds(
+                                    '${displayRoleName(person.role)} · ${person.id}',
+                                  ),
                                 ),
                                 controlAffinity:
                                     ListTileControlAffinity.leading,
@@ -857,7 +860,7 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
         Text(label, style: const TextStyle(color: AppColors.muted)),
         const SizedBox(height: 4),
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             color: color,
             fontSize: 20,
@@ -921,7 +924,7 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
             Text(label, style: const TextStyle(color: AppColors.muted)),
             const SizedBox(height: 10),
             Text(
-              value,
+              displayPublicIds(value),
               style: TextStyle(
                 color: color,
                 fontSize: 25,
@@ -1390,8 +1393,10 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
                   ),
                   items: const ['Holiday', 'Event', 'Other']
                       .map(
-                        (value) =>
-                            DropdownMenuItem(value: value, child: Text(value)),
+                        (value) => DropdownMenuItem(
+                          value: value,
+                          child: Text(displayPublicIds(value)),
+                        ),
                       )
                       .toList(),
                   onChanged: (value) => setLocal(() => type = value ?? type),

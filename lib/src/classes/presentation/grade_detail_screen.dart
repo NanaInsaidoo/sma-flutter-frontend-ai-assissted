@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../domain/class_models.dart';
@@ -1837,7 +1838,7 @@ class _TeacherInsightCard extends StatelessWidget {
               ),
               const SizedBox(height: 5),
               Text(
-                value,
+                displayPublicIds(value),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -2574,7 +2575,7 @@ class _AttendanceMetric extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         Text(
-          value,
+          displayPublicIds(value),
           style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.w900,
@@ -2996,7 +2997,7 @@ class _StudentTableRow extends StatelessWidget {
           Expanded(
             flex: 20,
             child: Text(
-              student.customStudentId,
+              displayPublicIds(student.customStudentId),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
@@ -4571,7 +4572,7 @@ class _SubjectRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${subject.code} · ${subject.description}',
+                  displayPublicIds('${subject.code} · ${subject.description}'),
                   style: const TextStyle(color: AppColors.muted, fontSize: 11),
                 ),
               ],
@@ -4668,7 +4669,7 @@ class _DrawerStat extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 22,

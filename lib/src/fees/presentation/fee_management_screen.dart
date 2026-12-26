@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -1853,7 +1854,7 @@ class _OverviewMetricCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      value,
+                      displayPublicIds(value),
                       style: const TextStyle(
                         fontSize: 26,
                         fontWeight: FontWeight.w900,
@@ -4970,7 +4971,7 @@ class _StudentSuggestions extends StatelessWidget {
         .where(
           (student) =>
               student.name.toLowerCase().contains(q) ||
-              student.id.toLowerCase().contains(q),
+              publicIdMatches(student.id, q),
         )
         .take(5)
         .toList();
@@ -4997,7 +4998,9 @@ class _StudentSuggestions extends StatelessWidget {
               style: const TextStyle(fontWeight: FontWeight.w900),
             ),
             subtitle: Text(
-              '${student.className} · ${student.id} · Balance: ${_moneyShort(student.balance)}',
+              displayPublicIds(
+                '${student.className} · ${student.id} · Balance: ${_moneyShort(student.balance)}',
+              ),
             ),
             onTap: () => onSelected(student),
           );
@@ -5461,7 +5464,7 @@ class _ReceiptLine extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              value,
+              displayPublicIds(value),
               textAlign: TextAlign.right,
               style: TextStyle(
                 color: highlight ? AppColors.green : AppColors.text,
@@ -5501,9 +5504,11 @@ class _PaymentStudentSummary extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  student.balance < 0
-                      ? '${student.id}${student.className.isEmpty ? '' : ' · ${student.className}'} · Credit ${money(student.balance.abs())}'
-                      : '${student.id}${student.className.isEmpty ? '' : ' · ${student.className}'} · Balance ${money(student.balance)}',
+                  displayPublicIds(
+                    student.balance < 0
+                        ? '${student.id}${student.className.isEmpty ? '' : ' · ${student.className}'} · Credit ${money(student.balance.abs())}'
+                        : '${student.id}${student.className.isEmpty ? '' : ' · ${student.className}'} · Balance ${money(student.balance)}',
+                  ),
                   style: const TextStyle(color: AppColors.muted),
                 ),
               ],
@@ -5703,7 +5708,7 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            '${row.className} · ${row.id}',
+                            displayPublicIds('${row.className} · ${row.id}'),
                             style: const TextStyle(color: AppColors.muted),
                           ),
                         ],
@@ -5856,9 +5861,9 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
       method: payment.paymentMethod.trim().isEmpty
           ? 'Payment'
           : payment.paymentMethod,
-      receiptNumber: payment.referenceNumber.trim().isEmpty
+      receiptNumber: payment.displayReference.trim().isEmpty
           ? 'PAY-${payment.id}'
-          : payment.referenceNumber,
+          : payment.displayReference,
       amount: payment.netAmount,
       originalAmount: payment.amount,
       date: _formatDateLabel(payment.paymentDate),
@@ -6032,7 +6037,7 @@ class _StudentFeeTotalCard extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            value,
+            displayPublicIds(value),
             style: TextStyle(
               color: color,
               fontSize: 16,
@@ -6387,8 +6392,8 @@ class _PaymentHistoryTileState extends State<_PaymentHistoryTile> {
         _updating = false;
         _status = updated.status.toUpperCase();
         _statusReason = updated.statusReason;
-        if (updated.referenceNumber.trim().isNotEmpty) {
-          _referenceNumber = updated.referenceNumber;
+        if (updated.displayReference.trim().isNotEmpty) {
+          _referenceNumber = updated.displayReference;
         }
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -7259,7 +7264,7 @@ class _WaiverMetricCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  value,
+                  displayPublicIds(value),
                   style: const TextStyle(
                     fontSize: 24,
                     fontWeight: FontWeight.w900,
@@ -8113,7 +8118,9 @@ class _WaiverAssignmentSheetState extends State<_WaiverAssignmentSheet> {
                                       ),
                                     ),
                                     subtitle: Text(
-                                      '${student.customStudentId} · ${student.className}',
+                                      displayPublicIds(
+                                        '${student.customStudentId} · ${student.className}',
+                                      ),
                                     ),
                                     trailing: const Icon(
                                       Icons.chevron_right_rounded,
@@ -8134,7 +8141,9 @@ class _WaiverAssignmentSheetState extends State<_WaiverAssignmentSheet> {
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
-                            '${_selectedStudent?.studentName ?? widget.existing?.studentName ?? ''}\n${_studentId!} · ${_selectedStudent?.className ?? widget.existing?.className ?? ''}',
+                            displayPublicIds(
+                              '${_selectedStudent?.studentName ?? widget.existing?.studentName ?? ''}\n${_studentId!} · ${_selectedStudent?.className ?? widget.existing?.className ?? ''}',
+                            ),
                             style: const TextStyle(fontWeight: FontWeight.w800),
                           ),
                         ),

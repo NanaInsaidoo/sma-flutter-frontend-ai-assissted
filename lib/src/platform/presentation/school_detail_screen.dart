@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -2945,7 +2946,7 @@ class _InviteCredential extends StatelessWidget {
         ),
         const SizedBox(height: 3),
         SelectableText(
-          value,
+          displayPublicIds(value),
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
       ],
@@ -3119,7 +3120,7 @@ class _AssignedSchoolNameCell extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                school.code,
+                displayPublicIds(school.code),
                 style: const TextStyle(color: AppColors.muted, fontSize: 11),
               ),
             ],
@@ -4579,7 +4580,7 @@ class _ReassignTransferParty extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  value,
+                  displayPublicIds(value),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -4769,7 +4770,10 @@ class _ReassignReadOnlyRow extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.w800)),
+        Text(
+          displayPublicIds(value),
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
       ],
     ),
   );

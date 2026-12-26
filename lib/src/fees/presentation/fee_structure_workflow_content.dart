@@ -1,3 +1,4 @@
+import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/active_view_refresh.dart';
@@ -2600,7 +2601,7 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
                     (master) => DropdownMenuItem(
                       value: master.id,
                       child: Text(
-                        '${master.code} · ${master.itemName}',
+                        displayPublicIds('${master.code} · ${master.itemName}'),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -3238,7 +3239,7 @@ class _CopyFeeItemsDialogState extends State<_CopyFeeItemsDialog> {
                           (item) => CheckboxListTile(
                             value: _items.contains(item.feeId),
                             title: Text(item.feeName),
-                            subtitle: Text(item.masterCode),
+                            subtitle: Text(displayPublicIds(item.masterCode)),
                             onChanged: (value) => setState(
                               () => value == true
                                   ? _items.add(item.feeId)
