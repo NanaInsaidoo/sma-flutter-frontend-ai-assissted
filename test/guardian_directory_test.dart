@@ -219,7 +219,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(ListTile).evaluate().length, lessThan(30));
+      final resultRows = find.byWidgetPredicate(
+        (widget) =>
+            widget.key is ValueKey<String> &&
+            (widget.key! as ValueKey<String>).value.startsWith('directory-household-'),
+      );
+      expect(resultRows.evaluate(), isNotEmpty);
+      expect(resultRows.evaluate().length, lessThan(30));
       expect(
         find.byKey(const ValueKey('directory-household-2500')),
         findsNothing,
@@ -242,12 +248,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('No matching guardian'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const Key('guardian-directory-search')),
-        '',
-      );
+      await tester.tap(find.byTooltip('Clear search'));
       await tester.pumpAndSettle();
-      expect(find.byType(ListTile).evaluate().length, lessThan(30));
+      expect(resultRows.evaluate(), isNotEmpty);
+      expect(resultRows.evaluate().length, lessThan(30));
     },
   );
 

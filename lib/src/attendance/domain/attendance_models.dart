@@ -1,3 +1,5 @@
+import 'attendance_change_history.dart';
+
 enum AttendanceMark { unmarked, present, absent, late }
 
 enum AttendanceRegisterStatus {
@@ -103,6 +105,7 @@ class AttendanceEntryContext {
     required this.currentDate,
     required this.futureDate,
     required this.schoolDay,
+    this.classOnlyNonSchoolDay = false,
     required this.assignedClassTeacher,
     required this.permissionAffirmationRequired,
     this.calendarMessage = '',
@@ -120,6 +123,7 @@ class AttendanceEntryContext {
   final DateTime currentDate;
   final bool futureDate;
   final bool schoolDay;
+  final bool classOnlyNonSchoolDay;
   final bool assignedClassTeacher;
   final bool permissionAffirmationRequired;
   final String calendarMessage;
@@ -146,6 +150,9 @@ class AttendanceDaySummary {
     this.late = 0,
     this.eventName = '',
     this.eventDescription = '',
+    this.classOnlyNonSchoolDay = false,
+    this.recordedBy = '',
+    this.recordedAt,
   });
 
   final DateTime date;
@@ -157,6 +164,9 @@ class AttendanceDaySummary {
   final int late;
   final String eventName;
   final String eventDescription;
+  final bool classOnlyNonSchoolDay;
+  final String recordedBy;
+  final DateTime? recordedAt;
 }
 
 class AttendanceTermHistory {
@@ -430,6 +440,12 @@ abstract class AttendanceRepository {
     required DateTime date,
   });
 
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  });
+
   Future<List<AttendanceLateConcern>> getLateConcerns({
     required String customSchoolId,
     required int gradeLevelId,
@@ -459,6 +475,15 @@ abstract class AttendanceRepository {
     required String name,
     required String type,
     String? description,
+  });
+
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
   });
 
   Future<void> acknowledgeAttendance({

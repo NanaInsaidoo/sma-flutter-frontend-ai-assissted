@@ -15,3 +15,12 @@ Future<void> openDocumentBytes(
 ) async {
   throw UnsupportedError('Document preview is currently available on web.');
 }
+
+Future<void> loadAndOpenDocument(
+  Future<List<int>> Function() loadBytes,
+  String contentType,
+  String fileName,
+) async {
+  final bytes = await loadBytes();
+  await openDocumentBytes(bytes, contentType, fileName);
+}

@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/admissions/presentation/admissions_screen.dart';
+import 'package:school_management_app/src/approvals/data/approval_api_client.dart';
+import 'package:school_management_app/src/approvals/presentation/approvals_screen.dart';
 import 'package:school_management_app/src/students/presentation/students_screen.dart';
 import 'package:school_management_app/src/theme/app_theme.dart';
 import 'support/fake_students_repository.dart';
@@ -57,23 +59,1793 @@ Map<String, Object?> address(int id) => {
 };
 
 void main() {
-  testWidgets('new household shows only the primary guardian setup', (
+  testWidgets(
+    'Start Admission asks for one household option and keeps help collapsed',
+    (tester) async {
+      wide(tester);
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          if (request.url.path.contains('current-term')) {
+            return json({
+              'id': 1,
+              'startDate': '2026-08-25',
+              'endDate': '2026-12-18',
+            });
+          }
+          if (request.url.path.endsWith('/directory')) {
+            return json({'guardians': [], 'studentCounts': {}});
+          }
+          return json({'content': []});
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: AdmissionsScreen(customSchoolId: 'SCHOOL', api: api),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start Admission'));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      final continueButton = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(FilledButton, 'Continue'),
+      );
+      expect(find.text('Select one option'), findsOneWidget);
+      expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+      final help = find.textContaining('Add the guardian first');
+      expect(help, findsNothing);
+      await tester.tap(find.text('More info'));
+      await tester.pumpAndSettle();
+      expect(help, findsOneWidget);
+      await tester.tap(find.text('Hide info'));
+      await tester.pumpAndSettle();
+      expect(help, findsNothing);
+
+      await tester.tap(find.text('New household'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Existing household'));
+      await tester.pumpAndSettle();
+      await tester.tap(continueButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Select household'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start Admission'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New household'));
+      await tester.pumpAndSettle();
+      await tester.tap(continueButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Household dashboard'), findsOneWidget);
+      expect(find.text('New Household'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'vaccinations show optional dates and notes only under the Yes comment',
+    (tester) async {
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/context')) {
+            return json({
+              'baseVersion': 'v1',
+              'student': {
+                'customStudentId': 'STU-1',
+                'householdId': 10,
+                'status': 'DRAFT',
+                'vaccinationRecords': [
+                  {'vaccinationId': 1, 'status': 'NOT_ANSWERED'},
+                ],
+              },
+            });
+          }
+          if (request.url.path.endsWith('/vaccinations/default')) {
+            return json([
+              {'id': 1, 'name': 'BCG', 'diseaseProtected': 'Tuberculosis'},
+            ]);
+          }
+          return json([]);
+        }),
+      );
+      await editor(tester, api, initialStep: 3);
+      bool selected(String label) => tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label))
+          .selected;
+      expect(find.text('BCG'), findsOneWidget);
+      expect(selected('Unanswered'), isTrue);
+      expect(selected('Yes'), isFalse);
+      expect(selected('No'), isFalse);
+      expect(find.text('Pending'), findsNothing);
+      expect(find.text('Add comment'), findsNothing);
+      expect(find.text('Date received (optional)'), findsNothing);
+
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add comment'), findsOneWidget);
+      expect(find.text('Notes (optional)'), findsNothing);
+      await tester.tap(find.text('Add comment'));
+      await tester.pumpAndSettle();
+      final date = find.widgetWithText(TextField, 'Date received (optional)');
+      final notes = find.widgetWithText(TextField, 'Notes (optional)');
+      await tester.enterText(date, '2026-09-01');
+      await tester.enterText(notes, 'Recorded on vaccination card');
+      await tester.tap(find.text('Hide comment'));
+      await tester.pumpAndSettle();
+      expect(date, findsNothing);
+      await tester.tap(find.text('Edit comment'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(date).controller!.text, '2026-09-01');
+      expect(
+        tester.widget<TextField>(notes).controller!.text,
+        'Recorded on vaccination card',
+      );
+
+      await tester.tap(find.text('No'));
+      await tester.pumpAndSettle();
+      expect(selected('No'), isTrue);
+      expect(date, findsNothing);
+      expect(notes, findsNothing);
+      expect(find.text('Edit comment'), findsNothing);
+      await tester.tap(find.text('Unanswered'));
+      await tester.pumpAndSettle();
+      expect(selected('Unanswered'), isTrue);
+      expect(selected('No'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'health forms preserve unanswered items and save explicit answers',
+    (tester) async {
+      Map<String, dynamic>? preview;
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/record-changes/context')) {
+            return json({
+              'baseVersion': 'v1',
+              'student': {
+                'customStudentId': 'STU-1',
+                'householdId': 10,
+                'status': 'ACTIVE',
+                'medicalCondition': {
+                  'medicalConditions': [
+                    {
+                      'conditionTypeId': 5,
+                      'conditionName': 'Chronic illness',
+                      'value': '1',
+                    },
+                    {
+                      'conditionTypeId': 6,
+                      'conditionName': 'Asthma',
+                      'value': '3',
+                      'valueDescription': 'No',
+                    },
+                  ],
+                },
+                'vaccinationRecords': [
+                  {
+                    'vaccinationId': 1,
+                    'status': 'YES',
+                    'dateReceived': '2026-09-01',
+                    'notes': 'Recorded on vaccination card',
+                  },
+                ],
+              },
+            });
+          }
+          if (path.endsWith('/medical-conditions/default')) {
+            return json([
+              {'id': 5, 'name': 'Chronic illness'},
+              {'id': 6, 'name': 'Asthma'},
+              {'id': 7, 'name': 'Diabetes'},
+            ]);
+          }
+          if (path.endsWith('/vaccinations/default')) {
+            return json([
+              {'id': 1, 'name': 'BCG'},
+              {'id': 2, 'name': 'Polio'},
+            ]);
+          }
+          if (path.endsWith('/record-changes/preview')) {
+            preview = jsonDecode(request.body) as Map<String, dynamic>;
+            return json({'requiresApproval': true, 'before': {}});
+          }
+          return json([]);
+        }),
+      );
+      await editor(tester, api, initialStep: 2);
+
+      Finder choice(String row, String label) => find.descendant(
+        of: find.byKey(ValueKey(row)),
+        matching: find.widgetWithText(ChoiceChip, label),
+      );
+      bool selected(String row, String label) =>
+          tester.widget<ChoiceChip>(choice(row, label)).selected;
+      Future<void> choose(String row, String label) async {
+        final chip = choice(row, label);
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+      }
+
+      expect(selected('medical-condition-5', 'Yes'), isTrue);
+      expect(selected('medical-condition-6', 'Unanswered'), isTrue);
+      expect(selected('medical-condition-6', 'No'), isFalse);
+      expect(selected('medical-condition-7', 'Unanswered'), isTrue);
+      await choose('medical-condition-5', 'Unanswered');
+      await choose('medical-condition-7', 'No');
+      expect(selected('medical-condition-5', 'Yes'), isFalse);
+      expect(selected('medical-condition-7', 'No'), isTrue);
+
+      await tester.tap(find.byKey(const Key('admission-drawer-step-3')));
+      await tester.pumpAndSettle();
+      expect(selected('vaccination-1', 'Yes'), isTrue);
+      expect(selected('vaccination-2', 'Unanswered'), isTrue);
+      await choose('vaccination-1', 'Unanswered');
+      expect(selected('vaccination-1', 'No'), isFalse);
+      expect(find.text('Add comment'), findsNothing);
+
+      await tester.tap(find.text('Review changes'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reason for this change'),
+        'Family confirmed the available answers.',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(preview, isNotNull);
+      final sections = preview!['sections'] as Map;
+      expect(sections['medical']['medicalConditions'], [
+        {
+          'conditionTypeId': 7,
+          'conditionName': 'Diabetes',
+          'value': '2',
+          'valueDescription': 'No',
+          'notes': '',
+        },
+      ]);
+      expect(sections['vaccinations'], [
+        {'vaccinationId': 1, 'status': 'NOT_ANSWERED'},
+      ]);
+    },
+  );
+
+  testWidgets('a draft can continue with every vaccination unanswered', (
     tester,
   ) async {
     wide(tester);
-    var writes = 0;
+    final updates = <Object?>[];
+    final draft = {
+      'customStudentId': 'STU-1',
+      'householdId': 10,
+      'firstName': 'Ama',
+      'status': 'DRAFT',
+      'navigation': {
+        'completedSteps': ['PERSONAL_INFO', 'ADDRESS', 'MEDICAL_INFO'],
+      },
+    };
     final api = AdmissionsApiClient(
       accessToken: 'test',
       client: MockClient((request) async {
-        if (request.method != 'GET') writes++;
-        if (request.url.path.contains('current-term')) {
+        final path = request.url.path;
+        if (path.endsWith('/students/STU-1')) return json(draft);
+        if (path.endsWith('/students/filter')) return json([draft]);
+        if (path.endsWith('/directory')) {
+          return json({'guardians': [], 'studentCounts': {}});
+        }
+        if (path.endsWith('/vaccinations/default')) {
+          return json([
+            {'id': 1, 'name': 'BCG'},
+          ]);
+        }
+        if (path.endsWith('/vaccination') && request.method == 'PUT') {
+          updates.add(jsonDecode(request.body));
+          return json(draft);
+        }
+        return json([]);
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openStudentHousehold(
+                context: context,
+                api: api,
+                school: 'SCHOOL',
+                studentId: 'STU-1',
+              ),
+              child: const Text('Open household'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open household'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue application'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 4 of 8 — Vaccinations'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Unanswered'))
+          .selected,
+      isTrue,
+    );
+
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(updates, [<Object?>[]]);
+    expect(find.text('Step 5 of 8 — School History'), findsOneWidget);
+  });
+
+  testWidgets('requires medical record confirmation to change a blood group', (
+    tester,
+  ) async {
+    Map<String, dynamic>? submitted;
+    final api = AdmissionsApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/context')) {
           return json({
-            'id': 1,
-            'startDate': '2026-09-01',
-            'endDate': '2026-12-18',
+            'baseVersion': 'v1',
+            'student': {
+              'customStudentId': 'STU-1',
+              'householdId': 10,
+              'status': 'DRAFT',
+              'medicalCondition': {
+                'bloodGroup': {'id': 1, 'name': 'A+'},
+              },
+            },
+          });
+        }
+        if (path.endsWith('/blood-groups')) {
+          return json([
+            {'id': 1, 'name': 'A+'},
+            {'id': 7, 'name': 'O+'},
+            {'id': 9, 'name': 'Unknown'},
+          ]);
+        }
+        if (path.endsWith('/preview')) {
+          return json({'requiresApproval': false, 'before': {}});
+        }
+        if (request.method == 'POST') {
+          submitted = jsonDecode(request.body) as Map<String, dynamic>;
+          return json({'status': 'APPLIED'});
+        }
+        return json([]);
+      }),
+    );
+    await editor(tester, api, initialStep: 2);
+    final dropdown = find.byType(DropdownButton<int>);
+    final dialog = find.byType(AlertDialog);
+    int? selectedGroup() => tester.widget<DropdownButton<int>>(dropdown).value;
+
+    Future<void> choose(String label) async {
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).hitTestable().last);
+      await tester.pumpAndSettle();
+    }
+
+    expect(selectedGroup(), 1);
+    await choose('O+');
+    expect(
+      find.textContaining('using a signed or official medical record'),
+      findsOneWidget,
+    );
+    final confirmation = tester.widget<Text>(
+      find.textContaining('I verified that O+'),
+    );
+    final selectedType = (confirmation.textSpan! as TextSpan).children!
+        .whereType<TextSpan>()
+        .singleWhere((span) => span.text == 'O+');
+    expect(selectedType.style?.backgroundColor, AppColors.greenSoft);
+    expect(selectedType.style?.fontWeight, FontWeight.w800);
+    expect(selectedGroup(), 1);
+    await tester.tap(
+      find.descendant(of: dialog, matching: find.text('Cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(selectedGroup(), 1);
+
+    await choose('Unknown');
+    expect(dialog, findsNothing);
+    expect(selectedGroup(), 9);
+
+    await choose('O+');
+    await tester.tap(find.text('I confirm'));
+    await tester.pumpAndSettle();
+    expect(selectedGroup(), 7);
+
+    await tester.tap(find.text('Review changes'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(of: dialog, matching: find.byType(TextField)),
+      'Correct blood group from medical record',
+    );
+    await tester.pump();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(submitted?['sections']['medical']['bloodGroupId'], 7);
+  });
+
+  testWidgets(
+    'household routes guardian approval through the profile and keeps drafts',
+    (tester) async {
+      wide(tester);
+      var approved = false;
+      var approvals = 0;
+      var invitations = 0;
+      Map<String, dynamic> guardian() => {
+        'customGuardianId': 'GUA-1',
+        'householdId': 10,
+        'firstName': 'Harriet',
+        'lastName': 'Owusu',
+        'dob': '--05-11',
+        'isPrimary': true,
+        'status': approved ? 'APPROVED' : 'PENDING_REVIEW',
+      };
+      final child = {
+        'customStudentId': 'STU-1',
+        'householdId': 10,
+        'firstName': 'Daniel',
+        'lastName': 'Owusu',
+        'status': 'DRAFT',
+      };
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.contains('/guardian-portal-access/')) {
+            expect(request.method, 'POST');
+            expect(approved, isTrue);
+            expect(jsonDecode(request.body)['dateOfBirth'], '--05-11');
+            invitations++;
+            return json({'newlyCreated': true, 'message': 'Invitation sent.'});
+          }
+          if (path.endsWith('/students/STU-1')) return json(child);
+          if (path.endsWith('/students/filter')) return json([child]);
+          if (path.endsWith('/guardians/GUA-1')) return json(guardian());
+          if (path.endsWith('/directory')) {
+            return json({
+              'guardians': [guardian()],
+              'studentCounts': {},
+            });
+          }
+          if (path.endsWith('/GUARDIAN/GUA-1/decision')) {
+            expect(request.method, 'POST');
+            expect(jsonDecode(request.body)['status'], 'APPROVED');
+            approved = true;
+            approvals++;
+            return json({'status': 'APPROVED'});
+          }
+          if (path.endsWith('/current-term')) return json({});
+          return json([]);
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openStudentHousehold(
+                  context: context,
+                  api: api,
+                  school: 'SCHOOL',
+                  studentId: 'STU-1',
+                ),
+                child: const Text('Open household'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open household'));
+      await tester.pumpAndSettle();
+      expect(find.text('Household dashboard'), findsOneWidget);
+      expect(find.text('Harriet Owusu Household'), findsOneWidget);
+      expect(find.text('1 PENDING REVIEW'), findsOneWidget);
+      expect(find.text('Approve pending members'), findsNothing);
+      await tester.tap(find.text('Review profile').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Guardian profile'), findsOneWidget);
+      expect(find.text('11 May (year not provided)'), findsOneWidget);
+      final enableLogin = find.byKey(const Key('enable-guardian-login'));
+      expect(tester.widget<OutlinedButton>(enableLogin).onPressed, isNull);
+      expect(
+        find.text('Approve this guardian before enabling portal access.'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('Approve guardian'));
+      await tester.tap(find.text('Approve guardian'));
+      await tester.pumpAndSettle();
+      expect(approvals, 0);
+      await tester.tap(find.text('Confirm approval'));
+      await tester.pumpAndSettle();
+      expect(approvals, 1);
+      expect(invitations, 0);
+      expect(tester.widget<OutlinedButton>(enableLogin).onPressed, isNotNull);
+      await tester.tap(enableLogin);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send invitation'));
+      await tester.pumpAndSettle();
+      expect(invitations, 1);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Review profile'), findsNothing);
+      expect(find.text('Draft'), findsOneWidget);
+
+      await tester.tap(find.text('Continue application'));
+      await tester.pumpAndSettle();
+      expect(find.text('Continue student application'), findsOneWidget);
+      expect(find.text('Continue'), findsOneWidget);
+    },
+  );
+
+  testWidgets('shows child actions, placement and itemized fee adjustments', (
+    tester,
+  ) async {
+    wide(tester);
+    final draft = {
+      'customStudentId': 'STU-DRAFT',
+      'householdId': 10,
+      'firstName': 'Daniel',
+      'lastName': 'Owusu',
+      'status': 'DRAFT',
+    };
+    final active = {
+      'customStudentId': 'STU-DUE',
+      'householdId': 10,
+      'firstName': 'Ama',
+      'lastName': 'Owusu',
+      'status': 'ACTIVE',
+      'dateOfBirth': '2021-04-05',
+      'gradeName': 'Nursery 2',
+      'streamName': 'Section 1',
+    };
+    final paymentStudent = {
+      'customStudentId': 'STU-DUE',
+      'studentName': 'Ama Owusu',
+      'balance': 95,
+      'items': [
+        {'assessmentId': 1, 'feeName': 'Tuition', 'outstandingAmount': 95},
+      ],
+    };
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/students/STU-DRAFT')) return json(draft);
+      if (path.endsWith('/students/STU-DUE')) return json(active);
+      if (path.endsWith('/students/filter')) return json([draft, active]);
+      if (path.endsWith('/directory')) {
+        return json({'guardians': [], 'studentCounts': {}});
+      }
+      if (path.endsWith('/current-term/SCHOOL') ||
+          path.endsWith('/academic-context/current')) {
+        return json({
+          'id': 7,
+          'startDate': '2026-09-01',
+          'endDate': '2026-12-18',
+        });
+      }
+      if (path.endsWith('/STU-DUE/fee-account')) {
+        return json({
+          'totalFees': 100,
+          'totalAdjustments': 15,
+          'totalExpected': 115,
+          'totalPaid': 20,
+          'balance': 95,
+          'adjustments': [
+            {'adjustmentType': 'SURCHARGE', 'status': 'APPROVED', 'amount': 20},
+            {'adjustmentType': 'DISCOUNT', 'status': 'APPROVED', 'amount': -5},
+          ],
+        });
+      }
+      if (path.endsWith('/STU-DRAFT/fee-account')) return json({});
+      if (path.endsWith('/households/10/allocation-options')) {
+        return json({
+          'termId': 7,
+          'students': [paymentStudent],
+        });
+      }
+      if (path.endsWith('/STU-DUE/allocation-options')) {
+        return json(paymentStudent);
+      }
+      if (path.endsWith('/lookup/payment-methods')) {
+        return json([
+          {'id': 1, 'method': 'Cash'},
+        ]);
+      }
+      return json([]);
+    });
+    final claims = base64Url.encode(utf8.encode('{"role":"ADMIN"}'));
+    final api = AdmissionsApiClient(
+      accessToken: 'header.$claims.signature',
+      client: client,
+    );
+
+    await http.runWithClient(() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openStudentHousehold(
+                  context: context,
+                  api: api,
+                  school: 'SCHOOL',
+                  studentId: 'STU-DRAFT',
+                ),
+                child: const Text('Open household'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open household'));
+      await tester.pumpAndSettle();
+
+      final draftRow = find.byKey(const Key('open-student-STU-DRAFT'));
+      final activeRow = find.byKey(const Key('open-student-STU-DUE'));
+      Finder rowText(Finder row, String label) =>
+          find.descendant(of: row, matching: find.text(label));
+
+      expect(find.text('Continue application'), findsOneWidget);
+      expect(rowText(draftRow, 'Continue application'), findsOneWidget);
+      expect(rowText(draftRow, 'Pending admission'), findsOneWidget);
+      expect(find.text('1 admission pending'), findsOneWidget);
+      expect(rowText(activeRow, 'Nursery 2 · Section 1'), findsOneWidget);
+      expect(rowText(activeRow, 'STU-DUE'), findsOneWidget);
+      expect(rowText(activeRow, 'Surcharge GH₵ 20'), findsOneWidget);
+      expect(rowText(activeRow, 'Discount GH₵ 5'), findsOneWidget);
+      expect(rowText(draftRow, 'Pay'), findsNothing);
+      final pay = find.descendant(
+        of: activeRow,
+        matching: find.widgetWithText(OutlinedButton, 'Pay'),
+      );
+      expect(pay, findsOneWidget);
+
+      await tester.tap(pay);
+      await tester.pumpAndSettle();
+      expect(find.text('Collect Fees'), findsOneWidget);
+      expect(find.text('Collecting fees from Ama Owusu'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(rowText(activeRow, 'Ama Owusu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personal information'), findsOneWidget);
+      expect(find.text('Collect fees'), findsOneWidget);
+      final collectFees = find.byKey(const Key('collect-student-payment'));
+      expect(collectFees, findsOneWidget);
+      await tester.tap(collectFees);
+      await tester.pumpAndSettle();
+      expect(find.text('Collecting fees from Ama Owusu'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('back-to-students')));
+      await tester.pumpAndSettle();
+      api.accessToken = 'test';
+      await tester.tap(rowText(activeRow, 'Ama Owusu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Personal information'), findsOneWidget);
+      expect(collectFees, findsNothing);
+    }, () => client);
+  });
+
+  testWidgets('resumes a draft and jumps between completed application steps', (
+    tester,
+  ) async {
+    wide(tester);
+    var savedSchoolHistory = false;
+    var completedDocuments = false;
+    var versionedDraft = false;
+    String? financeVersion;
+    var savedFinanceNote = '';
+    final medicalUpdates = <Map<String, dynamic>>[];
+    Map<String, dynamic> student() => {
+      'customStudentId': 'STU-1',
+      'householdId': 10,
+      'firstName': 'Daniel',
+      'lastName': 'Owusu',
+      'status': 'DRAFT',
+      'languageSpoken': ['Twi'],
+      'admissionSource': 'STAFF_REFERRAL',
+      'address': {
+        'houseNumber': '10',
+        'streetName': 'Training Road',
+        'city': {'id': 3, 'name': 'Accra'},
+        'regionId': 1,
+        'region': {'id': 1, 'name': 'Greater Accra'},
+        'districtId': 2,
+        'district': {'id': 2, 'name': 'Accra Metropolitan'},
+      },
+      'medicalCondition': {
+        'bloodGroup': {'id': 7, 'name': 'O+'},
+        'medicalConditions': [
+          {
+            'conditionTypeId': 5,
+            'conditionName': 'Asthma',
+            'value': '1',
+            'notes': 'Inhaler recorded',
+          },
+        ],
+        if (medicalUpdates.isNotEmpty)
+          'foodAllergies': medicalUpdates.last['foodAllergies'],
+      },
+      'vaccinationRecords': [
+        {'id': 1, 'name': 'BCG', 'status': 'YES', 'dateReceived': '2020-12-21'},
+        {'id': 2, 'name': 'Polio', 'status': 'NOT_ANSWERED'},
+      ],
+      'documents': [
+        {
+          'id': 'DOC-1',
+          'fileName': 'certificate.pdf',
+          'status': 'ACTIVE',
+          'documentType': 'BIRTH_CERTIFICATE',
+        },
+      ],
+      if (versionedDraft) 'admissionReviewVersion': 'application-v1',
+      if (savedSchoolHistory) 'formerSchoolName': '',
+      'navigation': {
+        'completedSteps': [
+          'PERSONAL_INFO',
+          'PREVIOUS_SCHOOL',
+          'ADDRESS',
+          'MEDICAL_INFO',
+          'VACCINATION_INFO',
+          if (completedDocuments) 'DOCUMENTS',
+        ],
+      },
+    };
+    final api = AdmissionsApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/record-changes/context')) {
+          return json({
+            'baseVersion': 'v1',
+            'student': student()..remove('navigation'),
+          });
+        }
+        if (path.endsWith('/students/STU-1')) return json(student());
+        if (path.endsWith('/students/filter')) return json([student()]);
+        if (path.endsWith('/directory')) {
+          return json({'guardians': [], 'studentCounts': {}});
+        }
+        if (path.endsWith('/medical-conditions/default')) {
+          return json([
+            {'id': 5, 'name': 'Asthma'},
+            {'id': 6, 'name': 'Diabetes'},
+          ]);
+        }
+        if (path.endsWith('/vaccinations/default')) {
+          return json([
+            {'id': 1, 'name': 'BCG'},
+            {'id': 2, 'name': 'Polio'},
+            {'id': 3, 'name': 'Measles'},
+          ]);
+        }
+        if (path.endsWith('/documents')) return json({'documents': []});
+        if (path.endsWith('/previous-school')) {
+          savedSchoolHistory = true;
+          return json(student());
+        }
+        if (path.endsWith('/documents/complete')) {
+          completedDocuments = true;
+          return json(student());
+        }
+        if (path.endsWith('/medical-condition') && request.method == 'PUT') {
+          medicalUpdates.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return json(student());
+        }
+        if (path.endsWith('/STUDENT/STU-1/finances')) {
+          if (request.method == 'PUT') {
+            savedFinanceNote = jsonDecode(request.body)['note'] as String;
+            financeVersion = 'reviewed-fees';
+          }
+          return json({
+            'canEditAdjustments': true,
+            'review': {
+              'scheduleVersion': 'class-fees',
+              'draftVersion': financeVersion,
+              'termName': 'First Term',
+              'placement': 'Basic 1 - Section 1',
+              'feesPublished': true,
+              'note': savedFinanceNote,
+            },
           });
         }
         return json([]);
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openStudentHousehold(
+                context: context,
+                api: api,
+                school: 'SCHOOL',
+                studentId: 'STU-1',
+              ),
+              child: const Text('Open household'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open household'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue application'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 5 of 8 — School History'), findsOneWidget);
+
+    Finder step(int index) => find.byKey(Key('admission-drawer-step-$index'));
+    Future<void> jump(int index) async {
+      await tester.tap(step(index));
+      await tester.pumpAndSettle();
+    }
+
+    expect(tester.widget<InkWell>(step(5)).onTap, isNull);
+    expect(tester.getRect(step(7)).right, lessThanOrEqualTo(1600));
+    await jump(2);
+    expect(find.text('Step 3 of 8 — Medical'), findsOneWidget);
+    await jump(4);
+    expect(find.text('Step 5 of 8 — School History'), findsOneWidget);
+    expect(medicalUpdates, isEmpty);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 6 of 8 — Documents'), findsOneWidget);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 7 of 8 — Fees & Requirements'), findsOneWidget);
+    expect(tester.widget<InkWell>(step(7)).onTap, isNull);
+
+    final note = find.byKey(const Key('admission-finance-note'));
+    await tester.ensureVisible(note);
+    await tester.enterText(note, 'Discussed with the family');
+    await jump(2);
+    final peanuts = find.text('Peanuts');
+    await tester.ensureVisible(peanuts);
+    await tester.tap(peanuts);
+    await tester.pumpAndSettle();
+    expect(medicalUpdates, isEmpty);
+    await jump(6);
+    expect(find.text('Step 7 of 8 — Fees & Requirements'), findsOneWidget);
+    expect(medicalUpdates.single['foodAllergies'], ['Peanuts']);
+    expect(find.text('Discussed with the family'), findsOneWidget);
+
+    await tester.tap(
+      find.ancestor(
+        of: find.text('Review & Submit'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Step 8 of 8 — Review & Submit'), findsOneWidget);
+    expect(savedFinanceNote, 'Discussed with the family');
+    Finder section(String title) => find.widgetWithText(Card, title);
+    for (final (title, value) in [
+      ('Basic Info', 'Staff referral'),
+      ('Student Address', 'Accra'),
+      ('Student Address', 'Accra Metropolitan'),
+      ('Medical', 'O+'),
+      ('Medical', 'Peanuts'),
+      ('Medical', 'Diabetes'),
+      ('Medical', 'Unanswered'),
+      ('Medical', 'Yes'),
+      ('Vaccinations', 'BCG'),
+      ('Vaccinations', 'Vaccinated'),
+      ('Vaccinations', 'Polio'),
+      ('Vaccinations', 'Measles'),
+      ('Documents', 'certificate.pdf'),
+      ('Fees & Requirements', 'Discussed with the family'),
+    ]) {
+      expect(
+        find.descendant(of: section(title), matching: find.text(value)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(
+        of: section('Vaccinations'),
+        matching: find.text('Unanswered'),
+      ),
+      findsNWidgets(2),
+    );
+    expect(section('School History'), findsOneWidget);
+    final editMedical = find.descendant(
+      of: section('Medical'),
+      matching: find.text('Edit'),
+    );
+    await tester.ensureVisible(editMedical);
+    await tester.tap(editMedical);
+    await tester.pumpAndSettle();
+    expect(find.text('Step 3 of 8 — Medical'), findsOneWidget);
+    await jump(7);
+    expect(find.text('Step 8 of 8 — Review & Submit'), findsOneWidget);
+    expect(medicalUpdates, hasLength(1));
+
+    versionedDraft = true;
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue application'));
+    await tester.pumpAndSettle();
+    expect(find.text('Step 7 of 8 — Fees & Requirements'), findsOneWidget);
+    await jump(2);
+    expect(find.text('Step 3 of 8 — Medical'), findsOneWidget);
+    await jump(6);
+    expect(find.text('Step 7 of 8 — Fees & Requirements'), findsOneWidget);
+  });
+
+  testWidgets(
+    'inbox opens a student admission profile and refreshes after approval',
+    (tester) async {
+      wide(tester);
+      var studentApproved = false;
+      final admissions = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/STUDENT/STU-2/decision')) {
+            expect(request.method, 'POST');
+            expect(jsonDecode(request.body)['status'], 'APPROVED');
+            studentApproved = true;
+            return json({'status': 'APPROVED'});
+          }
+          if (path.endsWith('/students/STU-2')) {
+            return json({
+              'customStudentId': 'STU-2',
+              'firstName': 'Sena',
+              'householdId': 10,
+              'createdAt': [2026, 12, 13, 14, 18, 5, 250080000],
+              'status': studentApproved ? 'ACTIVE' : 'PENDING_APPROVAL',
+            });
+          }
+          if (path.endsWith('/directory')) {
+            expect(request.url.queryParameters['householdId'], '10');
+            return json({'guardians': [], 'studentCounts': {}});
+          }
+          if (path.endsWith('/medical-conditions/default')) {
+            return json([
+              {'id': 1, 'name': 'Asthma'},
+            ]);
+          }
+          if (path.endsWith('/vaccinations/default')) {
+            return json([
+              {'id': 1, 'name': 'BCG'},
+            ]);
+          }
+          return json([]);
+        }),
+      );
+      final approvals = ApprovalApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          expect(request.method, 'GET');
+          return json({
+            'pendingMyApproval': studentApproved ? 0 : 1,
+            'myApprovals': [
+              if (!studentApproved)
+                {
+                  'key': 'STUDENT_ADMISSION:2',
+                  'entityId': 2,
+                  'type': 'STUDENT_ADMISSION',
+                  'customStudentId': 'STU-2',
+                  'title': 'Student review · Sena',
+                  'category': 'Admissions',
+                  'status': 'PENDING_REVIEW',
+                  'createdAt': [2026, 12, 12, 14, 18, 5, 250080000],
+                  'submittedAt': '2026-12-14T09:00:00',
+                },
+            ],
+          });
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ApprovalsScreen(
+              schoolId: 'SCHOOL',
+              repository: approvals,
+              admissionsApi: admissions,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Student review · Sena'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approval details'), findsNothing);
+      expect(find.text('APPLIED DATE'), findsOneWidget);
+      expect(find.text('12 Dec 2026'), findsOneWidget);
+      expect(find.text('14 Dec 2026'), findsOneWidget);
+      expect(find.text('13 Dec 2026'), findsNothing);
+      for (final section in [
+        'Medical Conditions & Allergies',
+        'Vaccination Records',
+      ]) {
+        expect(
+          find.descendant(
+            of: find.widgetWithText(Card, section),
+            matching: find.text('Unanswered'),
+          ),
+          findsOneWidget,
+        );
+      }
+      final goToHousehold = find.descendant(
+        of: find.ancestor(
+          of: find.text('ACTIONS'),
+          matching: find.byType(Card),
+        ),
+        matching: find.text('Go to Household'),
+      );
+      expect(goToHousehold, findsOneWidget);
+      await tester.tap(goToHousehold);
+      await tester.pumpAndSettle();
+      expect(find.text('Household dashboard'), findsOneWidget);
+      expect(find.text('Household 10'), findsOneWidget);
+      expect(studentApproved, isFalse);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Approve Application'));
+      await tester.tap(find.text('Approve Application'));
+      await tester.pumpAndSettle();
+      expect(studentApproved, isFalse);
+      await tester.tap(find.text('Approve application'));
+      await tester.pumpAndSettle();
+      expect(studentApproved, isTrue);
+      expect(goToHousehold, findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Student review · Sena'), findsNothing);
+    },
+  );
+
+  for (final approve in [true, false]) {
+    testWidgets(
+      'review admission finances and ${approve ? 'approve' : 'reject'} the application',
+      (tester) async {
+        wide(tester);
+        var status = 'PENDING_APPROVAL';
+        var reviewVersion = '2026-12-13T08:00';
+        var gradeId = 1;
+        var withdrawals = 0;
+        var saves = 0;
+        var submissions = 0;
+        String? financeVersion;
+        var financeNote = '';
+        List<dynamic> adjustments = [];
+        Map<String, dynamic> finances() => {
+          'canEditAdjustments': status == 'DRAFT',
+          'canApprove': true,
+          'review': {
+            'scheduleVersion': 'schedule-$gradeId',
+            'draftVersion': financeVersion,
+            'feesPublished': true,
+            'termName': 'First Term',
+            'placement': 'Basic $gradeId - Section 1',
+            'fees': [
+              {'key': 'tuition', 'name': 'Tuition', 'amount': 900},
+              {'key': 'activities', 'name': 'Activities', 'amount': 50},
+            ],
+            'requirements': [
+              {'name': 'Exercise books', 'quantity': 4, 'unit': 'books'},
+            ],
+            'adjustments': adjustments,
+            'note': financeNote,
+          },
+        };
+        Map<String, dynamic> student() => {
+          'customStudentId': 'STU-2',
+          'admissionId': 'AD-1',
+          'admissionReviewVersion': reviewVersion,
+          'householdId': 10,
+          'firstName': 'Sena',
+          'lastName': 'Owusu',
+          'dateOfBirth': '2020-12-16',
+          'genderId': 2,
+          'religion': {'id': 3, 'religionName': 'Christian'},
+          'languageSpoken': ['English'],
+          'gradeLevelId': gradeId,
+          'schoolGradeLevelId': gradeId + 10,
+          'gradeName': 'Basic $gradeId',
+          'streamId': gradeId * 100 + 1,
+          'streamName': 'Basic $gradeId - Section 1',
+          'status': status,
+        };
+        final api = AdmissionsApiClient(
+          accessToken: 'test',
+          client: MockClient((request) async {
+            final path = request.url.path;
+            if (path.endsWith('/STUDENT/STU-2/finances')) {
+              if (request.method == 'PUT') {
+                expect(status, 'DRAFT');
+                final body = jsonDecode(request.body);
+                expect(body['scheduleVersion'], 'schedule-$gradeId');
+                adjustments = body['adjustments'] as List;
+                financeNote = body['note'] as String;
+                financeVersion = 'financial-review-v1';
+              }
+              return json(finances());
+            }
+            if (path.endsWith('/STUDENT/STU-2/withdraw')) {
+              expect(status, 'PENDING_APPROVAL');
+              expect(jsonDecode(request.body)['reviewVersion'], reviewVersion);
+              withdrawals++;
+              status = 'DRAFT';
+              return json({'status': status});
+            }
+            if (path.endsWith('/record-changes/context')) {
+              return json({'student': student(), 'baseVersion': 'v$saves'});
+            }
+            if (path.endsWith('/record-changes') && request.method == 'POST') {
+              expect(status, 'DRAFT');
+              final body = jsonDecode(request.body);
+              expect(body['draftOnly'], true);
+              expect(body['baseVersion'], 'v$saves');
+              final basic = body['sections']['basic'];
+              expect(basic['gradeLevelId'], 2);
+              expect(basic['streamId'], 201);
+              gradeId = 2;
+              saves++;
+              return json({'status': 'APPLIED'});
+            }
+            if (path.endsWith('/review/complete')) {
+              expect(status, 'DRAFT');
+              expect(gradeId, 2);
+              expect(jsonDecode(request.body), {
+                'financeDraftVersion': 'financial-review-v1',
+                'approverIds': [19],
+              });
+              status = 'PENDING_APPROVAL';
+              reviewVersion = '2026-12-13T09:00';
+              submissions++;
+              return json(student());
+            }
+            if (path.endsWith('/STUDENT/STU-2/approvers')) {
+              return json({
+                'approvers': [
+                  {'id': 19, 'name': 'Kofi Reviewer', 'role': 'ADMINISTRATOR'},
+                ],
+                'selectedIds': [],
+              });
+            }
+            if (path.endsWith('/STUDENT/STU-2/decision')) {
+              final body = jsonDecode(request.body);
+              expect(status, 'PENDING_APPROVAL');
+              expect(body['reviewVersion'], reviewVersion);
+              if (body['status'] == 'REJECTED') {
+                expect(body['note'], 'Please verify the surcharge');
+                status = 'WITHDRAWN';
+              } else {
+                expect(body['status'], 'APPROVED');
+                expect(body['note'], 'Confirmed the requested adjustments');
+                status = 'ACTIVE';
+              }
+              return json({'status': body['status']});
+            }
+            if (path.endsWith('/students/STU-2') ||
+                path.endsWith('/documents/complete')) {
+              return json(student());
+            }
+            if (path.endsWith('/api/grade-levels/school/SCHOOL')) {
+              return json([
+                {'gradeLevelId': 1, 'gradeName': 'Basic 1', 'id': 11},
+                {'gradeLevelId': 2, 'gradeName': 'Basic 2', 'id': 12},
+              ]);
+            }
+            if (path.endsWith('/streams')) {
+              final grade = request.url.queryParameters['gradeLevelId'] == '11'
+                  ? 1
+                  : 2;
+              return json([
+                {'id': grade * 100 + 1, 'name': 'Basic $grade - Section 1'},
+              ]);
+            }
+            return json([]);
+          }),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openStudentAdmissionProfile(
+                    context: context,
+                    api: api,
+                    school: 'SCHOOL',
+                    studentId: 'STU-2',
+                  ),
+                  child: const Text('Open application'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open application'));
+        await tester.pumpAndSettle();
+        expect(find.text('Approve Application'), findsOneWidget);
+        final editStudentInfo = find.descendant(
+          of: find
+              .ancestor(
+                of: find.text('Student Information'),
+                matching: find.byType(Card),
+              )
+              .first,
+          matching: find.text('Edit'),
+        );
+        await tester.ensureVisible(editStudentInfo);
+        await tester.tap(editStudentInfo);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Back').last);
+        await tester.pumpAndSettle();
+        expect(withdrawals, 0);
+        await tester.tap(editStudentInfo);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Withdraw and edit'));
+        await tester.pumpAndSettle();
+        expect(withdrawals, 1);
+        expect(find.text('Edit student application'), findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('admission-grade')),
+            matching: find.byType(DropdownButton<int>),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Basic 2').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save draft'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Select a section in the chosen grade.'),
+          findsWidgets,
+        );
+        expect(saves, 0);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('admission-section-2')),
+            matching: find.byType(DropdownButton<int>),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Basic 2 - Section 1').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save draft'));
+        await tester.pumpAndSettle();
+        expect(saves, 1);
+        expect(submissions, 0);
+        expect(find.text('Approve Application'), findsNothing);
+        expect(find.text('Basic 2 - Section 1'), findsWidgets);
+
+        await tester.tap(find.text('Edit Application'));
+        await tester.pumpAndSettle();
+        expect(find.text('Withdraw and edit'), findsNothing);
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Fees & Requirements'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Exercise books'), findsWidgets);
+        expect(find.text('GH₵ 950.00'), findsWidgets);
+
+        Future<void> addAdjustment(
+          String amount,
+          String reason, {
+          bool surcharge = false,
+        }) async {
+          final add = find.text('Add discount or surcharge');
+          await tester.ensureVisible(add);
+          await tester.tap(add);
+          await tester.pumpAndSettle();
+          if (surcharge) {
+            await tester.tap(find.text('Discount').last);
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Surcharge').last);
+            await tester.pumpAndSettle();
+          }
+          await tester.enterText(
+            find.byKey(const Key('admission-adjustment-amount')),
+            amount,
+          );
+          await tester.enterText(
+            find.byKey(const Key('admission-adjustment-reason')),
+            reason,
+          );
+          await tester.tap(find.text('Add adjustment'));
+          await tester.pumpAndSettle();
+        }
+
+        await addAdjustment('100', 'Sibling discount');
+        await addAdjustment(
+          '25.50',
+          'Additional tuition materials',
+          surcharge: true,
+        );
+        final note = find.byKey(const Key('admission-finance-note'));
+        await tester.ensureVisible(note);
+        await tester.enterText(note, 'Discussed with the family');
+        await tester.tap(find.widgetWithText(FilledButton, 'Review & Submit'));
+        await tester.pumpAndSettle();
+        expect(financeNote, 'Discussed with the family');
+        expect(adjustments, [
+          {'feeKey': 'tuition', 'amount': -100, 'note': 'Sibling discount'},
+          {
+            'feeKey': 'tuition',
+            'amount': 25.5,
+            'note': 'Additional tuition materials',
+          },
+        ]);
+        expect(find.text('GH₵ 875.50'), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(FilledButton, 'Submit for approval'),
+        );
+        await tester.pumpAndSettle();
+        final approvers = find.byKey(const Key('admission-approvers-dropdown'));
+        await tester.tap(approvers);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(CheckboxListTile, 'Kofi Reviewer'),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Send for approval'));
+        await tester.pumpAndSettle();
+        expect(withdrawals, 1);
+        expect(saves, 1);
+        expect(submissions, 1);
+        expect(find.text('Approve Application'), findsOneWidget);
+        expect(find.text('Basic 2 - Section 1'), findsWidgets);
+        expect(find.text('GH₵ 875.50'), findsOneWidget);
+        expect(find.text('Sibling discount'), findsOneWidget);
+        expect(find.text('Additional tuition materials'), findsOneWidget);
+        expect(find.text('Discussed with the family'), findsOneWidget);
+        await tester.tap(
+          find.text(approve ? 'Approve Application' : 'Reject Application'),
+        );
+        await tester.pumpAndSettle();
+        if (!approve) {
+          await tester.tap(find.text('Reject application'));
+          await tester.pumpAndSettle();
+          expect(find.text('Enter a note before continuing.'), findsOneWidget);
+        }
+        await tester.enterText(
+          find.widgetWithText(
+            TextField,
+            approve
+                ? 'Decision note (optional)'
+                : 'Reason for rejection (required)',
+          ),
+          approve
+              ? 'Confirmed the requested adjustments'
+              : 'Please verify the surcharge',
+        );
+        await tester.tap(
+          find.text(approve ? 'Approve application' : 'Reject application'),
+        );
+        await tester.pumpAndSettle();
+        expect(status, approve ? 'ACTIVE' : 'WITHDRAWN');
+        expect(
+          find.text(approve ? 'Total at approval' : 'Application rejected.'),
+          findsOneWidget,
+        );
+        expect(find.text('GH₵ 875.50'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets(
+    'admission automatically includes group adjustments and both administrators can record exemptions',
+    (tester) async {
+      wide(tester);
+      var status = 'DRAFT';
+      var reviewVersion = 'review-1';
+      String? financeVersion;
+      var financeSaves = 0;
+      var reviewerEdits = 0;
+      var approved = false;
+      Map<int, String> exemptions = {};
+
+      Map<String, dynamic> group(
+        int id,
+        String name,
+        String type,
+        int amount,
+      ) => {
+        'applicationId': id,
+        'name': name,
+        'target': 'All enrolled students',
+        'adjustmentType': type,
+        'amount': amount,
+        if (exemptions.containsKey(id))
+          'exemption': {'applicationId': id, 'reason': exemptions[id]},
+      };
+      Map<String, dynamic> finances() => {
+        'canEditAdjustments': status == 'DRAFT',
+        'canEditGroupAdjustments': status != 'ACTIVE',
+        'canApprove': status == 'PENDING_APPROVAL',
+        'canWithdraw': status == 'DRAFT',
+        'canDecide': status == 'PENDING_APPROVAL',
+        'review': {
+          'scheduleVersion': 'schedule-group',
+          'draftVersion': financeVersion,
+          'termName': 'First Term',
+          'placement': 'Basic 1 - Section 1',
+          'feesPublished': true,
+          'fees': [
+            {'key': 'tuition', 'name': 'Tuition', 'amount': 900},
+            {'key': 'activities', 'name': 'Activities', 'amount': 50},
+          ],
+          'requirements': [],
+          'adjustments': [],
+          'groupAdjustments': [
+            group(21, 'Tuition support', 'DISCOUNT', -90),
+            group(22, 'GES contribution', 'SURCHARGE', 40),
+          ],
+          'note': '',
+        },
+      };
+      Map<String, dynamic> student() => {
+        'customStudentId': 'STU-2',
+        'admissionId': 'AD-1',
+        'admissionReviewVersion': reviewVersion,
+        'householdId': 10,
+        'firstName': 'Sena',
+        'lastName': 'Owusu',
+        'dateOfBirth': '2020-12-16',
+        'genderId': 2,
+        'religion': {'id': 3, 'religionName': 'Christian'},
+        'languageSpoken': ['English'],
+        'gradeLevelId': 1,
+        'schoolGradeLevelId': 11,
+        'gradeName': 'Basic 1',
+        'streamId': 101,
+        'streamName': 'Basic 1 - Section 1',
+        'status': status,
+      };
+      void saveExemptions(Map<String, dynamic> body) {
+        expect(body['scheduleVersion'], 'schedule-group');
+        expect(body['draftVersion'], financeVersion);
+        exemptions = {
+          for (final entry in body['groupExemptions'] as List)
+            entry['applicationId'] as int: entry['reason'] as String,
+        };
+        financeVersion = 'finance-${++financeSaves}';
+      }
+
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/STUDENT/STU-2/finances/group-exemptions')) {
+            expect(status, 'PENDING_APPROVAL');
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            expect(body['reviewVersion'], reviewVersion);
+            saveExemptions(body);
+            reviewVersion = 'review-${++reviewerEdits + 1}';
+            return json(finances());
+          }
+          if (path.endsWith('/STUDENT/STU-2/finances')) {
+            if (request.method == 'PUT') {
+              expect(status, 'DRAFT');
+              saveExemptions(jsonDecode(request.body) as Map<String, dynamic>);
+            }
+            return json(finances());
+          }
+          if (path.endsWith('/STUDENT/STU-2/approvers')) {
+            return json({
+              'approvers': [
+                {'id': 19, 'name': 'Kofi Reviewer', 'role': 'ADMINISTRATOR'},
+              ],
+              'selectedIds': [],
+            });
+          }
+          if (path.endsWith('/review/complete')) {
+            expect(
+              jsonDecode(request.body)['financeDraftVersion'],
+              financeVersion,
+            );
+            expect(exemptions, {22: 'Already contributed'});
+            status = 'PENDING_APPROVAL';
+            return json(student());
+          }
+          if (path.endsWith('/STUDENT/STU-2/decision')) {
+            expect(jsonDecode(request.body)['reviewVersion'], reviewVersion);
+            expect(jsonDecode(request.body)['status'], 'APPROVED');
+            expect(exemptions, {
+              21: 'Discount declined',
+              22: 'Already contributed',
+            });
+            status = 'ACTIVE';
+            approved = true;
+            return json({'status': 'APPROVED'});
+          }
+          if (path.endsWith('/record-changes/context')) {
+            return json({'student': student(), 'baseVersion': 'record-1'});
+          }
+          if (path.endsWith('/students/STU-2') ||
+              path.endsWith('/documents/complete')) {
+            return json(student());
+          }
+          if (path.endsWith('/api/grade-levels/school/SCHOOL')) {
+            return json([
+              {'gradeLevelId': 1, 'gradeName': 'Basic 1', 'id': 11},
+            ]);
+          }
+          if (path.endsWith('/streams')) {
+            return json([
+              {'id': 101, 'name': 'Basic 1 - Section 1'},
+            ]);
+          }
+          return json([]);
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openStudentAdmissionProfile(
+                  context: context,
+                  api: api,
+                  school: 'SCHOOL',
+                  studentId: 'STU-2',
+                ),
+                child: const Text('Open application'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open application'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit Application'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Fees & Requirements'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('GH₵ 900.00'), findsWidgets);
+      Future<void> remove(int applicationId, String reason) async {
+        final button = find
+            .byKey(ValueKey('admission-group-exemption-$applicationId'))
+            .last;
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Remove adjustment'));
+        await tester.pumpAndSettle();
+        expect(find.text('Enter a reason.'), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const Key('group-exemption-reason')),
+          reason,
+        );
+        await tester.tap(find.text('Remove adjustment'));
+        await tester.pumpAndSettle();
+      }
+
+      await remove(22, 'Already contributed');
+      expect(exemptions, {22: 'Already contributed'});
+      expect(find.text('GH₵ 860.00'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Review & Submit'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Already contributed'), findsWidgets);
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Submit for approval'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('admission-approvers-dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckboxListTile, 'Kofi Reviewer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Send for approval'));
+      await tester.pumpAndSettle();
+      expect(status, 'PENDING_APPROVAL');
+      expect(find.text('GH₵ 860.00'), findsOneWidget);
+      await remove(21, 'Discount declined');
+      expect(reviewerEdits, 1);
+      expect(find.textContaining('Discount declined'), findsOneWidget);
+      await tester.tap(find.text('Approve Application'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve application'));
+      await tester.pumpAndSettle();
+      expect(approved, isTrue);
+      expect(find.text('Total at approval'), findsOneWidget);
+      expect(find.text('GH₵ 950.00'), findsNWidgets(2));
+      expect(
+        find.byKey(const ValueKey('admission-group-exemption-21')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'pending guardian inbox row opens their profile with both decisions',
+    (tester) async {
+      wide(tester);
+      var rejected = false;
+      final admissions = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/GUARDIAN/GUA-1/decision')) {
+            expect(request.method, 'POST');
+            expect(jsonDecode(request.body), {'status': 'REJECTED'});
+            rejected = true;
+            return json({'status': 'REJECTED'});
+          }
+          expect(path, endsWith('/guardians/GUA-1'));
+          return json({
+            'customGuardianId': 'GUA-1',
+            'firstName': 'Harriet',
+            'lastName': 'Owusu',
+            'status': rejected ? 'REJECTED' : 'PENDING_REVIEW',
+          });
+        }),
+      );
+      final approvals = ApprovalApiClient(
+        accessToken: 'test',
+        client: MockClient(
+          (request) async => json({
+            'pendingMyApproval': rejected ? 0 : 1,
+            'myApprovals': [
+              if (!rejected)
+                {
+                  'key': 'GUARDIAN_ADMISSION:1',
+                  'entityId': 1,
+                  'type': 'ADMISSION_REVIEW',
+                  'sourcePage': 'admissions',
+                  'customGuardianId': 'GUA-1',
+                  'title': 'Guardian review · Harriet Owusu',
+                  'category': 'Admissions',
+                  'status': 'PENDING_REVIEW',
+                },
+            ],
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ApprovalsScreen(
+              schoolId: 'SCHOOL',
+              repository: approvals,
+              admissionsApi: admissions,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Guardian review · Harriet Owusu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Approval details'), findsNothing);
+      expect(find.text('Guardian profile'), findsOneWidget);
+      expect(find.text('Personal information'), findsOneWidget);
+      expect(find.text('Approve guardian'), findsOneWidget);
+      await tester.tap(find.text('Reject guardian'));
+      await tester.pumpAndSettle();
+      expect(rejected, isFalse);
+      await tester.tap(find.text('Confirm rejection'));
+      await tester.pumpAndSettle();
+      expect(rejected, isTrue);
+      expect(find.text('Rejected'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Guardian review · Harriet Owusu'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'household directory combines submitted guardian and student counts',
+    (tester) async {
+      wide(tester);
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient(
+          (_) async => json({
+            'guardians': [
+              {
+                'customGuardianId': 'GUA-1',
+                'firstName': 'Harriet',
+                'householdId': 10,
+                'status': 'PENDING_REVIEW',
+                'isPrimary': true,
+              },
+              {
+                'customGuardianId': 'GUA-2',
+                'firstName': 'Abena',
+                'householdId': 10,
+                'status': 'DRAFT',
+              },
+            ],
+            'studentCounts': {'10': 2},
+            'pendingStudentCounts': {'10': 1},
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HouseholdsGuardiansScreen(customSchoolId: 'SCHOOL', api: api),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2 pending reviews'), findsOneWidget);
+    },
+  );
+
+  testWidgets('guardian admission saves a birthday without a year', (
+    tester,
+  ) async {
+    wide(tester);
+    final savedBirthdays = <String>[];
+    final api = AdmissionsApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (request.method == 'POST' && path.endsWith('/guardians') ||
+            request.method == 'PUT' && path.endsWith('/basic-info')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          savedBirthdays.add(body['dob'] as String);
+          return json({
+            ...body,
+            'customGuardianId': 'GUA-1',
+            'householdId': 10,
+            'admissionId': 'ADM-1',
+          });
+        }
+        if (path.endsWith('/genders')) {
+          return json([
+            {'id': 2, 'name': 'Female'},
+          ]);
+        }
+        if (path.endsWith('/nationalities')) {
+          return json([
+            {'id': 1, 'name': 'Ghanaian', 'countryId': '1'},
+          ]);
+        }
+        if (path.endsWith('/religions')) {
+          return json([
+            {'id': 1, 'name': 'Christianity'},
+          ]);
+        }
+        if (path.endsWith('/languages')) {
+          return json([
+            {'id': 1, 'name': 'English'},
+          ]);
+        }
+        if (path.endsWith('/directory')) {
+          return json({'guardians': [], 'studentCounts': {}});
+        }
+        return json({'content': []});
       }),
     );
     await tester.pumpWidget(
@@ -87,393 +1859,197 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Start Admission'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create new household'));
+    await tester.tap(find.text('New household'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add guardian').first);
     await tester.pumpAndSettle();
 
-    final addGuardian = find.text('Add guardian');
-    expect(find.text('Add the primary guardian'), findsOneWidget);
-    expect(addGuardian, findsOneWidget);
-    expect(find.text('Add child'), findsNothing);
-    expect(find.text('Recent activity'), findsNothing);
-    expect(find.text('Last payment'), findsNothing);
-
-    await tester.tap(addGuardian);
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Step 1 of 5'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(addGuardian, findsOneWidget);
-    expect(writes, 0);
-  });
-
-  testWidgets('opens a pending guardian for review and refreshes after approval', (
-    tester,
-  ) async {
-    wide(tester);
-    var approved = false;
-    var approvals = 0;
-    var invitations = 0;
-    Map<String, dynamic> guardian() => {
-      'customGuardianId': 'GUA-1',
-      'firstName': 'Ama',
-      'lastName': 'Mensah',
-      'householdId': 10,
-      'isPrimary': true,
-      'status': approved ? 'APPROVED' : 'PENDING_REVIEW',
-      'canApproveAdmission': !approved,
-    };
-    final api = AdmissionsApiClient(
-      accessToken: 'test',
-      client: MockClient((request) async {
-        final path = request.url.path;
-        if (path.contains('/guardian-portal-access/')) {
-          expect(approved, isTrue);
-          invitations++;
-          return json({
-            'newlyCreated': true,
-            'invitationDeliveryStatus': 'FAILED',
-            'message': 'The invitation was created, but delivery failed.',
-          });
-        }
-        if (path.endsWith('/directory')) {
-          return json({'guardians': [guardian()], 'studentCounts': {}});
-        }
-        if (path.endsWith('/guardians/GUA-1/approve-admission')) {
-          expect(request.method, 'POST');
-          approvals++;
-          approved = true;
-          return json(guardian());
-        }
-        if (path.endsWith('/guardians/GUA-1')) return json(guardian());
-        return json([]);
-      }),
-    );
-    await tester.pumpWidget(MaterialApp(
-      theme: AppTheme.light,
-      home: Scaffold(
-        body: HouseholdsGuardiansScreen(customSchoolId: 'SCHOOL', api: api),
-      ),
-    ));
-    await tester.pumpAndSettle();
-    expect(find.text('Awaiting approval'), findsNWidgets(2));
-    await tester.tap(find.byKey(const ValueKey('directory-row-household-10')));
-    await tester.pumpAndSettle();
-    expect(find.text('Awaiting approval'), findsOneWidget);
-
-    await tester.tap(find.text('Review guardian'));
-    await tester.pumpAndSettle();
-    expect(find.text('Guardian profile'), findsOneWidget);
-    expect(find.text('Pending approval'), findsOneWidget);
-    final enableLogin = find.byKey(const Key('enable-guardian-login'));
-    expect(tester.widget<OutlinedButton>(enableLogin).onPressed, isNull);
-    await tester.tap(enableLogin);
-    await tester.pumpAndSettle();
-    expect(invitations, 0);
-    expect(
-      find.text('Approve the guardian before enabling login.'),
-      findsOneWidget,
-    );
-    expect(approvals, 0);
-
-    await tester.tap(find.text('Approve guardian'));
-    await tester.pumpAndSettle();
-    expect(approvals, 0);
-    await tester.tap(find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.text('Approve guardian'),
-    ));
-    await tester.pumpAndSettle();
-    expect(approvals, 1);
-    expect(find.text('Approve guardian'), findsNothing);
-    expect(find.text('Approved'), findsOneWidget);
-    expect(tester.widget<OutlinedButton>(enableLogin).onPressed, isNotNull);
-    await tester.tap(enableLogin);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Send invitation'));
-    await tester.pumpAndSettle();
-    expect(invitations, 1);
-    expect(find.text('Parent invitation could not be delivered'), findsOneWidget);
-    await tester.tap(find.text('Done'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back_rounded));
-    await tester.pumpAndSettle();
-    expect(find.text('Review guardian'), findsNothing);
-    expect(find.text('View profile'), findsOneWidget);
-    expect(find.text('Complete'), findsOneWidget);
-    await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_back_rounded));
-    await tester.pumpAndSettle();
-    expect(find.text('Complete'), findsOneWidget);
-  });
-
-  testWidgets('guardian ID saves and reopens a city outside the lookup', (
-    tester,
-  ) async {
-    wide(tester);
-    final guardian = <String, dynamic>{
-      'customGuardianId': 'GUA-1',
-      'firstName': 'Ama',
-      'lastName': 'Mensah',
-      'householdId': 10,
-      'isPrimary': true,
-    };
-    final proof = <String, dynamic>{
-      'proofOfIDTypeId': 1,
-      'idNumber': 'DEMO-ID',
-      'issueDate': '2024-01-01',
-      'expirationDate': '2030-01-01',
-      'countryId': 2,
-      'cityId': 1,
-      'city': {'id': 1, 'name': 'Accra'},
-    };
-    Map<String, dynamic>? submitted;
-    final api = AdmissionsApiClient(
-      accessToken: 'test',
-      client: MockClient((request) async {
-        final path = request.url.path;
-        if (path.endsWith('/directory')) {
-          return json({'guardians': [guardian], 'studentCounts': {}});
-        }
-        if (path.endsWith('/guardians/GUA-1')) {
-          return json({...guardian, 'proofOfID': proof});
-        }
-        if (path.endsWith('/proof-of-id')) {
-          submitted = jsonDecode(request.body) as Map<String, dynamic>;
-          proof
-            ..remove('city')
-            ..remove('cityId')
-            ..addAll(submitted!);
-          return json(guardian);
-        }
-        if (path.endsWith('/proof-of-id-types')) {
-          return json([{'id': 1, 'name': 'Passport'}]);
-        }
-        if (path.endsWith('/nationalities')) {
-          return json([{'id': 2, 'countryName': 'United Kingdom'}]);
-        }
-        return json([]);
-      }),
-    );
-    await tester.pumpWidget(MaterialApp(
-      theme: AppTheme.light,
-      home: Scaffold(
-        body: HouseholdsGuardiansScreen(customSchoolId: 'SCHOOL', api: api),
-      ),
-    ));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('directory-row-household-10')));
-    await tester.pumpAndSettle();
-
-    Future<void> openIdEditor() async {
-      final actions = find.byTooltip('More guardian actions');
-      await tester.ensureVisible(actions);
-      await tester.tap(actions);
+    Future<void> select(Finder field, String option) async {
+      await tester.ensureVisible(field);
+      await tester.tap(field);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Edit guardian'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Guardian ID').last);
+      await tester.tap(find.text(option).last);
       await tester.pumpAndSettle();
     }
 
-    await openIdEditor();
-    final city = find.widgetWithText(TextField, 'City of issue');
-    await tester.ensureVisible(city);
-    await tester.enterText(city, 'London');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Save changes'));
-    await tester.pumpAndSettle();
+    Future<void> enter(String label, String value) async {
+      final field = find.widgetWithText(TextField, label);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+    }
 
-    expect(submitted?['cityName'], 'London');
-    expect(submitted?.containsKey('cityId'), isFalse);
-    await openIdEditor();
-    expect(tester.widget<TextField>(city).controller!.text, 'London');
-  });
-
-  testWidgets('vaccination comments open on demand and retain their text', (
-    tester,
-  ) async {
-    final api = AdmissionsApiClient(
-      accessToken: 'test',
-      client: MockClient((request) async {
-        final path = request.url.path;
-        if (path.endsWith('/context')) {
-          return json({
-            'baseVersion': 'v1',
-            'student': {
-              'customStudentId': 'STU-1',
-              'householdId': 10,
-              'status': 'DRAFT',
-              'vaccinationRecords': [
-                {'vaccinationId': 2, 'status': 'NO', 'notes': 'Prior note'},
-              ],
-            },
-          });
-        }
-        if (path.endsWith('/vaccinations/default')) {
-          return json([
-            {'id': 1, 'name': 'BCG'},
-            {'id': 2, 'name': 'Polio'},
-          ]);
-        }
-        return json([]);
-      }),
+    final day = find.byKey(const Key('guardian-birth-day'));
+    final month = find.byKey(const Key('guardian-birth-month'));
+    final year = find.byKey(const Key('guardian-birth-year'));
+    expect(tester.state<FormFieldState<int>>(day).value, isNull);
+    expect(tester.state<FormFieldState<int>>(month).value, isNull);
+    expect(tester.widget<TextField>(year).controller!.text, isEmpty);
+    await select(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Title'),
+      'Ms.',
     );
-    await editor(tester, api, initialStep: 3);
-    final bcgComment = find.widgetWithText(TextField, 'Comment for BCG');
-    final polioComment = find.widgetWithText(TextField, 'Comment for Polio');
-    expect(bcgComment, findsNothing);
-    expect(polioComment, findsNothing);
-    expect(find.text('Add comment'), findsNothing);
-    expect(find.text('Edit comment'), findsOneWidget);
-    expect(find.text('Date received (optional)'), findsNothing);
-
-    final yes = find.text('Yes').first;
-    await tester.tap(yes);
+    await tester.tap(find.text('Female'));
+    await enter('First name', 'Ama');
+    await enter('Last name', 'Mensah');
+    await select(day, '11');
+    await select(month, 'May');
+    await select(
+      find.widgetWithText(DropdownButtonFormField<int>, 'Nationality'),
+      'Ghanaian',
+    );
+    await select(
+      find.widgetWithText(DropdownButtonFormField<int>, 'Religion'),
+      'Christianity',
+    );
+    await tester.ensureVisible(find.text('English'));
+    await tester.tap(find.text('English'));
     await tester.pumpAndSettle();
-    expect(bcgComment, findsNothing);
-    final addComment = find.text('Add comment');
-    expect(addComment, findsOneWidget);
-    expect(tester.getCenter(addComment).dy, closeTo(tester.getCenter(yes).dy, 1));
-    expect(find.text('Date received (optional)'), findsOneWidget);
-
-    await tester.tap(addComment);
+    await tester.ensureVisible(year);
+    await tester.enterText(year, '19');
+    await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
-    expect(bcgComment, findsOneWidget);
-    expect(polioComment, findsNothing);
-    await tester.enterText(bcgComment, 'BCG card checked');
-    await tester.tap(find.text('Hide comment'));
-    await tester.pumpAndSettle();
-    expect(bcgComment, findsNothing);
+    expect(savedBirthdays, isEmpty);
+    expect(
+      find.text('Enter a four-digit year or leave it blank.'),
+      findsWidgets,
+    );
 
-    await tester.tap(find.text('Edit comment').first);
+    await tester.ensureVisible(year);
+    await tester.enterText(year, '');
     await tester.pumpAndSettle();
     expect(
-      tester.widget<TextField>(bcgComment).controller!.text,
-      'BCG card checked',
+      find.text('Enter a four-digit year or leave it blank.'),
+      findsNothing,
     );
-    expect(polioComment, findsNothing);
+    expect(savedBirthdays, isEmpty);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(savedBirthdays, ['--05-11']);
+
+    await tester.tap(find.text('Back'));
+    await tester.pumpAndSettle();
+    expect(tester.state<FormFieldState<int>>(day).value, 11);
+    expect(tester.state<FormFieldState<int>>(month).value, 5);
+    expect(tester.widget<TextField>(year).controller!.text, isEmpty);
+    await tester.ensureVisible(year);
+    await tester.enterText(year, '1980');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(savedBirthdays, ['--05-11', '1980-05-11']);
   });
 
-  testWidgets('medical condition notes stay collapsed until requested', (
-    tester,
-  ) async {
-    final api = AdmissionsApiClient(
-      accessToken: 'test',
-      client: MockClient((request) async {
-        final path = request.url.path;
-        if (path.endsWith('/context')) {
-          return json({
-            'baseVersion': 'v1',
-            'student': {
-              'customStudentId': 'STU-1',
-              'householdId': 10,
-              'status': 'DRAFT',
-              'medicalCondition': {
-                'medicalConditions': [
-                  {'conditionTypeId': 1, 'value': '1', 'notes': 'Prior note'},
-                ],
-              },
-            },
-          });
-        }
-        if (path.endsWith('/medical-conditions/default')) {
-          return json([
-            {'id': 1, 'name': 'Asthma'},
-            {'id': 2, 'name': 'Diabetes'},
-          ]);
-        }
-        return json([]);
-      }),
-    );
-    await editor(tester, api, initialStep: 2);
-    final saved = find.widgetWithText(TextField, 'Comment for Asthma');
-    final added = find.widgetWithText(TextField, 'Comment for Diabetes');
-    expect(saved, findsNothing);
-    final yes = find.text('Yes').last;
-    await tester.tap(yes);
-    await tester.pumpAndSettle();
-    expect(added, findsNothing);
-    final addComment = find.text('Add comment');
-    expect(addComment, findsOneWidget);
-    expect(tester.getCenter(addComment).dy, closeTo(tester.getCenter(yes).dy, 1));
-    await tester.tap(find.text('No').last);
-    await tester.pumpAndSettle();
-    expect(addComment, findsNothing);
-
-    await tester.tap(find.text('Edit comment'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(saved).controller!.text, 'Prior note');
-    expect(added, findsNothing);
-  });
-
-  testWidgets('household payment only appears for an eligible child', (
+  testWidgets('guardian can leave email and proof of identity blank', (
     tester,
   ) async {
     wide(tester);
-    final students = [
-      {'customStudentId': 'STU-1', 'firstName': 'Ama', 'status': 'PENDING_APPROVAL'},
-      {'customStudentId': 'STU-2', 'firstName': 'Kojo', 'status': 'ACTIVE'},
-      {'customStudentId': 'STU-3', 'firstName': 'Akosua', 'status': 'ACTIVE'},
-    ];
-    final client = MockClient((request) async {
-      final path = request.url.path;
-      if (path.endsWith('/directory')) {
-        return json({
-          'guardians': [
-            {
-              'customGuardianId': 'GUA-1',
-              'firstName': 'Demo',
-              'lastName': 'Guardian',
-              'householdId': 10,
-              'isPrimary': true,
-            },
-          ],
-          'studentCounts': {'10': 3},
-        });
-      }
-      if (path.endsWith('/students/filter')) return json(students);
-      if (path.contains('/current-term/')) {
-        return json({'id': 1, 'startDate': '2026-09-01', 'endDate': '2026-12-31'});
-      }
-      if (path.endsWith('/fee-account')) {
-        final assessed = !path.contains('/STU-2/');
-        return json({
-          'balance': assessed ? 100 : 0,
-          'assessments': [
-            if (assessed) {'assessmentId': 1, 'status': 'ACTIVE', 'amount': 100},
-          ],
-        });
-      }
-      return json(students.firstWhere((student) => path.endsWith('/${student['customStudentId']}')));
-    });
-    addTearDown(client.close);
-    await http.runWithClient(() async {
-      await tester.pumpWidget(MaterialApp(
+    Map<String, dynamic>? savedContact;
+    Map<String, dynamic>? savedProof;
+    final guardian = {
+      'customGuardianId': 'GUA-1',
+      'householdId': 10,
+      'firstName': 'Ama',
+      'lastName': 'Mensah',
+      'isPrimary': true,
+      'contactInfo': {
+        'personalPhoneNumber': ['0244000000'],
+        'phoneNetworks': ['MTN'],
+        'email': 'ama@example.test',
+      },
+    };
+    final api = AdmissionsApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/students/STU-1')) {
+          return json({'customStudentId': 'STU-1', 'householdId': 10});
+        }
+        if (path.endsWith('/directory')) {
+          return json({
+            'guardians': [guardian],
+            'studentCounts': {},
+          });
+        }
+        if (path.endsWith('/guardians/GUA-1')) return json(guardian);
+        if (request.method == 'PUT' && path.endsWith('/contact-info')) {
+          savedContact = jsonDecode(request.body) as Map<String, dynamic>;
+          return json(guardian);
+        }
+        if (request.method == 'PUT' && path.endsWith('/proof-of-id')) {
+          savedProof = jsonDecode(request.body) as Map<String, dynamic>;
+          return json(guardian);
+        }
+        return json([]);
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
         theme: AppTheme.light,
         home: Scaffold(
-          body: HouseholdsGuardiansScreen(
-            customSchoolId: 'SCHOOL',
-            api: AdmissionsApiClient(accessToken: 'test', client: client),
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openStudentHousehold(
+                context: context,
+                api: api,
+                school: 'SCHOOL',
+                studentId: 'STU-1',
+              ),
+              child: const Text('Open household'),
+            ),
           ),
         ),
-      ));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('directory-row-household-10')));
-      await tester.pumpAndSettle();
-      expect(find.text('Fees not assessed'), findsOneWidget);
-      expect(find.byKey(const Key('split-household-payment')), findsOneWidget);
+      ),
+    );
+    await tester.tap(find.text('Open household'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More guardian actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit guardian'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('admission-drawer-step-1')));
+    await tester.pumpAndSettle();
 
-      final menus = find.byTooltip('More child actions');
-      expect(menus, findsNWidgets(3));
-      for (var index = 0; index < 3; index++) {
-        await tester.ensureVisible(menus.at(index));
-        await tester.tap(menus.at(index));
-        await tester.pumpAndSettle();
-        expect(find.text('Receive payment'), findsNWidgets(index == 2 ? 2 : 1));
-        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-        await tester.pumpAndSettle();
-      }
-    }, () => client);
+    expect(find.text('EMAIL ADDRESSES (OPTIONAL)'), findsOneWidget);
+    final email = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.labelText == 'Primary email address',
+    );
+    await tester.ensureVisible(email);
+    await tester.enterText(email, 'invalid-email');
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid email address.'), findsWidgets);
+    expect(savedContact, isNull);
+
+    await tester.ensureVisible(email);
+    await tester.enterText(email, '');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid email address.'), findsNothing);
+    await tester.tap(find.byKey(const Key('admission-drawer-step-3')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('PROOF OF IDENTITY (OPTIONAL)'), findsOneWidget);
+    final idNumber = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField && widget.decoration?.labelText == 'ID number',
+    );
+    await tester.enterText(idNumber, 'TEST-ONLY');
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select the ID type.'), findsWidgets);
+    expect(savedContact, isNull);
+    expect(savedProof, isNull);
+
+    await tester.enterText(idNumber, '');
+    await tester.tap(find.text('Save changes'));
+    await tester.pumpAndSettle();
+    expect(savedContact?['personalPhoneNumber'], ['0244000000']);
+    expect(savedContact?['email'], isNull);
+    expect(savedContact?['emails'], isEmpty);
+    expect(savedProof, {'skipped': true});
   });
 
   for (final count in [1, 3]) {
@@ -495,7 +2071,16 @@ void main() {
             });
           }
           if (request.url.path.endsWith('/addresses')) {
-            return json(List.generate(count, (i) => address(i + 1)));
+            return json([
+              ...List.generate(count, (i) => address(i + 1)),
+              {
+                ...address(count),
+                'id': 20,
+                'ownerId': 'STU-2',
+                'ownerName': 'Another household member',
+                'streetName': '  street   $count ',
+              },
+            ]);
           }
           if (request.url.path.endsWith('/preview')) {
             return json({'requiresApproval': false, 'before': {}});
@@ -509,17 +2094,17 @@ void main() {
       );
       await editor(tester, api);
       for (var id = 1; id <= count; id++) {
-        expect(find.text('Guardian $id'), findsOneWidget);
+        expect(find.text('Guardian $id'), findsNothing);
         expect(find.text('$id · Street $id · Town $id'), findsOneWidget);
       }
+      expect(find.text('Another household member'), findsNothing);
+      expect(find.byType(RadioListTile<int>), findsNWidgets(count));
       expect(find.text('Enter another address'), findsOneWidget);
       final tile = tester.widget<RadioListTile<int>>(
-        find.byKey(ValueKey('household-address-G-$count-$count')),
+        find.byKey(ValueKey('household-address-$count')),
       );
       expect(tile.groupValue, isNull);
-      await tester.tap(
-        find.byKey(ValueKey('household-address-G-$count-$count')),
-      );
+      await tester.tap(find.byKey(ValueKey('household-address-$count')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Review changes'));
       await tester.pumpAndSettle();
@@ -626,7 +2211,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('admission source hydrates and Other details are submitted', (
+  testWidgets('draft grade changes require a section and save both IDs', (
     tester,
   ) async {
     Map<String, dynamic>? submitted;
@@ -646,6 +2231,7 @@ void main() {
               'dateOfBirth': '2016-02-03',
               'gradeLevelId': 1,
               'schoolGradeLevelId': 11,
+              'streamId': 101,
               'genderId': 2,
               'religion': {'id': 3, 'religionName': 'Christian'},
               'languageSpoken': ['English'],
@@ -653,12 +2239,23 @@ void main() {
             },
           });
         }
-        if (path == '/api/grade-levels/school/SCHOOL') {
+        if (path.endsWith('/api/grade-levels/school/SCHOOL')) {
           return json([
             {'gradeLevelId': 1, 'gradeName': 'Basic 1', 'id': 11},
+            {'gradeLevelId': 2, 'gradeName': 'Basic 2', 'id': 12},
           ]);
         }
-        if (path.endsWith('/streams')) return json([]);
+        if (path.endsWith('/streams')) {
+          return json(
+            request.url.queryParameters['gradeLevelId'] == '11'
+                ? [
+                    {'id': 101, 'name': 'Basic 1 - Section 1'},
+                  ]
+                : [
+                    {'id': 201, 'name': 'Basic 2 - Section 1'},
+                  ],
+          );
+        }
         if (path.endsWith('/genders')) {
           return json([
             {'id': 2, 'name': 'Female'},
@@ -686,23 +2283,38 @@ void main() {
     );
 
     await editor(tester, api, initialStep: 0);
+    expect(find.text('Basic 1 - Section 1'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('admission-grade')),
+        matching: find.byType(DropdownButton<int>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Basic 2').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Basic 1 - Section 1'), findsNothing);
+    await tester.tap(find.text('Review changes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select a section in the chosen grade.'), findsWidgets);
+    expect(find.text('Reason for this change'), findsNothing);
+    expect(submitted, isNull);
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('admission-section-2')),
+        matching: find.byType(DropdownButton<int>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Basic 2 - Section 1').last);
+    await tester.pumpAndSettle();
+
     final source = find.byKey(const Key('admission-source'));
     expect(source, findsOneWidget);
-    expect(
-      find.text('How did the family hear about the school? *'),
-      findsOneWidget,
-    );
-    expect(
-      find.text(
-        'Choose the first source the family remembers. This is used for admissions reporting.',
-      ),
-      findsNothing,
-    );
     expect(
       tester.widget<DropdownButtonFormField<String>>(source).initialValue,
       'PARENT_GUARDIAN_REFERRAL',
     );
-
     await tester.ensureVisible(source);
     await tester.pumpAndSettle();
     await tester.tap(source);
@@ -728,40 +2340,62 @@ void main() {
     final basic = Map<String, dynamic>.from(
       submitted?['sections']['basic'] as Map,
     );
+    expect(basic['gradeLevelId'], 2);
+    expect(basic['streamId'], 201);
     expect(basic['admissionSource'], 'OTHER');
     expect(basic['admissionSourceOther'], 'Neighbourhood banner');
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('applied dates sort backend timestamps by day and time', (
+  testWidgets('requester can open the household from a pending application', (
     tester,
   ) async {
     wide(tester);
-    final timestamps = <String, Object?>{
-      'Z': [2026, 9, 30, 18, 20],
-      'M': null,
-      'A': [2026, 10, 1, 8, 12, 0, 200000000],
-      'B': '2026-10-01T08:12:00.100',
-    };
-    final api = AdmissionsApiClient(
+    final admissions = AdmissionsApiClient(
       accessToken: 'test',
       client: MockClient((request) async {
-        if (request.url.path.contains('current-term')) {
+        final path = request.url.path;
+        if (path.endsWith('/students/STU-REQ')) {
           return json({
-            'id': 1,
-            'startDate': '2026-09-01',
-            'endDate': '2026-12-11',
+            'customStudentId': 'STU-REQ',
+            'householdId': 25,
+            'admissionId': 'AD-5',
+            'firstName': 'Ama',
+            'status': 'PENDING_APPROVAL',
           });
         }
+        if (path.endsWith('/STUDENT/STU-REQ/finances')) {
+          return json({'canDecide': false, 'canWithdraw': true});
+        }
+        if (path.endsWith('/directory')) {
+          expect(request.url.queryParameters['householdId'], '25');
+          return json({'guardians': [], 'studentCounts': {}});
+        }
+        if (path.endsWith('/students/filter')) {
+          expect(jsonDecode(request.body)['householdId'], 25);
+          return json([]);
+        }
+        expect(request.method, 'GET');
+        return json([]);
+      }),
+    );
+    final approvals = ApprovalApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
         return json({
-          'content': [
-            for (final entry in timestamps.entries)
-              {
-                'customStudentId': entry.key,
-                'firstName': 'Student ${entry.key}',
-                'createdAt': entry.value,
-                'status': 'DRAFT',
-              },
+          'pendingMyRequests': 1,
+          'myRequests': [
+            {
+              'key': 'STUDENT_ADMISSION:5',
+              'entityId': 5,
+              'type': 'STUDENT_ADMISSION',
+              'customStudentId': 'STU-REQ',
+              'title': 'Student review · Ama',
+              'category': 'Admissions',
+              'status': 'PENDING_REVIEW',
+              'canWithdraw': true,
+            },
           ],
         });
       }),
@@ -770,30 +2404,32 @@ void main() {
       MaterialApp(
         theme: AppTheme.light,
         home: Scaffold(
-          body: AdmissionsScreen(customSchoolId: 'SCHOOL', api: api),
+          body: ApprovalsScreen(
+            schoolId: 'SCHOOL',
+            repository: approvals,
+            admissionsApi: admissions,
+          ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-
-    List<String> rowOrder() {
-      final ids = timestamps.keys.toList();
-      double rowY(String id) => tester
-          .getTopLeft(find.byKey(ValueKey('admission-row-$id')))
-          .dy;
-      ids.sort((first, second) => rowY(first).compareTo(rowY(second)));
-      return ids;
-    }
-
-    expect(find.text('30 Sep 2026'), findsOneWidget);
-    expect(find.text('1 Oct 2026'), findsNWidgets(2));
-    expect(rowOrder(), ['A', 'B', 'Z', 'M']);
-    await tester.tap(find.byKey(const ValueKey('sort-Applied')));
+    await tester.tap(find.text('My requests'));
     await tester.pumpAndSettle();
-    expect(rowOrder(), ['Z', 'B', 'A', 'M']);
-    await tester.tap(find.byKey(const ValueKey('sort-Applied')));
+    await tester.tap(find.byTooltip('More request actions'));
     await tester.pumpAndSettle();
-    expect(rowOrder(), ['A', 'B', 'Z', 'M']);
+    await tester.tap(find.text('View application'));
+    await tester.pumpAndSettle();
+    expect(find.text('Approve Application'), findsNothing);
+    expect(find.text('Edit Application'), findsOneWidget);
+    final goToHousehold = find.descendant(
+      of: find.ancestor(of: find.text('ACTIONS'), matching: find.byType(Card)),
+      matching: find.text('Go to Household'),
+    );
+    expect(goToHousehold, findsOneWidget);
+    await tester.tap(goToHousehold);
+    await tester.pumpAndSettle();
+    expect(find.text('Household dashboard'), findsOneWidget);
+    expect(find.text('Household 25'), findsOneWidget);
   });
 
   testWidgets(
@@ -809,7 +2445,7 @@ void main() {
           'guardianName': 'Alice',
           'gradeLevelName': 'Basic 1',
           'personType': 'APPLICANT',
-          'createdAt': '2026-08-26',
+          'createdAt': [2026, 8, 28, 14, 18, 5, 250080000],
           'status': 'ACTIVE',
         },
         {
@@ -818,7 +2454,7 @@ void main() {
           'guardianName': 'Zack',
           'gradeLevelName': 'KG1',
           'personType': 'STUDENT',
-          'createdAt': '2026-08-28',
+          'createdAt': '2026-08-28T08:00:00',
           'status': 'DRAFT',
         },
       ];
@@ -833,6 +2469,9 @@ void main() {
             });
           }
           loads++;
+          expect(request.url.queryParameters['termId'], '1');
+          expect(request.url.queryParameters, isNot(contains('startDate')));
+          expect(request.url.queryParameters, isNot(contains('endDate')));
           return json({
             'content': [
               ...rows,
@@ -840,7 +2479,7 @@ void main() {
                 {
                   'customStudentId': 'N',
                   'firstName': 'New Student',
-                  'createdAt': '2026-08-30',
+                  'createdAt': '2026-12-12',
                   'status': 'DRAFT',
                 },
             ],
@@ -873,7 +2512,11 @@ void main() {
           final zy = tester
               .getTopLeft(find.byKey(const ValueKey('admission-row-Z')))
               .dy;
-          expect(ay < zy, ascending, reason: '$label ascending=$ascending');
+          expect(
+            ay < zy,
+            label == 'Applied' ? !ascending : ascending,
+            reason: '$label ascending=$ascending',
+          );
         }
       }
       final otherClient = AdmissionsApiClient(
@@ -899,6 +2542,99 @@ void main() {
       await tester.pumpAndSettle();
       expect(loads, 2);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'draft admission asks for a reason only when replacing or removing a document',
+    (tester) async {
+      var uploaded = false;
+      final uploads = <String>[];
+      String? removalReason;
+      const channel = MethodChannel('miguelruivo.flutter.plugins.filepicker');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => [
+          {
+            'name': 'draft-certificate.pdf',
+            'size': 4,
+            'bytes': Uint8List.fromList([1, 2, 3, 4]),
+            'path': '/test/draft-certificate.pdf',
+          },
+        ],
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/context')) {
+            return json({
+              'student': {
+                'customStudentId': 'STU-1',
+                'householdId': 10,
+                'status': 'DRAFT',
+              },
+            });
+          }
+          if (request.method == 'POST') {
+            uploads.add(request.body);
+            uploaded = true;
+            return json('uploaded');
+          }
+          if (request.method == 'DELETE') {
+            removalReason = request.url.queryParameters['changeReason'];
+            uploaded = false;
+            return json({});
+          }
+          return json({
+            'documents': [
+              if (uploaded)
+                {
+                  'documentId': 'D1',
+                  'documentType': 'BIRTH_CERTIFICATE',
+                  'fileName': 'draft-certificate.pdf',
+                  'fileUrl': 'stored-file',
+                  'status': 'ACTIVE',
+                },
+            ],
+          });
+        }),
+      );
+      await editor(tester, api, initialStep: 5);
+      await tester.tap(find.text('Upload').at(1));
+      await tester.pumpAndSettle();
+      expect(find.text('Reason for this change'), findsNothing);
+      expect(find.text('draft-certificate.pdf'), findsOneWidget);
+      expect(uploads.single, isNot(contains('changeReason')));
+
+      await tester.tap(find.text('Replace'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reason for this change'),
+        'Upload a clearer copy',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(uploads, hasLength(2));
+      expect(uploads.last, contains('changeReason'));
+      expect(uploads.last, contains('Upload a clearer copy'));
+
+      await tester.tap(find.byTooltip('Remove document'));
+      await tester.pumpAndSettle();
+      expect(uploaded, isTrue);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reason for this change'),
+        'Remove the wrong certificate',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(uploaded, isFalse);
+      expect(removalReason, 'Remove the wrong certificate');
+      expect(find.text('draft-certificate.pdf'), findsNothing);
     },
   );
 
@@ -975,13 +2711,7 @@ void main() {
       expect(find.text('Upload'), findsNWidgets(4));
       await tester.tap(find.text('Upload').at(1));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
-        'Add birth certificate',
-      );
-      await tester.pump();
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
+      expect(find.text('Reason for this change'), findsNothing);
       expect(uploads, 1);
       expect(find.text('certificate.pdf'), findsOneWidget);
       await tester.tap(find.text('Replace'));
@@ -1016,6 +2746,79 @@ void main() {
       expect(changes, 3);
       expect(find.text('certificate.pdf'), findsNothing);
       expect(find.text('Upload'), findsNWidgets(4));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'student photo has an explicit removal action and keeps other documents',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var photoRemoved = false;
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          if (request.method == 'DELETE') {
+            expect(request.url.queryParameters['fileUrl'], 'stored-photo');
+            expect(
+              request.url.queryParameters['changeReason'],
+              'Remove the outdated student photo',
+            );
+            photoRemoved = true;
+            return json({});
+          }
+          return json({
+            'documents': [
+              if (!photoRemoved)
+                {
+                  'documentId': 'PHOTO-1',
+                  'documentType': 'PHOTO',
+                  'fileName': 'student-photo.jpg',
+                  'fileUrl': 'stored-photo',
+                  'status': 'ACTIVE',
+                },
+              {
+                'documentId': 'CERT-1',
+                'documentType': 'BIRTH_CERTIFICATE',
+                'fileName': 'certificate.pdf',
+                'fileUrl': 'stored-certificate',
+                'status': 'ACTIVE',
+              },
+            ],
+          });
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StudentDocumentsPanel(
+                api: api,
+                customSchoolId: 'SCHOOL',
+                customStudentId: 'STU-1',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove photo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove student photo?'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Reason for this change'),
+        'Remove the outdated student photo',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(photoRemoved, isTrue);
+      expect(find.text('student-photo.jpg'), findsNothing);
+      expect(find.text('certificate.pdf'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

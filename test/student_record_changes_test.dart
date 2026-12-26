@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:school_management_app/src/common/approver_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -110,7 +111,11 @@ void main() {
         Map<String, dynamic>? result;
         final sections = scenario.sensitive
             ? {
-                'medical': {'bloodGroupId': 7},
+                'basic': {
+                  'firstName': 'Ama',
+                  'genderId': 2,
+                  'languageSpoken': ['English'],
+                },
               }
             : {
                 'address': {'houseNumber': '12'},
@@ -126,11 +131,41 @@ void main() {
                   'requiresApproval': scenario.sensitive,
                   'before': scenario.sensitive
                       ? {
-                          'medical': {'bloodGroupId': 1},
+                          'basic': {
+                            'firstName': 'Ama',
+                            'gender': {'id': 1, 'name': 'Male'},
+                            'languageSpoken': [
+                              {'languageName': 'English'},
+                            ],
+                          },
                         }
                       : {
                           'address': {'houseNumber': '10'},
                         },
+                  'detailSections': [
+                    {
+                      'title': scenario.sensitive
+                          ? 'Personal details'
+                          : 'Address',
+                      'entries': [
+                        {
+                          'title': scenario.sensitive
+                              ? 'Gender'
+                              : 'House number',
+                          'fields': [
+                            {
+                              'label': 'Before',
+                              'value': scenario.sensitive ? 'Male' : '10',
+                            },
+                            {
+                              'label': 'Proposed',
+                              'value': scenario.sensitive ? 'Female' : '12',
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
                 }),
                 200,
               );
@@ -190,9 +225,19 @@ void main() {
           FilledButton,
           scenario.sensitive ? 'Submit for approval' : 'Save changes',
         );
+        expect(find.text('Before'), findsOneWidget);
+        expect(find.text('Proposed'), findsOneWidget);
+        expect(find.text('Proposed / saved'), findsNothing);
         if (scenario.sensitive) {
+          expect(find.text('Gender'), findsOneWidget);
+          expect(find.text('Male'), findsOneWidget);
+          expect(find.text('Female'), findsOneWidget);
+          expect(find.textContaining('English'), findsNothing);
+          expect(find.textContaining('Ama'), findsNothing);
           expect(
-            find.textContaining('existing record stays unchanged'),
+            find.text(
+              'Changes take effect after another administrator approves.',
+            ),
             findsOneWidget,
           );
           expect(tester.widget<FilledButton>(submit).onPressed, isNull);
@@ -207,18 +252,23 @@ void main() {
             expect(requests, hasLength(1));
             return;
           }
-          await tester.tap(find.byType(DropdownButtonFormField<int>));
+          await tester.tap(find.byType(ApproverFormField<int>));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Admin Two').last);
+          final approver = find.widgetWithText(RadioListTile<int>, 'Admin Two');
+          await tester.ensureVisible(approver);
+          await tester.tap(approver);
           await tester.pumpAndSettle();
         } else {
+          expect(find.text('House number'), findsOneWidget);
+          expect(find.text('10'), findsOneWidget);
+          expect(find.text('12'), findsOneWidget);
           expect(
             find.textContaining(
               'Other authorized administrators will be notified',
             ),
             findsOneWidget,
           );
-          expect(find.byType(DropdownButtonFormField<int>), findsNothing);
+          expect(find.byType(ApproverFormField<int>), findsNothing);
         }
         expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
         await tester.tap(submit);

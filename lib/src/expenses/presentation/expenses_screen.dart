@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart' as picker;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:printing/printing.dart';
 
 // ignore_for_file: unused_field, unused_element_parameter
 
+import '../../common/approver_picker.dart';
 import '../../approvals/data/approval_api_client.dart';
 import '../../approvals/domain/approval_models.dart';
 import '../../approvals/presentation/approvals_screen.dart';
@@ -13,8 +17,12 @@ import '../../common/display_formatters.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
 import '../data/finance_api_client.dart';
+import 'expense_record_pdf.dart';
 import 'finance_audit_pack_pdf.dart';
 import 'finance_report_export.dart';
+import 'shop_refund_register.dart';
+
+part 'purchase_details.dart';
 
 typedef FinancePdfDownloader =
     Future<bool> Function(String fileName, List<int> bytes);
@@ -29,6 +37,7 @@ class ExpensesScreen extends StatefulWidget {
     this.currentUserId,
     this.role,
     this.openNewRequisitionOnLoad = false,
+    this.initialRequisitionId,
     this.onNewRequisitionRequestConsumed,
     this.financeApi,
     this.approvalApi,
@@ -43,6 +52,7 @@ class ExpensesScreen extends StatefulWidget {
   final int? currentUserId;
   final String? role;
   final bool openNewRequisitionOnLoad;
+  final int? initialRequisitionId;
   final VoidCallback? onNewRequisitionRequestConsumed;
   final FinanceApiClient? financeApi;
   final ApprovalApiClient? approvalApi;
@@ -51,6 +61,69 @@ class ExpensesScreen extends StatefulWidget {
 
   @override
   State<ExpensesScreen> createState() => _ExpensesScreenState();
+}
+
+class RequisitionChangeNotice extends StatelessWidget {
+  const RequisitionChangeNotice.discrepancy({
+    super.key,
+    required this.reference,
+    required this.title,
+    required this.onOpen,
+  }) : amount = null,
+       confirming = false;
+
+  const RequisitionChangeNotice.returned({
+    super.key,
+    required this.reference,
+    required this.title,
+    required this.amount,
+    required this.onOpen,
+  }) : confirming = true;
+
+  final String reference;
+  final String title;
+  final num? amount;
+  final bool confirming;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = confirming
+        ? const Color(0xFF855000)
+        : const Color(0xFFA61B25);
+    final heading = confirming ? 'Change returned' : 'Change discrepancy';
+    final expected = amount == null ? '' : ' · ${_money(amount!)} expected';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: confirming ? const Color(0xFFFFF6E3) : const Color(0xFFFFF1F1),
+        border: Border.all(color: color.withValues(alpha: .28)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 4,
+        children: [
+          Text(
+            '$heading · $reference$expected · $title',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: color, fontWeight: FontWeight.w800),
+          ),
+          TextButton(
+            onPressed: onOpen,
+            style: TextButton.styleFrom(foregroundColor: color),
+            child: Text(
+              confirming ? 'Confirm change received' : 'View requisition',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ExpensesScreenState extends State<ExpensesScreen> {
@@ -74,10 +147,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   late final FinanceApiClient _financeApi;
   late final ApprovalApiClient _approvalApi;
   bool _isLoadingFinance = true;
+  bool _isRefreshingFinance = false;
   bool _requiresCycleSetup = false;
   String? _financeLoadError;
   int? _academicTermId;
-  bool _newRequisitionRequestHandled = false;
+  bool _initialRequisitionHandled = false;
   Timer? _receiptReminderTimer;
   bool _isRefreshingReceiptReminders = false;
 
@@ -86,6 +160,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   _TopUpRequest? _selectedTopUp;
   List<_TopUpEvent> _selectedTopUpEvents = [];
   _ReconciliationRecord? _selectedReconciliation;
+  bool _startingReconciliation = false;
   String _expenseQuery = '';
   String _expenseFilter = 'All';
   String _requisitionFilter = 'All';
@@ -96,6 +171,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   String _transferQuery = '';
   String _reconciliationStatusFilter = 'All statuses';
   String _followUpStatusFilter = 'All statuses';
+  String _followUpFundingFilter = 'All sources';
   DateTime? _reconciliationFromDate;
   DateTime? _reconciliationToDate;
   _ExpenseSortField _expenseSortField = _ExpenseSortField.date;
@@ -106,9 +182,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   int _topUpPage = 0;
   int _transferPage = 0;
   int _refundPage = 0;
+  _FinanceReportType _financeReportType = _FinanceReportType.expenses;
+  final _financeReportSearch = TextEditingController();
+  String _financeReportSource = 'All sources';
+  String? _financeReportCategory;
+  String _financeReportStatus = 'All statuses';
+  int _financeReportPage = 0;
+  bool _financeReportPdfBusy = false;
   String _refundQuery = '';
   String _refundPeriodFilter = 'All dates';
   bool _isLoadingRefundRegister = false;
+  int _shopRefundPendingCount = 0;
+  Timer? _shopRefundTimer;
+  bool _loadingShopRefundCount = false;
   String? _refundRegisterError;
 
   static const _expensePageSize = 8;
@@ -142,11 +228,21 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           onRefreshAccessToken: widget.onRefreshAccessToken,
         );
     unawaited(_loadFinanceWorkspace());
+    if (_canViewAllFinance) {
+      unawaited(_loadShopRefundCount());
+      _shopRefundTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (mounted && _tab != _ExpenseTab.shopRefunds) {
+          unawaited(_loadShopRefundCount());
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _financeReportSearch.dispose();
     _receiptReminderTimer?.cancel();
+    _shopRefundTimer?.cancel();
     super.dispose();
   }
 
@@ -158,15 +254,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           ? _ExpenseTab.overview
           : _ExpenseTab.requisitions;
     }
-    if (widget.openNewRequisitionOnLoad &&
-        !oldWidget.openNewRequisitionOnLoad) {
-      _newRequisitionRequestHandled = false;
+    if ((widget.openNewRequisitionOnLoad &&
+            !oldWidget.openNewRequisitionOnLoad) ||
+        widget.initialRequisitionId != oldWidget.initialRequisitionId) {
+      _initialRequisitionHandled = false;
       _maybeOpenRequestedRequisition();
     }
   }
 
   double get _cashBalance => _float.cashBalance;
   double get _momoBalance => _float.momoBalance;
+  double get _cashAvailable => _float.cashAvailable ?? _cashBalance;
+  double get _momoAvailable => _float.momoAvailable ?? _momoBalance;
   double get _totalFloatBalance => _cashBalance + _momoBalance;
   bool get _canApproveFinance {
     final role = widget.role?.trim().toUpperCase();
@@ -203,20 +302,56 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return records.take(5).toList();
   }
 
-  double get _totalSpend =>
-      _expenses.fold(0, (total, item) => total + item.accountingAmount);
-  double get _pettySpend => _expenses
-      .where((item) => item.source == _ExpenseSource.pettyCash)
-      .fold(0, (total, item) => total + item.accountingAmount);
-  double get _directSpend => _expenses
-      .where((item) => item.source == _ExpenseSource.direct)
-      .fold(0, (total, item) => total + item.accountingAmount);
+  double _netSpend(Iterable<_ExpenseRecord> records) =>
+      records.fold<int>(
+        0,
+        (cents, item) => cents + (item.accountingAmount * 100).round(),
+      ) /
+      100;
+
   bool _isCurrentUser(int? userId) =>
       userId != null && widget.currentUserId == userId;
 
   bool _isAssignedRequisitionApprover(_RequisitionRecord item) =>
-      _isCurrentUser(item.approverUserId) ||
-      (item.approverUserId == null && _canApproveFinance);
+      _isCurrentUser(item.approverUserId);
+
+  bool _canReviewRequisition(_RequisitionRecord item) =>
+      _canApproveFinance &&
+      _isAssignedRequisitionApprover(item) &&
+      !_isCurrentUser(item.requesterUserId) &&
+      item.status == _RequisitionStatus.pending &&
+      !item.isEmergency &&
+      item.shopRefundId == null;
+
+  _AdvanceAction? _advanceTask(_RequisitionRecord item) =>
+      switch (item.status) {
+        _RequisitionStatus.awaitingRelease
+            when item.isSchoolFundsAdvance &&
+                _isCurrentUser(item.advanceDisburserId) =>
+          _AdvanceAction.release,
+        _RequisitionStatus.awaitingReceipt
+            when item.isSchoolFundsAdvance &&
+                _isCurrentUser(item.requesterUserId) =>
+          _AdvanceAction.receive,
+        _RequisitionStatus.disputed
+            when _isCurrentUser(item.advanceDisburserId) =>
+          _AdvanceAction.correct,
+        _RequisitionStatus.changeDue || _RequisitionStatus.changeDisputed
+            when _isCurrentUser(item.requesterUserId) =>
+          _AdvanceAction.reportChange,
+        _RequisitionStatus.awaitingChangeConfirmation
+            when _isCurrentUser(item.advanceDisburserId) =>
+          _AdvanceAction.confirmChange,
+        _ => null,
+      };
+
+  int get _pendingRequisitionCount => _requisitions
+      .where(
+        (item) =>
+            item.shopRefundId == null &&
+            item.status == _RequisitionStatus.pending,
+      )
+      .length;
 
   int get _pendingApprovalCount {
     final requisitions = _requisitions.where(
@@ -254,6 +389,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           _isCurrentUser(item.approverUserId),
     );
     return requisitions.length +
+        _requisitions.where((item) => _advanceTask(item) != null).length +
         topUpApprovals.length +
         disbursements.length +
         confirmations.length +
@@ -269,6 +405,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         (item) =>
             item.status == _ReconciliationStatus.requested ||
             item.status == _ReconciliationStatus.inProgress ||
+            item.status == _ReconciliationStatus.awaitingReview ||
             item.status == _ReconciliationStatus.varianceOpen,
       )
       .length;
@@ -277,7 +414,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _financialFollowUps.where((item) => !item.isClosed).length;
 
   int get _pettyCashPendingCount =>
-      _activeTopUpCount + _openReconciliationCount + _openFollowUpCount;
+      _activeTopUpCount + _openReconciliationCount;
 
   String _pendingItemLabel(int count, String singular, String plural) =>
       '$count ${count == 1 ? singular : plural} pending';
@@ -295,12 +432,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           _openReconciliationCount,
           'reconciliation',
           'reconciliations',
-        ),
-      if (_openFollowUpCount > 0)
-        _pendingItemLabel(
-          _openFollowUpCount,
-          'financial follow-up',
-          'financial follow-ups',
         ),
     ];
     return parts.join(', ');
@@ -381,7 +512,26 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           item.expenseId.toLowerCase().contains(query) ||
           item.description.toLowerCase().contains(query) ||
           item.payee.toLowerCase().contains(query) ||
-          item.category.toLowerCase().contains(query);
+          item.category.toLowerCase().contains(query) ||
+          item.purchase.items.any(
+            (line) =>
+                line.name.toLowerCase().contains(query) ||
+                line.category.toLowerCase().contains(query),
+          ) ||
+          item.purchase.receipts.any(
+            (line) => line.receiptLabel.toLowerCase().contains(query),
+          ) ||
+          (source == _ExpenseSource.direct &&
+              (item.receiptNumber.toLowerCase().contains(query) ||
+                  item.refunds.any(
+                    (refund) =>
+                        refund.refundId.toLowerCase().contains(query) ||
+                        refund.reference.toLowerCase().contains(query),
+                  ) ||
+                  item.reversals.any(
+                    (reversal) =>
+                        reversal.reference.toLowerCase().contains(query),
+                  )));
       final matchesFilter =
           _expenseFilter == 'All' ||
           (_expenseFilter == 'Emergency' && item.isEmergency) ||
@@ -397,7 +547,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _ExpenseSortField.expense => left.description.toLowerCase().compareTo(
           right.description.toLowerCase(),
         ),
-        _ExpenseSortField.amount => left.netAmount.compareTo(right.netAmount),
+        _ExpenseSortField.amount => left.accountingAmount.compareTo(
+          right.accountingAmount,
+        ),
         _ExpenseSortField.status => left.status.label.compareTo(
           right.status.label,
         ),
@@ -457,7 +609,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           item.status.label == _requisitionFilter;
       final matchesFunding =
           _requisitionFundingFilter == 'All funding' ||
-          item.fundingSource.label == _requisitionFundingFilter;
+          (!item.fundingUnselected &&
+              item.fundingSource.label == _requisitionFundingFilter);
       return matchesStatus && matchesFunding;
     }).toList();
   }
@@ -500,14 +653,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return records;
   }
 
-  List<_FinancialFollowUp> get _visibleFinancialFollowUps {
-    final records = _financialFollowUps.where((item) {
-      return _followUpStatusFilter == 'All statuses' ||
-          item.status.label == _followUpStatusFilter;
-    }).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return records;
-  }
-
   List<_RefundRecord> get _visibleRefunds {
     final query = _refundQuery.trim().toLowerCase();
     final now = DateTime.now();
@@ -543,6 +688,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   double get _expectedRefundAmount =>
       _expectedRefundFollowUps.fold(0, (total, item) => total + item.amount);
 
+  bool _isAssignedCount(_ReconciliationRecord record) =>
+      record.status == _ReconciliationStatus.requested &&
+      _isCurrentUser(record.assignedToUserId);
+
+  bool _isAssignedReview(_ReconciliationRecord record) =>
+      record.status == _ReconciliationStatus.awaitingReview &&
+      _isCurrentUser(record.requestedByUserId) &&
+      !_isCurrentUser(record.assignedToUserId);
+
   _ReconciliationRecord? get _activeReconciliation {
     for (final record in _reconciliations) {
       if (record.status == _ReconciliationStatus.inProgress) {
@@ -550,6 +704,33 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       }
     }
     return null;
+  }
+
+  Future<void> _refreshFinancePage() async {
+    if (_isRefreshingFinance || _isLoadingFinance || _isLoadingRefundRegister) {
+      return;
+    }
+    setState(() => _isRefreshingFinance = true);
+    try {
+      if (_financeLedgerPage == _FinanceLedgerPage.refunds) {
+        await _loadRefundRegister();
+      } else {
+        await Future.wait([
+          _reloadFinanceRecords(),
+          if (_canViewAllFinance) _loadShopRefundCount(),
+        ]);
+      }
+    } finally {
+      if (mounted) setState(() => _isRefreshingFinance = false);
+    }
+  }
+
+  Future<void> _reloadFinanceRecords() async {
+    await _loadFinanceWorkspace(showLoading: false);
+    final selectedTopUp = _selectedTopUp;
+    if (mounted && selectedTopUp != null) {
+      await _loadTopUpEvents(selectedTopUp);
+    }
   }
 
   Future<void> _loadFinanceWorkspace({bool showLoading = true}) async {
@@ -580,62 +761,49 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         'page': '0',
         'size': '200',
       };
-      final baseResults = await Future.wait<dynamic>([
+      final results = await Future.wait<dynamic>([
         _financeApi.get(
           '/api/schools/${widget.customSchoolId}/finance/${_canViewAllFinance ? 'overview' : 'policy'}',
           query: {'academicTermId': '$termId'},
         ),
-        _financeApi.get(
-          '/api/schools/${widget.customSchoolId}/finance/requisitions',
-          query: termQuery,
-        ),
+        _loadFinancePages('requisitions', {'academicTermId': '$termId'}),
         _financeApi.get(
           '/api/schools/${widget.customSchoolId}/finance/top-up-actors',
         ),
+        if (_canViewAllFinance) ...[
+          _loadFinanceTransactions(termId: termId),
+          _financeApi.get(
+            '/api/schools/${widget.customSchoolId}/finance/reconciliations',
+            query: termQuery,
+          ),
+          _financeApi.get(
+            '/api/schools/${widget.customSchoolId}/finance/follow-ups',
+            query: termQuery,
+          ),
+          _financeApi.get(
+            '/api/schools/${widget.customSchoolId}/finance/top-ups',
+            query: termQuery,
+          ),
+        ] else
+          _financeApi.get(
+            '/api/schools/${widget.customSchoolId}/finance/transactions/mine',
+            query: termQuery,
+          ),
       ]);
-      final managerResults = _canViewAllFinance
-          ? await Future.wait<dynamic>([
-              _financeApi.get(
-                '/api/schools/${widget.customSchoolId}/finance/transactions',
-                query: termQuery,
-              ),
-              _financeApi.get(
-                '/api/schools/${widget.customSchoolId}/finance/reconciliations',
-                query: termQuery,
-              ),
-              _financeApi.get(
-                '/api/schools/${widget.customSchoolId}/finance/follow-ups',
-                query: termQuery,
-              ),
-              _financeApi.get(
-                '/api/schools/${widget.customSchoolId}/finance/top-ups',
-                query: termQuery,
-              ),
-            ])
-          : const <dynamic>[];
-      final requesterTransactions = _canViewAllFinance
-          ? null
-          : await _financeApi.get(
-              '/api/schools/${widget.customSchoolId}/finance/transactions/mine',
-              query: termQuery,
-            );
 
       if (!mounted) return;
-      final overview = _asMap(baseResults[0]);
+      final overview = _asMap(results[0]);
       final cycle = _canViewAllFinance ? _asMap(overview['cycle']) : overview;
       final pockets = _asMap(overview['pockets']);
-      if (_canViewAllFinance) {
-        _parseRefundRegister(managerResults[0]);
-      }
-      final transactions = _canViewAllFinance
-          ? _transactionRecords(managerResults[0])
-          : _transactionRecords(requesterTransactions);
+      final available = _asMap(overview['availablePockets']);
+      final reserved = _asMap(overview['reservedPockets']);
+      final transactions = _parseExpenseTransactions(results[3]);
       final topUps = _canViewAllFinance
-          ? _topUpRecords(managerResults[3])
+          ? _topUpRecords(results[6])
           : <_TopUpRequest>[];
-      final actors = _asMap(baseResults[2]);
+      final actors = _asMap(results[2]);
       final reconciliations = _canViewAllFinance
-          ? _reconciliationRecords(managerResults[1])
+          ? _reconciliationRecords(results[4])
           : <_ReconciliationRecord>[];
       final selectedTopUpId = _selectedTopUp?.serverId;
       final selectedReconciliationId = _selectedReconciliation?.serverId;
@@ -663,12 +831,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _float = _PettyCashFloat(
           cashBalance: _asDouble(pockets['cash'] ?? cycle['cashBalance']),
           momoBalance: _asDouble(pockets['momo'] ?? cycle['momoBalance']),
+          cashAvailable: _nullableDouble(available['cash']),
+          momoAvailable: _nullableDouble(available['momo']),
+          cashReserved: _nullableDouble(reserved['cash']),
+          momoReserved: _nullableDouble(reserved['momo']),
           status: _floatStatus(cycle['status']),
         );
-        _requisitions = _requisitionRecords(baseResults[1]);
-        _expenses = transactions;
+        _requisitions = _requisitionRecords(results[1]);
+        _expenses = transactions.expenses;
+        _expenseReversals = transactions.reversals;
+        if (_canViewAllFinance) {
+          _refundExpenseHistory = transactions.expenses;
+          _refunds = transactions.refunds
+              .where(
+                (refund) =>
+                    refund.academicTermId == null ||
+                    refund.academicTermId == termId,
+              )
+              .toList();
+        }
         _pocketTransfers = _canViewAllFinance
-            ? _transferRecords(managerResults[0])
+            ? _transferRecords(results[3])
             : <_PocketTransfer>[];
         _topUps = topUps;
         _topUpApprovers = _financeActors(actors['approvers']);
@@ -681,7 +864,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           _selectedReconciliation = refreshedReconciliation;
         }
         _financialFollowUps = _canViewAllFinance
-            ? _followUpRecords(managerResults[2])
+            ? _followUpRecords(results[5])
             : <_FinancialFollowUp>[];
         _isLoadingFinance = false;
         _requiresCycleSetup = false;
@@ -693,6 +876,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       final requiresCycleSetup = error.message.toLowerCase().contains(
         'set up the petty-cash cycle',
       );
+      if (_isRefreshingFinance && !requiresCycleSetup) {
+        _snack(error.message);
+        return;
+      }
       setState(() {
         _isLoadingFinance = false;
         _academicTermId = resolvedTermId ?? _academicTermId;
@@ -701,10 +888,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       });
     } catch (_) {
       if (!mounted) return;
+      const message =
+          'Unable to load expenses and petty cash data from the server.';
+      if (_isRefreshingFinance) {
+        _snack(message);
+        return;
+      }
       setState(() {
         _isLoadingFinance = false;
-        _financeLoadError =
-            'Unable to load expenses and petty cash data from the server.';
+        _financeLoadError = message;
       });
     }
     _maybeOpenRequestedRequisition();
@@ -712,20 +904,60 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   void _maybeOpenRequestedRequisition() {
     if (!mounted ||
-        !widget.openNewRequisitionOnLoad ||
-        _newRequisitionRequestHandled ||
+        (!widget.openNewRequisitionOnLoad &&
+            widget.initialRequisitionId == null) ||
+        _initialRequisitionHandled ||
         _isLoadingFinance ||
         _financeLoadError != null ||
         _requiresCycleSetup ||
         _academicTermId == null) {
       return;
     }
-    _newRequisitionRequestHandled = true;
-    widget.onNewRequisitionRequestConsumed?.call();
+    _initialRequisitionHandled = true;
+    final id = widget.initialRequisitionId;
+    if (id == null) widget.onNewRequisitionRequestConsumed?.call();
     setState(() => _tab = _ExpenseTab.requisitions);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _openCreateRequisitionDialog();
+      if (!mounted) return;
+      if (id == null) {
+        _openCreateRequisitionDialog();
+      } else {
+        _openExistingRequisition(id);
+      }
     });
+  }
+
+  Future<void> _openExistingRequisition(int id) async {
+    var item = _requisitions
+        .where((record) => record.serverId == id)
+        .firstOrNull;
+    if (item == null) {
+      try {
+        final response = await _financeApi.get(
+          '/api/schools/${widget.customSchoolId}/finance/requisitions/$id',
+        );
+        item = _requisitionRecords([response]).firstOrNull;
+      } on FinanceApiException catch (error) {
+        if (mounted) _snack(error.message);
+        return;
+      }
+    }
+    if (!mounted || widget.initialRequisitionId != id) return;
+    if (item == null ||
+        item.serverId != id ||
+        (!_isCurrentUser(item.requesterUserId) &&
+            !_canReviewRequisition(item) &&
+            _advanceTask(item) != _AdvanceAction.confirmChange)) {
+      _snack(
+        'This requisition is unavailable. Refresh your requests and try again.',
+      );
+      return;
+    }
+    if (_advanceTask(item) == _AdvanceAction.confirmChange) {
+      await _openChangeDialog(item, _AdvanceAction.confirmChange);
+    } else {
+      _openRequisitionWorkspace(item);
+    }
   }
 
   Widget _buildCycleSetupState() {
@@ -771,12 +1003,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     style: TextStyle(color: AppColors.muted, height: 1.45),
                   ),
                   const SizedBox(height: 22),
-                  if (canSetUpCycle)
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.center,
-                      children: [
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (canSetUpCycle) ...[
                         OutlinedButton.icon(
                           onPressed: _openPettyCashSetupHelp,
                           icon: const Icon(Icons.help_outline_rounded),
@@ -788,7 +1021,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           label: const Text('Set up cycle'),
                         ),
                       ],
-                    ),
+                      _refreshFinanceButton(),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -854,7 +1089,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 _setupHelpItem(
                   title: 'Automatic approval',
                   description:
-                      'Administrators may allow standard petty-cash requests up to a smaller limit to approve automatically. The single expense limit still applies, and every automatic approval is recorded in history. Cash or MoMo balance is checked when actual spending is recorded.',
+                      'Standard petty-cash requests need manual approval unless automatic approval is enabled and the amount is within the limit. Both kinds of approval reserve funds in the selected pocket.',
                   example: 'Recommended: Off until the school adopts a policy',
                 ),
                 _setupHelpItem(
@@ -1030,7 +1265,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       text: _settings.momoWalletNumber,
     );
     final toleranceController = TextEditingController(
-      text: isExistingCycle ? '${_settings.varianceTolerancePercent}' : '5',
+      text: isExistingCycle
+          ? _formatPercentage(_settings.varianceTolerancePercent)
+          : '5',
     );
     final expiryController = TextEditingController(
       text: isExistingCycle ? '${_settings.requisitionExpiryDays}' : '7',
@@ -1191,7 +1428,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           'Automatically approve small requests',
                         ),
                         subtitle: const Text(
-                          'Only standard petty-cash requests within the administrator-set limit qualify. Pocket balance is checked when actual spending is recorded.',
+                          'Standard requests within the limit are approved automatically when the selected pocket has enough available to reserve.',
                         ),
                         value: autoApprovePettyCash,
                         onChanged: isSaving
@@ -1387,6 +1624,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }) => TextFormField(
     controller: controller,
     keyboardType: keyboardType,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
     validator: validator,
     decoration: InputDecoration(labelText: label, hintText: hint),
   );
@@ -1398,17 +1636,23 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return parsed == null || parsed < 0 ? null : parsed;
   }
 
+  static final _moneyInputFormat = RegExp(
+    r'^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$',
+  );
+
+  double? _exactMoneyInput(String value) {
+    if (!_moneyInputFormat.hasMatch(value.trim())) return null;
+    final amount = _strictAmount(value);
+    return amount != null && amount.isFinite ? amount : null;
+  }
+
   Future<bool> _runFinanceMutation({
     required Future<dynamic> Function() request,
     required String successMessage,
   }) async {
     try {
       await request();
-      await _loadFinanceWorkspace(showLoading: false);
-      final selectedTopUp = _selectedTopUp;
-      if (selectedTopUp != null) {
-        await _loadTopUpEvents(selectedTopUp);
-      }
+      await _reloadFinanceRecords();
       if (mounted) _snack(successMessage);
       return true;
     } on FinanceApiException catch (error) {
@@ -1443,114 +1687,45 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       autoApprovalLimit: _asDouble(cycle['autoApprovalLimit']),
       captureTransactionFees: _asBool(cycle['captureTransactionFees']),
       selfDisburse: _asBool(cycle['selfDisburse']),
-      varianceTolerancePercent: _asInt(cycle['varianceTolerancePercent']),
+      varianceTolerancePercent: _asDouble(cycle['varianceTolerancePercent']),
       requisitionExpiryDays: _asInt(cycle['requisitionExpiryDays']),
       momoWalletNumber: _asText(cycle['momoWalletNumber']),
     );
   }
 
-  List<_ExpenseRecord> _transactionRecords(dynamic response) {
-    final transactions = _pageContent(response).map(_asMap).toList();
-    _expenseReversals = transactions
-        .where(
-          (value) =>
-              _asText(value['transactionType']).toUpperCase() ==
-              'EXPENSE_REVERSAL',
-        )
-        .map(_expenseReversalFromMap)
-        .toList();
-    final records = transactions
-        .where(
-          (value) =>
-              _asText(value['transactionType']).toUpperCase() == 'EXPENSE',
-        )
-        .map(_expenseFromMap)
-        .toList();
-    final byServerId = <int, _ExpenseRecord>{
-      for (final record in records)
-        if (record.serverId != null) record.serverId!: record,
-    };
-    for (final refund in transactions.where(
-      (value) =>
-          _asText(value['transactionType']).toUpperCase() == 'EXPENSE_REFUND',
-    )) {
-      final original = byServerId[_asInt(refund['parentTransactionId'])];
-      if (original != null) {
-        original.refundedAmount += _asDouble(refund['actualAmount']).abs();
-        original.status = original.refundableAmount == 0
-            ? _ExpenseStatus.fullyRefunded
-            : _ExpenseStatus.partiallyRefunded;
+  ({
+    List<_ExpenseRecord> expenses,
+    List<_RefundRecord> refunds,
+    List<_ExpenseReversal> reversals,
+  })
+  _parseExpenseTransactions(dynamic response) {
+    final expenses = <_ExpenseRecord>[];
+    final refundMaps = <Map<String, dynamic>>[];
+    final reversals = <_ExpenseReversal>[];
+    for (final transaction in _pageContent(response).map(_asMap)) {
+      switch (_asText(transaction['transactionType']).toUpperCase()) {
+        case 'EXPENSE':
+          expenses.add(_expenseFromMap(transaction));
+        case 'EXPENSE_REFUND':
+          // Older responses omitted the status for received refunds.
+          final status = _asText(transaction['status']).toUpperCase();
+          if (status.isEmpty || status == 'COMPLETE' || status == 'COMPLETED') {
+            refundMaps.add(transaction);
+          }
+        case 'EXPENSE_REVERSAL':
+          reversals.add(_expenseReversalFromMap(transaction));
       }
     }
-    for (final reversal in _expenseReversals) {
-      final original = byServerId[reversal.parentTransactionId];
-      if (original == null) continue;
-      if (reversal.status == _ExpenseReversalStatus.pending ||
-          reversal.status == _ExpenseReversalStatus.approved) {
-        original.reversal = reversal;
-      }
-      if (reversal.status == _ExpenseReversalStatus.approved) {
-        original.status = _ExpenseStatus.reversed;
-      } else if (reversal.status == _ExpenseReversalStatus.pending) {
-        original.status = _ExpenseStatus.pendingReversal;
-      }
-    }
-    return records;
-  }
 
-  void _parseRefundRegister(dynamic response) {
-    final transactions = _pageContent(response).map(_asMap).toList();
-    final expenseMaps = transactions
-        .where(
-          (item) => _asText(item['transactionType']).toUpperCase() == 'EXPENSE',
-        )
-        .toList();
-    final refundMaps = transactions
-        .where(
-          (item) =>
-              _asText(item['transactionType']).toUpperCase() ==
-              'EXPENSE_REFUND',
-        )
-        .toList();
-    final reversalMaps = transactions
-        .where(
-          (item) =>
-              _asText(item['transactionType']).toUpperCase() ==
-              'EXPENSE_REVERSAL',
-        )
-        .toList();
-    final expenses = expenseMaps.map(_expenseFromMap).toList();
     final byId = <int, _ExpenseRecord>{
       for (final expense in expenses)
         if (expense.serverId != null) expense.serverId!: expense,
     };
-    for (final refund in refundMaps) {
-      final original = byId[_asInt(refund['parentTransactionId'])];
-      if (original == null) continue;
-      original.refundedAmount += _asDouble(refund['actualAmount']).abs();
-      original.status = original.refundableAmount == 0
-          ? _ExpenseStatus.fullyRefunded
-          : _ExpenseStatus.partiallyRefunded;
-    }
-    for (final reversalMap in reversalMaps) {
-      final reversal = _expenseReversalFromMap(reversalMap);
-      final original = byId[reversal.parentTransactionId];
-      if (original == null) continue;
-      if (reversal.status == _ExpenseReversalStatus.pending ||
-          reversal.status == _ExpenseReversalStatus.approved) {
-        original.reversal = reversal;
-      }
-      if (reversal.status == _ExpenseReversalStatus.approved) {
-        original.status = _ExpenseStatus.reversed;
-      } else if (reversal.status == _ExpenseReversalStatus.pending) {
-        original.status = _ExpenseStatus.pendingReversal;
-      }
-    }
-    _refundExpenseHistory = expenses;
-    _refunds = refundMaps.map((item) {
+    final refunds = <_RefundRecord>[];
+    for (final item in refundMaps) {
       final parentId = _asInt(item['parentTransactionId']);
       final original = byId[parentId];
-      return _RefundRecord(
+      final refund = _RefundRecord(
         serverId: _nullableServerId(item['id']),
         refundId: _asText(item['transactionCode'] ?? item['id']),
         originalTransactionId: parentId,
@@ -1569,17 +1744,45 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         reason: _asText(item['notes']),
         recordedBy: _asText(item['createdBy'], fallback: 'Not recorded'),
       );
-    }).toList();
+      refunds.add(refund);
+      original?.refunds.add(refund);
+    }
+    for (final expense in expenses) {
+      if (expense.refunds.isNotEmpty &&
+          expense.status != _ExpenseStatus.reversed) {
+        expense.status = expense.refundedAmount >= expense.amount
+            ? _ExpenseStatus.fullyRefunded
+            : _ExpenseStatus.partiallyRefunded;
+      }
+    }
+    for (final reversal in reversals) {
+      final original = byId[reversal.parentTransactionId];
+      if (original == null) continue;
+      original.reversals.add(reversal);
+      if (reversal.status == _ExpenseReversalStatus.approved) {
+        original.reversal = reversal;
+        original.status = _ExpenseStatus.reversed;
+      } else if (reversal.status == _ExpenseReversalStatus.pending &&
+          original.status != _ExpenseStatus.reversed) {
+        original.reversal = reversal;
+        original.status = _ExpenseStatus.pendingReversal;
+      }
+    }
+    return (expenses: expenses, refunds: refunds, reversals: reversals);
   }
 
+  static const _refundPaymentMethods = {
+    'BANK_TRANSFER': 'Bank transfer',
+    'CARD': 'Card refund',
+    'CASH': 'Cash received',
+    'CASH_DEPOSIT': 'Cash deposit',
+    'CHEQUE': 'Cheque',
+    'DIRECT_MOMO': 'School MoMo',
+  };
+
   String _refundPaymentMethodLabel(String value) =>
-      switch (value.toUpperCase()) {
-        'BANK_TRANSFER' => 'Bank transfer',
-        'CHEQUE' => 'Cheque',
-        'CASH_DEPOSIT' => 'Cash deposit',
-        'DIRECT_MOMO' => 'School MoMo',
-        _ => value.isEmpty ? 'Not recorded' : value,
-      };
+      _refundPaymentMethods[value.toUpperCase()] ??
+      (value.isEmpty ? 'Not recorded' : value);
 
   String _refundDestinationLabel(Map<String, dynamic> value) {
     final destination = _asText(value['destinationPocket']).toUpperCase();
@@ -1595,6 +1798,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       serverId: _nullableServerId(value['id']),
       reference: _asText(value['transactionCode'] ?? value['id']),
       parentTransactionId: _asInt(value['parentTransactionId']),
+      academicTermId: _nullableServerId(value['academicTermId']),
       amount: _asDouble(
         value['requestedAmount'] ??
             value['approvedAmount'] ??
@@ -1602,6 +1806,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       ).abs(),
       reasonCode: _asText(value['category'], fallback: 'OTHER_RECORDING_ERROR'),
       notes: _asText(value['notes']),
+      recordedBy: _asText(
+        value['createdBy'] ?? value['requesterName'],
+        fallback: 'Not recorded',
+      ),
       status: _expenseReversalStatus(value['status']),
       requester: _asText(value['requesterName'] ?? value['createdBy']),
       requesterUserId: _nullableServerId(value['requesterUserId']),
@@ -1617,17 +1825,23 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final status = _expenseStatus(value['status']);
     final sourcePocket = _asText(value['sourcePocket']).toUpperCase();
     final receiptFileName = _asText(value['receiptFileName']);
-    final channel = _paymentChannel(
-      value['paymentChannel'],
-      sourcePocket: sourcePocket,
-    );
+    final paymentMethod = _nullableText(value['paymentChannel']);
+    final channel = _paymentChannel(paymentMethod, sourcePocket: sourcePocket);
     return _ExpenseRecord(
+      purchase: _PurchaseDetails.fromJson(value['purchaseDetails']),
       serverId: _nullableServerId(value['id']),
       expenseId: _asText(value['transactionCode'] ?? value['id']),
       requisitionId: _nullableText(value['requisitionId']),
       description: _asText(value['description']),
       category: _asText(value['category'], fallback: 'Uncategorised'),
       payee: _asText(value['vendor'], fallback: 'Not provided'),
+      recordedBy: _asText(value['createdBy'], fallback: 'Not recorded'),
+      recordedPaymentMethod: switch (paymentMethod?.toUpperCase()) {
+        'SCHOOL_CASH' || 'CASH' => 'Cash',
+        'CARD' => 'Card',
+        final code when code == channel.apiValue => channel.label,
+        _ => paymentMethod,
+      },
       amount: _asDouble(
         value['actualAmount'] ??
             value['approvedAmount'] ??
@@ -1677,21 +1891,53 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       final item = _asMap(value);
       final expiresAt = _asDate(item['expiresAt']);
       var status = _requisitionStatus(item['status']);
+      final funding = _fundingSource(item['fundingSource']);
+      final advance =
+          _asBool(item['advanceToRequester']) ||
+          (status == _RequisitionStatus.pending &&
+              funding == _FundingSource.schoolFunds &&
+              !_asBool(item['emergency']) &&
+              item['shopRefundId'] == null);
+      final pettyCashPocket = switch (_nullableText(item['pettyCashPocket'])) {
+        'CASH' => _PaymentChannel.floatCash,
+        'MOMO' => _PaymentChannel.floatMomo,
+        _ => null,
+      };
       if (_hasUsableDate(expiresAt) &&
           DateTime.now().isAfter(expiresAt) &&
           (status == _RequisitionStatus.pending ||
+              status == _RequisitionStatus.awaitingRelease ||
               status == _RequisitionStatus.approved)) {
         status = _RequisitionStatus.expired;
       }
+      if ((advance || pettyCashPocket != null) &&
+          status == _RequisitionStatus.approved) {
+        status = _RequisitionStatus.awaitingSpend;
+      }
       return _RequisitionRecord(
+        purchase: _PurchaseDetails.fromJson(item['purchaseDetails']),
         serverId: _nullableServerId(item['id']),
+        shopRefundId: _nullableServerId(item['shopRefundId']),
+        advanceToRequester: advance,
+        pettyCashPocket: pettyCashPocket,
+        advanceDisburserId: _nullableServerId(item['advanceDisburserId']),
+        advanceDisburserName: _nullableText(item['advanceDisburserName']),
+        advanceChannel: _nullableText(item['advanceChannel']),
+        advanceAmount: _nullableDouble(item['advanceAmount']),
+        advanceReference: _nullableText(item['advanceReference']),
+        advanceReportedAmount: _nullableDouble(item['advanceReportedAmount']),
+        advanceChangeAmount: _nullableDouble(item['advanceChangeAmount']),
         id: _asText(item['requisitionCode'] ?? item['id']),
         title: _asText(item['description']),
         category: _asText(item['category'], fallback: 'Uncategorised'),
         payee: _asText(item['vendor'], fallback: 'Not provided'),
-        requestedBy: _asText(item['requestedBy'], fallback: 'Not provided'),
+        requestedBy:
+            _nullableText(item['requesterName']) ??
+            _asText(item['requestedBy'], fallback: 'Not provided'),
         requesterUserId: _nullableServerId(item['requesterUserId']),
-        approver: _nullableText(item['approverName']),
+        approver: item['approvedBy'] == 'SYSTEM_AUTO_APPROVAL'
+            ? 'Automatic approval'
+            : _nullableText(item['approverName']),
         approverUserId: _nullableServerId(item['approverUserId']),
         requestedAmount: _asDouble(item['requestedAmount']),
         approvedAmount: _nullableDouble(item['approvedAmount']),
@@ -1700,7 +1946,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         updatedAt: _asDate(item['updatedAt'] ?? item['createdAt']),
         expiresAt: expiresAt,
         status: status,
-        fundingSource: _fundingSource(item['fundingSource']),
+        fundingSource: funding,
+        fundingUnselected: item['fundingSource'] == 'UNSELECTED',
         notes: _asText(item['notes'] ?? item['reason']),
         isEmergency: _asBool(item['emergency']),
         verbalApprover: _nullableText(item['verbalApprover']),
@@ -1780,7 +2027,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   List<_FinanceActor> get _reconciliationAssignees {
     final actorsById = <int, _FinanceActor>{};
     for (final actor in [..._topUpApprovers, ..._topUpDisbursers]) {
-      actorsById[actor.id] = actor;
+      if (!_isCurrentUser(actor.id)) actorsById[actor.id] = actor;
     }
     final actors = actorsById.values.toList()
       ..sort((left, right) => left.name.compareTo(right.name));
@@ -1831,7 +2078,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         reference: _asText(item['reconciliationCode'] ?? item['id']),
         requestedAt: _asDate(item['requestedAt'] ?? item['createdAt']),
         requestedBy: _asText(item['requestedBy'], fallback: 'Not provided'),
+        requestedByUserId: _nullableServerId(item['requestedByUserId']),
+        reviewedBy: _nullableText(item['reviewedBy']),
+        reviewedAt: _nullableDate(item['reviewedAt']),
         assignedTo: _asText(item['assignedTo'], fallback: 'Not assigned'),
+        assignedToUserId: _nullableServerId(item['assignedToUserId']),
         reason: _asText(item['reason']),
         status: _reconciliationStatus(item['status']),
         expectedCash: _nullableDouble(item['expectedCash']),
@@ -1854,11 +2105,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   List<_FinancialFollowUp> _followUpRecords(dynamic response) {
     return _pageContent(response).map((value) {
       final item = _asMap(value);
+      final related = _followUpRelatedRecord(item);
       return _FinancialFollowUp(
         serverId: _nullableServerId(item['id']),
         reference: _asText(item['followUpCode'] ?? item['id']),
         type: _followUpType(item['type']),
-        relatedReference: _followUpRelatedReference(item),
+        relatedReference: related.reference,
+        funding: switch (item['fundingSource']) {
+          'SCHOOL_FUNDS' => _FundingSource.schoolFunds,
+          'PETTY_CASH' => _FundingSource.pettyCash,
+          _ => item.containsKey('fundingSource') ? null : related.funding,
+        },
         relatedTransactionId: _nullableServerId(item['transactionId']),
         owner: _asText(item['responsibleParty'], fallback: 'Not assigned'),
         amount: _asDouble(item['amount']),
@@ -1866,49 +2123,120 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         dueDate: _nullableDate(item['dueDate']),
         summary: _asText(item['description']),
         status: _followUpStatus(item['status']),
-        notes: _asText(item['resolutionNotes']).isEmpty
-            ? []
-            : [
-                _FollowUpNote(
-                  author: _asText(item['closedBy'], fallback: 'System'),
-                  createdAt: _asDate(item['closedAt'] ?? item['createdAt']),
-                  text: _asText(item['resolutionNotes']),
-                  isResolution: true,
-                ),
-              ],
+        resolution: _asText(item['resolutionNotes']).isEmpty
+            ? null
+            : _FollowUpNote(
+                author: _asText(item['closedBy'], fallback: 'System'),
+                createdAt: _asDate(item['closedAt'] ?? item['createdAt']),
+                text: _asText(item['resolutionNotes']),
+              ),
       );
     }).toList();
   }
 
-  String _followUpRelatedReference(Map<String, dynamic> item) {
+  ({String reference, _FundingSource? funding}) _followUpRelatedRecord(
+    Map<String, dynamic> item,
+  ) {
     final reconciliationId = _nullableServerId(item['reconciliationId']);
     if (reconciliationId != null) {
       for (final reconciliation in _reconciliations) {
         if (reconciliation.serverId == reconciliationId) {
-          return reconciliation.reference;
+          return (
+            reference: reconciliation.reference,
+            funding: _FundingSource.pettyCash,
+          );
         }
       }
+      return (
+        reference: '$reconciliationId',
+        funding: _FundingSource.pettyCash,
+      );
     }
 
     final transactionId = _nullableServerId(item['transactionId']);
     if (transactionId != null) {
       for (final expense in _expenses) {
-        if (expense.serverId == transactionId) return expense.expenseId;
+        if (expense.serverId == transactionId) {
+          return (
+            reference: expense.expenseId,
+            funding: expense.source == _ExpenseSource.pettyCash
+                ? _FundingSource.pettyCash
+                : _FundingSource.schoolFunds,
+          );
+        }
       }
       for (final topUp in _topUps) {
-        if (topUp.serverId == transactionId) return topUp.requestId;
+        if (topUp.serverId == transactionId) {
+          return (
+            reference: topUp.requestId,
+            funding: _FundingSource.pettyCash,
+          );
+        }
       }
     }
 
-    return _asText(
-      item['reconciliationId'] ?? item['transactionId'],
-      fallback: 'Not linked',
+    return (
+      reference: _asText(item['transactionId'], fallback: 'Not linked'),
+      funding: item['type'] == 'FLOAT_OVERAGE'
+          ? _FundingSource.pettyCash
+          : null,
     );
   }
 
+  Future<void> _loadShopRefundCount() async {
+    if (_loadingShopRefundCount) return;
+    _loadingShopRefundCount = true;
+    try {
+      final rows = await ShopRefundRegister.load(
+        _financeApi,
+        widget.customSchoolId,
+      );
+      if (mounted) {
+        setState(
+          () => _shopRefundPendingCount = rows
+              .where((row) => row['status'] == 'REFUND_PENDING')
+              .length,
+        );
+      }
+    } catch (_) {
+      // The dedicated register reports errors without preventing expense access.
+    } finally {
+      _loadingShopRefundCount = false;
+    }
+  }
+
+  Widget _shopRefundsShortcut() => Align(
+    alignment: Alignment.centerRight,
+    child: TextButton.icon(
+      key: const ValueKey('open-shop-refund-register'),
+      onPressed: _showShopRefunds,
+      icon: const Icon(Icons.assignment_return_outlined),
+      label: Text(
+        _shopRefundPendingCount > 0
+            ? 'Shop refunds ($_shopRefundPendingCount)'
+            : 'Shop refunds',
+      ),
+    ),
+  );
+
+  void _showShopRefunds() => setState(() {
+    _financeLedgerPage = null;
+    _tab = _ExpenseTab.shopRefunds;
+  });
+
+  Widget _shopRefundRegister() => ShopRefundRegister(
+    api: _financeApi,
+    schoolId: widget.customSchoolId,
+    onPendingCountChanged: (count) {
+      if (mounted) setState(() => _shopRefundPendingCount = count);
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
-    if (_isLoadingFinance) {
+    final showingShopRefunds =
+        _canViewAllFinance && _tab == _ExpenseTab.shopRefunds;
+    if (_isLoadingFinance && !showingShopRefunds) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(48),
@@ -1916,10 +2244,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    if (_requiresCycleSetup && _academicTermId != null) {
-      return _buildCycleSetupState();
+    if (_requiresCycleSetup && _academicTermId != null && !showingShopRefunds) {
+      return _canViewAllFinance
+          ? Column(
+              children: [
+                _shopRefundsShortcut(),
+                Expanded(child: _buildCycleSetupState()),
+              ],
+            )
+          : _buildCycleSetupState();
     }
-    if (_financeLoadError != null) {
+    if (_financeLoadError != null && !showingShopRefunds) {
       return Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
@@ -1953,6 +2288,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       style: const TextStyle(color: AppColors.muted),
                     ),
                     const SizedBox(height: 20),
+                    if (_canViewAllFinance) _shopRefundsShortcut(),
                     FilledButton.icon(
                       onPressed: _loadFinanceWorkspace,
                       icon: const Icon(Icons.refresh_rounded),
@@ -1979,15 +2315,56 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildHeader(),
-          if (_overdueFundsConfirmations.isNotEmpty) ...[
+          if (_financeLedgerPage == null && _tab == _ExpenseTab.overview)
+            for (final item in _requisitions.where(
+              (item) =>
+                  (item.status == _RequisitionStatus.changeDisputed &&
+                      _isCurrentUser(item.requesterUserId)) ||
+                  _advanceTask(item) == _AdvanceAction.confirmChange,
+            ))
+              Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: item.status == _RequisitionStatus.changeDisputed
+                    ? RequisitionChangeNotice.discrepancy(
+                        reference: item.id,
+                        title: item.title,
+                        onOpen: () => _openRequisitionWorkspace(item),
+                      )
+                    : RequisitionChangeNotice.returned(
+                        reference: item.id,
+                        title: item.title,
+                        amount: item.advanceChangeAmount,
+                        onOpen: () => _openChangeDialog(
+                          item,
+                          _AdvanceAction.confirmChange,
+                        ),
+                      ),
+              ),
+          if (_financeLedgerPage == null)
+            for (final request in _reconciliations.where(
+              (item) => _isAssignedCount(item) || _isAssignedReview(item),
+            ))
+              _assignedReconciliationNotice(request),
+          if (_financeLedgerPage == null &&
+              _overdueFundsConfirmations.isNotEmpty) ...[
             const SizedBox(height: 16),
             _buildFundsConfirmationReminder(),
           ],
           if (_financeLedgerPage == null) ...[
             const SizedBox(height: 18),
-            _buildPolicyBanner(),
-            const SizedBox(height: 18),
-            _buildTabs(),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _buildTabs(),
+                if (_tab != _ExpenseTab.pettyCash)
+                  TextButton(
+                    onPressed: _showSpendingPolicy,
+                    child: const Text('View spending policy'),
+                  ),
+              ],
+            ),
             if (activeReconciliation != null) ...[
               const SizedBox(height: 16),
               _InlineNotice(
@@ -2037,6 +2414,32 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  Widget _refreshFinanceButton() {
+    final page = switch (_financeLedgerPage) {
+      _FinanceLedgerPage.topUps => 'top-up history',
+      _FinanceLedgerPage.topUpDetail => 'top-up',
+      _FinanceLedgerPage.transfers => 'pocket transfers',
+      _FinanceLedgerPage.reconciliationDetail => 'reconciliation',
+      _FinanceLedgerPage.refunds => 'refund register',
+      null when _requiresCycleSetup => 'petty cash setup',
+      null when _tab == _ExpenseTab.pettyCash => _pettyCashSection.label,
+      null => _tab.label,
+    };
+    return IconButton(
+      key: const ValueKey('refresh-finance-page'),
+      tooltip: 'Refresh $page',
+      onPressed: _isRefreshingFinance || _isLoadingRefundRegister
+          ? null
+          : _refreshFinancePage,
+      icon: _isRefreshingFinance
+          ? const SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.refresh_rounded),
+    );
+  }
+
   Widget _buildHeader() {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2054,24 +2457,33 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 color: _text,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              _canViewAllFinance
-                  ? 'Requisitions, petty cash, approvals, refunds, and audit-ready spending for ${widget.customSchoolId}.'
-                  : 'Request school spending and follow your own approved expenses.',
-              style: const TextStyle(fontSize: 15, color: _muted),
-            ),
+            if (!_canViewAllFinance) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Request school spending and follow your own approved expenses.',
+                style: TextStyle(fontSize: 15, color: _muted),
+              ),
+            ],
           ],
         );
+        final showActions =
+            _financeLedgerPage != _FinanceLedgerPage.reconciliationDetail &&
+            _financeLedgerPage != _FinanceLedgerPage.topUpDetail &&
+            _financeLedgerPage != _FinanceLedgerPage.refunds;
+        // The shop refund register has its own refresh action.
+        final refresh = _tab == _ExpenseTab.shopRefunds
+            ? null
+            : _refreshFinanceButton();
         final actions = <Widget>[
-          if (_financeLedgerPage != _FinanceLedgerPage.refunds &&
+          if (showActions &&
+              _tab != _ExpenseTab.pettyCash &&
               _canApproveFinance)
             OutlinedButton.icon(
               onPressed: _openReconciliationRequestDialog,
               icon: const Icon(Icons.fact_check_outlined),
               label: const Text('Request reconciliation'),
             ),
-          if (_financeLedgerPage != _FinanceLedgerPage.refunds)
+          if (showActions)
             FilledButton.icon(
               onPressed: _openCreateRequisitionDialog,
               icon: const Icon(Icons.playlist_add_rounded),
@@ -2083,7 +2495,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              heading,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: heading),
+                  if (refresh != null) refresh,
+                ],
+              ),
               if (actions.isNotEmpty) const SizedBox(height: 16),
               for (var index = 0; index < actions.length; index++) ...[
                 SizedBox(width: double.infinity, child: actions[index]),
@@ -2098,30 +2516,59 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             Expanded(child: heading),
             if (actions.isNotEmpty) const SizedBox(width: 20),
             Wrap(spacing: 10, runSpacing: 10, children: actions),
+            if (refresh != null) ...[const SizedBox(width: 8), refresh],
           ],
         );
       },
     );
   }
 
-  Widget _buildPolicyBanner() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF8E8),
-        border: Border.all(color: const Color(0xFFFFDCA3)),
-        borderRadius: BorderRadius.circular(16),
+  static const _spendingPolicy =
+      'Get approval for a requisition before making a regular payment. '
+      'For emergency spending, record verbal authorisation before payment '
+      'and obtain formal approval afterwards.';
+
+  void _showSpendingPolicy() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Spending policy'),
+        content: const Text(_spendingPolicy),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    );
+  }
+
+  Widget _assignedReconciliationNotice(_ReconciliationRecord request) {
+    const color = Color(0xFFA61B25);
+    return Container(
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF1F1),
+        border: Border.all(color: const Color(0xFFF1B9BB)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const Icon(Icons.rule_folder_outlined, color: AppColors.amber),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Rule in use: every normal expense requires an approved requisition before payment. Emergency spending may proceed with recorded verbal authorisation and must be ratified afterward.',
-              style: const TextStyle(color: _text, fontWeight: FontWeight.w600),
-            ),
+          Text(
+            _isAssignedReview(request)
+                ? 'Confirm count · ${request.reference} · ${request.assignedTo}'
+                : 'Reconciliation requested · ${request.reference}',
+            style: const TextStyle(color: color, fontWeight: FontWeight.w800),
+          ),
+          TextButton(
+            onPressed: () => _openReconciliationDetail(request),
+            style: TextButton.styleFrom(foregroundColor: color),
+            child: const Text('View reconciliation'),
           ),
         ],
       ),
@@ -2181,6 +2628,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildTabs() {
+    final pendingRequisitions = _pendingRequisitionCount;
+    final pendingApprovals = _pendingApprovalCount;
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
@@ -2196,20 +2645,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             _TabPill(
               label: tab.label,
               active: _tab == tab,
-              badgeCount: tab == _ExpenseTab.approvals
-                  ? _pendingApprovalCount
-                  : tab == _ExpenseTab.pettyCash
-                  ? _pettyCashPendingCount
-                  : 0,
-              badgeMessage: tab == _ExpenseTab.approvals
-                  ? _pendingItemLabel(
-                      _pendingApprovalCount,
-                      'finance action',
-                      'finance actions',
-                    )
-                  : tab == _ExpenseTab.pettyCash
-                  ? _pettyCashBadgeMessage
-                  : null,
+              badgeCount: switch (tab) {
+                _ExpenseTab.requisitions => pendingRequisitions,
+                _ExpenseTab.approvals => pendingApprovals,
+                _ExpenseTab.shopRefunds => _shopRefundPendingCount,
+                _ExpenseTab.pettyCash => _pettyCashPendingCount,
+                _ExpenseTab.followUps => _openFollowUpCount,
+                _ => 0,
+              },
+              badgeMessage: switch (tab) {
+                _ExpenseTab.requisitions =>
+                  '$pendingRequisitions ${pendingRequisitions == 1 ? 'requisition' : 'requisitions'} awaiting approval',
+                _ExpenseTab.approvals => _pendingItemLabel(
+                  pendingApprovals,
+                  'finance action',
+                  'finance actions',
+                ),
+                _ExpenseTab.pettyCash => _pettyCashBadgeMessage,
+                _ExpenseTab.followUps => _pendingItemLabel(
+                  _openFollowUpCount,
+                  'financial follow-up',
+                  'financial follow-ups',
+                ),
+                _ => null,
+              },
               onTap: () => setState(() => _tab = tab),
             ),
         ],
@@ -2235,214 +2694,145 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         return _buildSchoolExpensesTab();
       case _ExpenseTab.pettyCash:
         return _buildPettyCashTab();
+      case _ExpenseTab.followUps:
+        return _buildFinancialFollowUpsTab();
       case _ExpenseTab.approvals:
         return _buildApprovalsTab();
       case _ExpenseTab.reports:
         return _buildReportsTab();
+      case _ExpenseTab.shopRefunds:
+        return _shopRefundRegister();
     }
   }
 
   Widget _buildOverviewTab() {
     final alerts = _buildAttentionItems();
+    final recent = _recentExpenses;
+    final pettySpend = _netSpend(
+      _expenses.where((item) => item.source == _ExpenseSource.pettyCash),
+    );
+    final schoolSpend = _netSpend(
+      _expenses.where((item) => item.source == _ExpenseSource.direct),
+    );
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (alerts.isNotEmpty) ...[...alerts, const SizedBox(height: 14)],
         LayoutBuilder(
           builder: (context, constraints) {
-            final cardWidth = (constraints.maxWidth - 48) / 4;
+            final width = constraints.maxWidth < 650
+                ? constraints.maxWidth
+                : (constraints.maxWidth - 16) / 2;
             return Wrap(
               spacing: 16,
-              runSpacing: 16,
+              runSpacing: 12,
               children: [
-                _MetricCard(
-                  width: cardWidth.clamp(220, 420).toDouble(),
-                  title: 'Float balance',
+                _CompactMetricCard(
+                  width: width,
+                  title: 'Petty cash balance',
                   value: _money(_totalFloatBalance),
                   subtitle:
                       'Cash ${_money(_cashBalance)} · MoMo ${_money(_momoBalance)}',
-                  icon: Icons.account_balance_wallet_outlined,
-                  color: _green,
                 ),
-                _MetricCard(
-                  width: cardWidth.clamp(220, 420).toDouble(),
-                  title: 'Term spend',
-                  value: _money(_totalSpend),
+                _CompactMetricCard(
+                  width: width,
+                  title: 'Net spending this term',
+                  value: _money(_netSpend(_expenses)),
                   subtitle:
-                      'Petty cash ${_money(_pettySpend)} · School funds ${_money(_directSpend)}',
-                  icon: Icons.payments_outlined,
-                  color: AppColors.blue,
-                ),
-                _MetricCard(
-                  width: cardWidth.clamp(220, 420).toDouble(),
-                  title: 'Pending approvals',
-                  value: '$_pendingApprovalCount',
-                  subtitle: 'Requisitions, top-ups, ratifications',
-                  icon: Icons.approval_outlined,
-                  color: AppColors.amber,
-                ),
-                _MetricCard(
-                  width: cardWidth.clamp(220, 420).toDouble(),
-                  title: 'School expenses',
-                  value: _money(_directSpend),
-                  subtitle: 'Bank, cheque and direct MoMo payments',
-                  icon: Icons.account_balance_outlined,
-                  color: AppColors.purple,
+                      'School funds ${_money(schoolSpend)} · Petty cash ${_money(pettySpend)}',
                 ),
               ],
             );
           },
         ),
         const SizedBox(height: 18),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 7,
-              child: _SectionCard(
-                title: 'Recent expense register',
-                trailing: Wrap(
-                  spacing: 4,
+        _SectionCard(
+          title: 'Recent expenses',
+          trailing: Wrap(
+            spacing: 4,
+            children: [
+              TextButton(
+                onPressed: () =>
+                    setState(() => _tab = _ExpenseTab.schoolExpenses),
+                child: const Text('School Expenses'),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  _tab = _ExpenseTab.pettyCash;
+                  _pettyCashSection = _PettyCashSection.workspace;
+                }),
+                child: const Text('Petty Cash Expenses'),
+              ),
+            ],
+          ),
+          child: recent.isEmpty
+              ? const Text('No expenses have been recorded yet.')
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextButton(
-                      onPressed: () =>
-                          setState(() => _tab = _ExpenseTab.schoolExpenses),
-                      child: const Text('School Expenses'),
+                    const Text(
+                      'Net spend',
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        color: _muted,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    TextButton(
-                      onPressed: () => setState(() {
-                        _tab = _ExpenseTab.pettyCash;
-                        _pettyCashSection = _PettyCashSection.workspace;
-                      }),
-                      child: const Text('Petty Cash Expenses'),
-                    ),
+                    ...recent.map(_expenseListTile),
                   ],
                 ),
-                child: Column(
-                  children: _recentExpenses.isEmpty
-                      ? const [
-                          _InlineNotice(
-                            icon: Icons.receipt_long_outlined,
-                            color: AppColors.muted,
-                            text: 'No expenses have been recorded yet.',
-                          ),
-                        ]
-                      : _recentExpenses.map(_expenseListTile).toList(),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              flex: 5,
-              child: _SectionCard(
-                title: 'Attention required',
-                child: Column(
-                  children: alerts
-                      .map(
-                        (alert) => _ActionTile(
-                          icon: alert.icon,
-                          iconColor: alert.color,
-                          title: alert.title,
-                          subtitle: alert.description,
-                          onTap: () => setState(() => _tab = alert.targetTab),
-                        ),
-                      )
-                      .toList(),
-                ),
-              ),
-            ),
-          ],
         ),
       ],
     );
   }
 
-  List<_AttentionItem> _buildAttentionItems() {
-    final items = <_AttentionItem>[];
-    if (_float.status == _FloatStatus.active &&
-        _totalFloatBalance <= _settings.floatThreshold) {
-      items.add(
-        _AttentionItem(
-          icon: Icons.warning_amber_rounded,
-          color: AppColors.amber,
-          title: 'Float is close to threshold',
-          description:
-              'Current balance is ${_money(_totalFloatBalance)}. Threshold is ${_money(_settings.floatThreshold)}.',
-          targetTab: _ExpenseTab.pettyCash,
+  List<Widget> _buildAttentionItems() {
+    Widget notice(String message, String label, VoidCallback onTap) => Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(message, style: const TextStyle(fontWeight: FontWeight.w700)),
+          TextButton(onPressed: onTap, child: Text(label)),
+        ],
+      ),
+    );
+
+    final pending =
+        _reconciliations
+            .where(
+              (item) =>
+                  item.status == _ReconciliationStatus.requested &&
+                  !_isAssignedCount(item),
+            )
+            .toList()
+          ..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
+    final approvals = _pendingApprovalCount;
+    return [
+      for (final request in pending)
+        notice(
+          'Awaiting count · ${request.reference} · ${request.assignedTo}',
+          'View reconciliation',
+          () => _openReconciliationDetail(request),
         ),
-      );
-    }
-    final pendingRatifications = _expenses
-        .where((item) => item.status == _ExpenseStatus.pendingRatification)
-        .length;
-    if (pendingRatifications > 0) {
-      items.add(
-        _AttentionItem(
-          icon: Icons.gavel_outlined,
-          color: AppColors.red,
-          title:
-              '$pendingRatifications emergency expense awaiting ratification',
-          description: 'A head teacher must formally ratify the payment.',
-          targetTab: _ExpenseTab.approvals,
+      if (approvals > 0)
+        notice(
+          _pendingItemLabel(approvals, 'finance action', 'finance actions'),
+          'View approvals',
+          () => setState(() => _tab = _ExpenseTab.approvals),
         ),
-      );
-    }
-    final pendingTopUps = _topUps
-        .where((item) => item.status == _TopUpStatus.pending)
-        .length;
-    if (pendingTopUps > 0) {
-      items.add(
-        _AttentionItem(
-          icon: Icons.sync_alt_outlined,
-          color: AppColors.blue,
-          title: '$pendingTopUps replenishment request pending',
-          description: 'Review top-up request before the next disbursement.',
-          targetTab: _ExpenseTab.approvals,
+      if (_float.status == _FloatStatus.active &&
+          _totalFloatBalance <= _settings.floatThreshold)
+        notice(
+          'Petty cash balance ${_money(_totalFloatBalance)} · Top-up threshold ${_money(_settings.floatThreshold)}',
+          'View petty cash',
+          () => setState(() {
+            _tab = _ExpenseTab.pettyCash;
+            _pettyCashSection = _PettyCashSection.workspace;
+          }),
         ),
-      );
-    }
-    final pendingReconciliations = _reconciliations
-        .where((item) => item.status == _ReconciliationStatus.requested)
-        .length;
-    if (pendingReconciliations > 0) {
-      items.add(
-        _AttentionItem(
-          icon: Icons.fact_check_outlined,
-          color: AppColors.amber,
-          title:
-              '$pendingReconciliations reconciliation request awaiting start',
-          description:
-              'An assigned staff member needs to begin the cash and MoMo count.',
-          targetTab: _ExpenseTab.pettyCash,
-        ),
-      );
-    }
-    final pendingVariances = _expenses
-        .where((item) => item.varianceStatus == _VarianceStatus.pendingReview)
-        .length;
-    if (pendingVariances > 0) {
-      items.add(
-        _AttentionItem(
-          icon: Icons.difference_outlined,
-          color: AppColors.red,
-          title: '$pendingVariances expense variance awaiting review',
-          description: 'The actual amount differs from the approved amount.',
-          targetTab: _ExpenseTab.approvals,
-        ),
-      );
-    }
-    if (items.isEmpty) {
-      items.add(
-        const _AttentionItem(
-          icon: Icons.check_circle_outline,
-          color: _green,
-          title: 'No urgent finance action',
-          description:
-              'Float, requisitions, and expense approvals are up to date.',
-          targetTab: _ExpenseTab.overview,
-        ),
-      );
-    }
-    return items;
+    ];
   }
 
   Widget _buildSchoolExpensesTab() {
@@ -2456,11 +2846,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Widget _buildExpenseRegister({
     required String title,
-    required String subtitle,
+    String? subtitle,
     required _ExpenseSource? source,
     bool allowFinancialActions = true,
   }) {
     final records = _visibleExpensesFor(source);
+    final filtered = _expenseQuery.trim().isNotEmpty || _expenseFilter != 'All';
+    final emptyPettyCash =
+        source == _ExpenseSource.pettyCash && records.isEmpty && !filtered;
+    final schoolTotal = source == _ExpenseSource.direct
+        ? _netSpend(records)
+        : null;
     final requestedPage = _expensePageFor(source);
     final maxPage = records.isEmpty
         ? 0
@@ -2479,40 +2875,102 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (schoolTotal != null) ...[
+          SizedBox(
+            width: 280,
+            child: Card(
+              key: const ValueKey('school-expense-total'),
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      filtered
+                          ? 'Filtered expense total'
+                          : 'Total school expenses',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _money(schoolTotal),
+                      style: const TextStyle(
+                        color: AppColors.green,
+                        fontSize: 28,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    Text(
+                      'Net spend · ${records.length} ${records.length == 1 ? 'expense' : 'expenses'}',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         _SectionCard(
           title: title,
           subtitle: subtitle,
           child: Column(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
+              if (!emptyPettyCash) ...[
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final search = TextField(
                       onChanged: (value) => setState(() {
                         _expenseQuery = value;
                         _resetExpensePages();
                       }),
                       decoration: const InputDecoration(
                         prefixIcon: Icon(Icons.search),
-                        hintText: 'Search expense, payee, category, or receipt',
+                        hintText: 'Search expenses',
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _Dropdown<String>(
-                    width: 180,
-                    value: _expenseFilter,
-                    items: const ['All', 'Emergency', 'Refunded'],
-                    onChanged: (value) => setState(() {
-                      _expenseFilter = value;
-                      _resetExpensePages();
-                    }),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
+                    );
+                    final filter = _Dropdown<String>(
+                      width: 180,
+                      value: _expenseFilter,
+                      items: const ['All', 'Emergency', 'Refunded'],
+                      onChanged: (value) => setState(() {
+                        _expenseFilter = value;
+                        _resetExpensePages();
+                      }),
+                    );
+                    return constraints.maxWidth < 460
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              search,
+                              const SizedBox(height: 8),
+                              filter,
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Expanded(child: search),
+                              const SizedBox(width: 12),
+                              filter,
+                            ],
+                          );
+                  },
+                ),
+                const SizedBox(height: 16),
+              ],
               _ExpenseTable(
                 expenses: pageRecords,
+                showSchoolTotals: source == _ExpenseSource.direct,
                 requisitionReference: _requisitionReference,
                 onRefund: _openRefundDialog,
                 onReverse: _openExpenseReversalDialog,
@@ -2525,19 +2983,21 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 sortAscending: _expenseSortAscending,
                 onSort: _sortExpenses,
               ),
-              const SizedBox(height: 14),
-              _LedgerPagination(
-                keyPrefix: pageKey,
-                page: page,
-                totalItems: records.length,
-                pageSize: _expensePageSize,
-                onPrevious: page == 0
-                    ? null
-                    : () => _setExpensePage(source, page - 1),
-                onNext: page >= maxPage
-                    ? null
-                    : () => _setExpensePage(source, page + 1),
-              ),
+              if (!emptyPettyCash) ...[
+                const SizedBox(height: 14),
+                _LedgerPagination(
+                  keyPrefix: pageKey,
+                  page: page,
+                  totalItems: records.length,
+                  pageSize: _expensePageSize,
+                  onPrevious: page == 0
+                      ? null
+                      : () => _setExpensePage(source, page - 1),
+                  onNext: page >= maxPage
+                      ? null
+                      : () => _setExpensePage(source, page + 1),
+                ),
+              ],
             ],
           ),
         ),
@@ -2571,16 +3031,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               final statusFilter = _Dropdown<String>(
                 width: constraints.maxWidth < 720 ? constraints.maxWidth : 190,
                 value: _requisitionFilter,
-                items: const [
+                items: [
                   'All',
-                  'Draft',
-                  'Pending',
-                  'Approved',
-                  'Rejected',
-                  'Cancelled',
-                  'Revised',
-                  'Expired',
-                  'Fulfilled',
+                  ..._RequisitionStatus.values.map((status) => status.label),
                 ],
                 onChanged: (value) =>
                     setState(() => _requisitionFilter = value),
@@ -2614,7 +3067,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           const SizedBox(height: 18),
           _RequisitionTable(
             requisitions: _visibleRequisitions,
-            onOpen: _openRequisitionWorkspace,
+            onOpen: (item) {
+              if (item.status == _RequisitionStatus.draft &&
+                  _isCurrentUser(item.requesterUserId)) {
+                _openCreateRequisitionDialog(existing: item);
+              } else {
+                _openRequisitionWorkspace(item);
+              }
+            },
           ),
         ],
       ),
@@ -2636,7 +3096,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 badgeCount: switch (section) {
                   _PettyCashSection.workspace => _activeTopUpCount,
                   _PettyCashSection.reconciliations => _openReconciliationCount,
-                  _PettyCashSection.followUps => _openFollowUpCount,
                 },
                 badgeMessage: switch (section) {
                   _PettyCashSection.workspace => _pendingItemLabel(
@@ -2649,11 +3108,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     'reconciliation',
                     'reconciliations',
                   ),
-                  _PettyCashSection.followUps => _pendingItemLabel(
-                    _openFollowUpCount,
-                    'financial follow-up',
-                    'financial follow-ups',
-                  ),
                 },
                 onTap: () => setState(() => _pettyCashSection = section),
               ),
@@ -2663,359 +3117,235 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         switch (_pettyCashSection) {
           _PettyCashSection.workspace => _buildPettyCashWorkspace(),
           _PettyCashSection.reconciliations => _buildReconciliationsTab(),
-          _PettyCashSection.followUps => _buildFinancialFollowUpsTab(),
         },
       ],
     );
   }
 
   Widget _buildPettyCashWorkspace() {
-    final approvedAmount = _settings.floatApprovedAmount;
-    final double balanceRatio = approvedAmount <= 0
-        ? 0.0
-        : (_totalFloatBalance / approvedAmount).clamp(0.0, 1.0).toDouble();
-    final remainingPercent = (balanceRatio * 100).round();
-    final isCritical = _totalFloatBalance <= _settings.floatThreshold;
-    final isLow =
-        !isCritical && _totalFloatBalance <= _settings.floatThreshold * 1.5;
-    final balanceColor = isCritical
-        ? AppColors.red
-        : isLow
-        ? AppColors.amber
-        : AppColors.green;
+    final active = _float.status == _FloatStatus.active;
+    final available = active ? _cashAvailable + _momoAvailable : 0.0;
+    final reserved =
+        (_float.cashReserved ?? _cashBalance - _cashAvailable) +
+        (_float.momoReserved ?? _momoBalance - _momoAvailable);
+    final needsTopUp =
+        active &&
+        _settings.floatThreshold > 0 &&
+        _totalFloatBalance <= _settings.floatThreshold;
+
+    final balance = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Available to spend',
+          style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _money(available),
+          style: const TextStyle(
+            color: AppColors.green,
+            fontSize: 36,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 18,
+          runSpacing: 4,
+          children: [
+            Text('Cash balance ${_money(_cashBalance)}'),
+            Text('MoMo balance ${_money(_momoBalance)}'),
+            if (reserved > 0) Text('Reserved ${_money(reserved)}'),
+          ],
+        ),
+        if (!active || needsTopUp) ...[
+          const SizedBox(height: 6),
+          Text(
+            active
+                ? 'Top-up threshold reached'
+                : 'Float status · ${_float.status.label}',
+            style: const TextStyle(
+              color: AppColors.amber,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    final manageFloat = MenuAnchor(
+      menuChildren: [
+        MenuItemButton(
+          onPressed: _requestTopUp,
+          child: const Text('Request top-up'),
+        ),
+        MenuItemButton(
+          onPressed: _openPocketTransferDialog,
+          child: const Text('Transfer between pockets'),
+        ),
+        MenuItemButton(
+          onPressed: _openFloatDetails,
+          child: const Text('Float details'),
+        ),
+        if (_canApproveFinance)
+          MenuItemButton(
+            onPressed: _openCycleSetupDialog,
+            child: const Text('Settings'),
+          ),
+      ],
+      builder: (context, controller, child) => OutlinedButton.icon(
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+        icon: const Icon(Icons.expand_more_rounded),
+        label: const Text('Manage float'),
+      ),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Total pocket balance',
-                            style: TextStyle(
-                              color: AppColors.muted,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _money(_totalFloatBalance),
-                            style: TextStyle(
-                              color: balanceColor,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 28,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'of ${_money(approvedAmount)} approved float · $remainingPercent% remaining',
-                            style: const TextStyle(color: AppColors.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _requestTopUp,
-                          icon: const Icon(Icons.add_card_outlined),
-                          label: const Text('Request top-up'),
-                          style: _primaryButtonStyle(),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _openPocketTransferDialog,
-                          icon: const Icon(Icons.swap_horiz),
-                          label: const Text('Transfer pocket'),
-                        ),
-                        if (_canApproveFinance)
-                          OutlinedButton.icon(
-                            onPressed: _openReconciliationRequestDialog,
-                            icon: const Icon(Icons.fact_check_outlined),
-                            label: const Text('Request reconciliation'),
-                          ),
-                        if (_canApproveFinance)
-                          OutlinedButton.icon(
-                            onPressed: _openCycleSetupDialog,
-                            icon: const Icon(Icons.settings_outlined),
-                            label: const Text('Settings'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    value: balanceRatio,
-                    minHeight: 6,
-                    backgroundColor: AppColors.border,
-                    valueColor: AlwaysStoppedAnimation<Color>(balanceColor),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) => constraints.maxWidth < 580
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      balance,
+                      const SizedBox(height: 12),
+                      manageFloat,
+                    ],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: balance),
+                      const SizedBox(width: 16),
+                      manageFloat,
+                    ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final compact = constraints.maxWidth < 620;
-                    final pocketWidth = compact
-                        ? constraints.maxWidth
-                        : (constraints.maxWidth - 10) / 2;
-                    return Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        SizedBox(
-                          width: pocketWidth,
-                          child: _FloatPocketCard(
-                            title: 'Cash pocket',
-                            amount: _cashBalance,
-                            subtitle: 'Physical cash box held by the bursar',
-                            icon: Icons.payments_outlined,
-                            accent: const Color(0xFFB7791F),
-                            background: const Color(0xFFFFFDF5),
-                            borderColor: const Color(0xFFF4E2B0),
-                          ),
-                        ),
-                        SizedBox(
-                          width: pocketWidth,
-                          child: _FloatPocketCard(
-                            title: 'MoMo pocket',
-                            amount: _momoBalance,
-                            subtitle: _settings.momoWalletNumber,
-                            icon: Icons.phone_android_outlined,
-                            accent: const Color(0xFF008B7A),
-                            background: const Color(0xFFF0FBF8),
-                            borderColor: const Color(0xFFBCE6DF),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.greenSoft,
-                    border: Border.all(color: const Color(0xFFBCE6DF)),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final isCompact = constraints.maxWidth < 660;
-                      final limits = [
-                        _FloatLimit(
-                          label: 'Status',
-                          value: _float.status.label,
-                        ),
-                        _FloatLimit(
-                          label: 'Single expense limit',
-                          value: _money(_settings.floatCeiling),
-                        ),
-                        _FloatLimit(
-                          label: 'Top-up threshold',
-                          value: _money(_settings.floatThreshold),
-                        ),
-                        _FloatLimit(
-                          label: 'Automatic approval',
-                          value: _settings.autoApprovePettyCash
-                              ? 'Up to ${_money(_settings.autoApprovalLimit)}'
-                              : 'Off',
-                        ),
-                      ];
-                      return isCompact
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                for (final limit in limits) ...[
-                                  _FloatLimitView(limit: limit),
-                                  if (limit != limits.last)
-                                    const SizedBox(height: 10),
-                                ],
-                              ],
-                            )
-                          : Row(
-                              children: [
-                                for (
-                                  var index = 0;
-                                  index < limits.length;
-                                  index++
-                                ) ...[
-                                  Expanded(
-                                    child: _FloatLimitView(
-                                      limit: limits[index],
-                                    ),
-                                  ),
-                                  if (index < limits.length - 1)
-                                    Container(
-                                      height: 34,
-                                      width: 1,
-                                      color: const Color(0xFFBCE6DF),
-                                    ),
-                                ],
-                              ],
-                            );
-                    },
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
-        const SizedBox(height: 12),
-        _buildPettyCashControlStrip(),
-        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: () => setState(
+                () => _financeLedgerPage = _FinanceLedgerPage.topUps,
+              ),
+              child: Text(
+                _activeTopUpCount > 0
+                    ? 'Top-up history · ${_pendingItemLabel(_activeTopUpCount, 'request', 'requests')}'
+                    : 'Top-up history',
+              ),
+            ),
+            TextButton(
+              onPressed: () => setState(
+                () => _financeLedgerPage = _FinanceLedgerPage.transfers,
+              ),
+              child: const Text('Pocket transfer history'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         _buildExpenseRegister(
           title: 'Petty cash expenses',
-          subtitle:
-              'Recorded spending paid from the controlled Cash or MoMo pocket.',
           source: _ExpenseSource.pettyCash,
         ),
       ],
     );
   }
 
-  Widget _buildPettyCashControlStrip() {
-    _TopUpRequest? currentTopUp;
-    for (final item in _topUps) {
-      if (!item.status.isHistorical) {
-        currentTopUp = item;
-        break;
-      }
-    }
-    _ReconciliationRecord? openReconciliation;
-    for (final item in _reconciliations) {
-      if (item.status == _ReconciliationStatus.requested ||
-          item.status == _ReconciliationStatus.inProgress) {
-        openReconciliation = item;
-        break;
-      }
-    }
-    final latestTransfer = _pocketTransfers.isEmpty
-        ? null
-        : _pocketTransfers.first;
-
-    return _SectionCard(
-      title: 'Petty cash controls',
-      subtitle: 'Open each workspace without scrolling past the expense list.',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 1050
-              ? 3
-              : constraints.maxWidth >= 680
-              ? 2
-              : 1;
-          final width = (constraints.maxWidth - ((columns - 1) * 10)) / columns;
-          return Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              SizedBox(
-                width: width,
-                child: _PettyCashControlCard(
-                  icon: Icons.add_card_outlined,
-                  title: 'Top-up requests',
-                  pendingCount: _activeTopUpCount,
-                  pendingMessage: _pendingItemLabel(
-                    _activeTopUpCount,
-                    'top-up request',
-                    'top-up requests',
-                  ),
-                  status: currentTopUp?.status.label ?? 'No active request',
-                  detail: currentTopUp == null
-                      ? '${_topUps.length} requests recorded'
-                      : '${currentTopUp.requestId} · ${_money(currentTopUp.requestedAmount)}',
-                  color: currentTopUp?.status.color ?? AppColors.green,
-                  actionLabel: 'Open history',
-                  onTap: () => setState(
-                    () => _financeLedgerPage = _FinanceLedgerPage.topUps,
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: _PettyCashControlCard(
-                  icon: Icons.fact_check_outlined,
-                  title: 'Reconciliations',
-                  pendingCount: _openReconciliationCount,
-                  pendingMessage: _pendingItemLabel(
-                    _openReconciliationCount,
-                    'reconciliation',
-                    'reconciliations',
-                  ),
-                  status: openReconciliation?.status.label ?? 'No open request',
-                  detail:
-                      openReconciliation?.reference ??
-                      '${_reconciliations.length} records available',
-                  color: openReconciliation?.status.color ?? AppColors.green,
-                  actionLabel: 'Open workspace',
-                  onTap: () => setState(
-                    () => _pettyCashSection = _PettyCashSection.reconciliations,
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: _PettyCashControlCard(
-                  icon: Icons.swap_horiz_rounded,
-                  title: 'Pocket transfers',
-                  status: '${_pocketTransfers.length} recorded',
-                  detail: latestTransfer == null
-                      ? 'No transfers yet'
-                      : '${latestTransfer.fromPocket} to ${latestTransfer.toPocket} · ${_money(latestTransfer.amount)}',
-                  color: AppColors.blue,
-                  actionLabel: 'Open history',
-                  onTap: () => setState(
-                    () => _financeLedgerPage = _FinanceLedgerPage.transfers,
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+  void _openFloatDetails() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => _ExpenseDialogShell(
+        title: 'Float details',
+        subtitle: 'Petty cash',
+        primaryLabel: 'Close',
+        showSecondaryAction: false,
+        onPrimary: () => Navigator.pop(dialogContext),
+        width: 480,
+        child: Column(
+          children: [
+            _ReadOnlyRow('Status', _float.status.label),
+            _ReadOnlyRow(
+              'Approved float',
+              _money(_settings.floatApprovedAmount),
+            ),
+            _ReadOnlyRow(
+              'Single expense limit',
+              _money(_settings.floatCeiling),
+            ),
+            _ReadOnlyRow('Top-up threshold', _money(_settings.floatThreshold)),
+            _ReadOnlyRow(
+              'Automatic approval',
+              _settings.autoApprovePettyCash
+                  ? 'Up to ${_money(_settings.autoApprovalLimit)}'
+                  : 'Off',
+            ),
+            if (_settings.momoWalletNumber.isNotEmpty)
+              _ReadOnlyRow('MoMo wallet', _settings.momoWalletNumber),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildFinancialFollowUpsTab() {
-    final records = _visibleFinancialFollowUps;
-    final open = _financialFollowUps
+    final byFunding = _financialFollowUps.where(
+      (item) =>
+          _followUpFundingFilter == 'All sources' ||
+          item.fundingLabel == _followUpFundingFilter,
+    );
+    final records =
+        byFunding
+            .where(
+              (item) =>
+                  _followUpStatusFilter == 'All statuses' ||
+                  item.status.label == _followUpStatusFilter,
+            )
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final open = byFunding
         .where((item) => item.status == _FollowUpStatus.open)
         .length;
-    final awaitingEvidence = _financialFollowUps
+    final awaitingEvidence = byFunding
         .where((item) => item.status == _FollowUpStatus.awaitingEvidence)
         .length;
-    final recoveries = _financialFollowUps
+    final recoveries = byFunding
         .where(
           (item) => item.type == _FollowUpType.staffRecovery && !item.isClosed,
         )
         .length;
-    final overdue = _financialFollowUps.where((item) => item.isOverdue).length;
+    final overdue = byFunding.where((item) => item.isOverdue).length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _SectionCard(
-          title: 'Financial follow-ups',
-          subtitle:
-              'Operational exceptions that need evidence, recovery, correction, or an administrator decision. These are not ordinary expense entries.',
+          title: 'Follow-up summary',
+          trailing: SizedBox(
+            width: 240,
+            child: DropdownButtonFormField<String>(
+              key: const ValueKey('follow-up-funding'),
+              value: _followUpFundingFilter,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Funding source'),
+              items: [
+                for (final source in [
+                  'All sources',
+                  ..._FundingSource.values.map((source) => source.label),
+                  'Unconfirmed',
+                ])
+                  DropdownMenuItem(value: source, child: Text(source)),
+              ],
+              onChanged: (value) => setState(
+                () => _followUpFundingFilter = value ?? 'All sources',
+              ),
+            ),
+          ),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final compact = constraints.maxWidth < 720;
@@ -3078,6 +3408,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               SizedBox(
                 width: 260,
                 child: DropdownButtonFormField<String>(
+                  key: const ValueKey('follow-up-status'),
                   value: _followUpStatusFilter,
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Status'),
@@ -3107,14 +3438,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 const _EmptyState(
                   icon: Icons.task_alt_outlined,
                   title: 'No financial follow-ups found',
-                  subtitle:
-                      'Change the filter or record a new operational exception.',
+                  subtitle: 'Try another funding source or status.',
                 )
               else
                 _TableShell(
                   columns: const [
                     'Reference',
                     'Type',
+                    'Funding source',
                     'Related to',
                     'Owner',
                     'Amount',
@@ -3131,6 +3462,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             onTap: () => _openFollowUpDetailDialog(item),
                           ),
                           Text(item.type.label),
+                          Text(item.fundingLabel),
                           Text(item.relatedReference),
                           Text(item.owner),
                           Text(_money(item.amount)),
@@ -3162,6 +3494,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final inProgress = _reconciliations
         .where((item) => item.status == _ReconciliationStatus.inProgress)
         .length;
+    final awaitingReview = _reconciliations
+        .where((item) => item.status == _ReconciliationStatus.awaitingReview)
+        .length;
     final varianceOpen = _reconciliations
         .where((item) => item.status == _ReconciliationStatus.varianceOpen)
         .length;
@@ -3179,21 +3514,21 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _SectionCard(
           title: 'Reconciliations',
           subtitle:
-              'Compare system pockets with counted cash and the MoMo wallet. Variances stay open until an administrator records a resolution.',
-          trailing: _canApproveFinance
-              ? FilledButton.icon(
+              'The custodian submits the count. The administrator who requested it confirms both balances.',
+          trailing: !_canApproveFinance
+              ? null
+              : FilledButton.icon(
                   onPressed: _openReconciliationRequestDialog,
                   icon: const Icon(Icons.add_task_outlined),
                   label: const Text('Request reconciliation'),
                   style: _primaryButtonStyle(),
-                )
-              : null,
+                ),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final compact = constraints.maxWidth < 720;
+              final compact = constraints.maxWidth < 900;
               final cardWidth = compact
                   ? constraints.maxWidth
-                  : (constraints.maxWidth - 36) / 4;
+                  : (constraints.maxWidth - 48) / 5;
               return Wrap(
                 spacing: 12,
                 runSpacing: 12,
@@ -3214,6 +3549,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       value: '$inProgress',
                       icon: Icons.inventory_2_outlined,
                       color: AppColors.blue,
+                    ),
+                  ),
+                  SizedBox(
+                    width: cardWidth,
+                    child: _ReconciliationMetric(
+                      label: 'Awaiting confirmation',
+                      value: '$awaitingReview',
+                      icon: Icons.fact_check_outlined,
+                      color: AppColors.amber,
                     ),
                   ),
                   SizedBox(
@@ -3391,15 +3735,20 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       return const Text('Not counted', style: TextStyle(color: _muted));
     }
     final variance = item.totalVariance;
-    if (variance == 0) {
-      return const Text(
-        'Matched',
-        style: TextStyle(color: AppColors.green, fontWeight: FontWeight.w800),
-      );
-    }
+    final mismatch =
+        variance == 0 &&
+        (item.actualCash != item.expectedCash ||
+            item.actualMomo != item.expectedMomo);
     return Text(
-      '${variance > 0 ? 'Over' : 'Short'} ${_money(variance.abs())}',
-      style: const TextStyle(color: AppColors.red, fontWeight: FontWeight.w800),
+      mismatch
+          ? 'Pocket balances differ'
+          : variance == 0
+          ? 'Matched'
+          : '${variance > 0 ? 'Over' : 'Short'} ${_money(variance.abs())}',
+      style: TextStyle(
+        color: variance == 0 && !mismatch ? AppColors.green : AppColors.red,
+        fontWeight: FontWeight.w800,
+      ),
     );
   }
 
@@ -3410,104 +3759,61 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     });
   }
 
-  Widget _buildReconciliationDetailPage(_ReconciliationRecord item) {
-    final hasCount =
-        item.status != _ReconciliationStatus.requested &&
-        item.status != _ReconciliationStatus.inProgress;
-    final hasVariance = hasCount && item.totalVariance != 0;
-    final matchingFollowUps = _financialFollowUps
-        .where((followUp) => followUp.relatedReference == item.reference)
-        .toList();
-    final linkedFollowUp = matchingFollowUps.isEmpty
-        ? null
-        : matchingFollowUps.first;
-
-    Widget metric(
-      String label,
-      String value, {
-      Color? valueColor,
-      IconData? icon,
-    }) {
-      return Container(
-        width: 214,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: _border),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, color: valueColor ?? _green, size: 20),
-              const SizedBox(height: 10),
-            ],
-            Text(
-              label.toUpperCase(),
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: .35,
-                color: _muted,
-              ),
-            ),
-            const SizedBox(height: 7),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: valueColor ?? _text,
-              ),
+  Widget _financeRecordCard({
+    required String title,
+    required String subtitle,
+    required List<Widget> actions,
+    required List<Widget> summary,
+    required List<Widget> details,
+  }) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 820),
+    child: _SectionCard(
+      title: title,
+      subtitle: subtitle,
+      trailing: actions.isEmpty
+          ? null
+          : Wrap(spacing: 8, runSpacing: 8, children: actions),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ...summary,
+          if (details.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            ExpansionTile(
+              title: const Text('More details'),
+              tilePadding: EdgeInsets.zero,
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              shape: const Border(top: BorderSide(color: _border)),
+              collapsedShape: const Border(top: BorderSide(color: _border)),
+              children: details,
             ),
           ],
-        ),
-      );
-    }
-
-    Widget timelineItem(
-      IconData icon,
-      String title,
-      String detail, {
-      Color color = _muted,
-      bool isLast = false,
-    }) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Column(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                child: Icon(icon, color: Colors.white, size: 17),
-              ),
-              if (!isLast) Container(width: 2, height: 36, color: _border),
-            ],
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(detail, style: const TextStyle(color: _muted)),
-                ],
-              ),
-            ),
-          ),
         ],
-      );
-    }
+      ),
+    ),
+  );
 
+  Widget _recordAmount(String label, Widget value) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label, style: const TextStyle(color: _muted)),
+      const SizedBox(height: 4),
+      DefaultTextStyle.merge(
+        style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+        child: value,
+      ),
+    ],
+  );
+
+  Widget _buildReconciliationDetailPage(_ReconciliationRecord item) {
+    final requested = item.status == _ReconciliationStatus.requested;
+    final counting = item.status == _ReconciliationStatus.inProgress;
+    final counted = !requested && !counting;
+    final isCustodian = _isCurrentUser(item.assignedToUserId);
+    final awaitingReview = item.status == _ReconciliationStatus.awaitingReview;
+    final linkedFollowUp = _financialFollowUps
+        .where((followUp) => followUp.relatedReference == item.reference)
+        .firstOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3521,212 +3827,166 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           }),
         ),
         const SizedBox(height: 12),
-        _SectionCard(
+        _financeRecordCard(
           title: 'Reconciliation ${item.reference}',
-          subtitle:
-              'Requested by ${item.requestedBy} for ${item.assignedTo} on ${_date(item.requestedAt)}.',
-          trailing: _StatusPill(
-            label: item.statusLabel,
-            color: item.status.color,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+          subtitle: requested
+              ? 'Requested by ${item.requestedBy} · ${_date(item.requestedAt)}'
+              : '${item.statusLabel} · ${item.assignedTo}',
+          actions: [
+            if (requested && isCustodian)
+              FilledButton(
+                onPressed: _startingReconciliation
+                    ? null
+                    : () => _startReconciliation(item),
+                style: _primaryButtonStyle(),
+                child: Text(
+                  _startingReconciliation ? 'Starting…' : 'Start count',
+                ),
+              ),
+            if (counting && isCustodian)
+              FilledButton(
+                onPressed: () => _openReconciliationConfirmationDialog(item),
+                style: _primaryButtonStyle(),
+                child: const Text('Confirm balances'),
+              ),
+            if (_isAssignedReview(item))
+              FilledButton(
+                onPressed: () => _reviewReconciliation(item),
+                style: _primaryButtonStyle(),
+                child: const Text('Confirm count'),
+              ),
+            if (_canApproveFinance &&
+                item.status == _ReconciliationStatus.varianceOpen)
+              FilledButton(
+                onPressed: () => _openVarianceClosureDialog(item),
+                style: _primaryButtonStyle(),
+                child: const Text('Close variance'),
+              ),
+            if (item.status == _ReconciliationStatus.confirmed &&
+                _canApproveFinance && item.serverId != null)
+              FilledButton.icon(
+                onPressed: () => _openReconciliationCloseDialog(item),
+                style: _primaryButtonStyle(),
+                icon: const Icon(Icons.lock_outline),
+                label: const Text('Close reconciliation'),
+              ),
+            if (linkedFollowUp != null)
+              OutlinedButton(
+                onPressed: () => _openFollowUpDetailDialog(linkedFollowUp),
+                child: Text('Open ${linkedFollowUp.reference}'),
+              ),
+          ],
+          summary: [
+            if (!isCustodian && !counted) ...[
+              Text(
+                item.assignedToUserId == null
+                    ? 'A custodian must be assigned before counting.'
+                    : requested
+                    ? 'Waiting for ${item.assignedTo} to start the count.'
+                    : 'Waiting for ${item.assignedTo} to confirm the balances.',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (requested) ...[
+              if (isCustodian) ...[
+                const Text('Assigned to', style: TextStyle(color: _muted)),
+                Text(
+                  item.assignedTo,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ],
+              if (item.reason.trim().isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('Reason', style: TextStyle(color: _muted)),
+                Text(item.reason),
+              ],
+            ] else ...[
               Wrap(
-                spacing: 14,
-                runSpacing: 14,
+                spacing: 36,
+                runSpacing: 12,
                 children: [
-                  metric(
-                    'Expected total',
-                    item.hasSnapshot
-                        ? _money(item.expectedTotal)
-                        : 'Not captured',
-                    icon: Icons.account_balance_wallet_outlined,
-                  ),
-                  metric(
-                    'Counted total',
-                    hasCount ? _money(item.actualTotal) : 'Awaiting count',
-                    icon: Icons.fact_check_outlined,
-                    valueColor: hasCount ? _green : _muted,
-                  ),
-                  metric(
-                    'Variance',
-                    hasCount
-                        ? item.totalVariance == 0
-                              ? 'Matched'
-                              : '${item.totalVariance > 0 ? 'Over' : 'Short'} ${_money(item.totalVariance.abs())}'
-                        : 'Not available',
-                    icon: Icons.balance_outlined,
-                    valueColor: !hasCount || item.totalVariance == 0
-                        ? _muted
-                        : AppColors.red,
-                  ),
-                  metric(
-                    'Assigned custodian',
-                    item.assignedTo,
-                    icon: Icons.person_outline_rounded,
-                  ),
+                  if (item.hasSnapshot)
+                    _recordAmount(
+                      'Expected total',
+                      Text(_money(item.expectedTotal)),
+                    ),
+                  if (counted) ...[
+                    _recordAmount(
+                      'Counted total',
+                      Text(_money(item.actualTotal)),
+                    ),
+                    _recordAmount(
+                      'Variance',
+                      _reconciliationVarianceCell(item),
+                    ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 22),
-              const Text(
-                'RECONCILIATION RECORD',
-                style: TextStyle(
-                  color: _muted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: .8,
-                ),
-              ),
-              const SizedBox(height: 4),
-              _ReadOnlyRow(
-                'Request reason',
-                item.reason.isEmpty ? 'Not provided' : item.reason,
-              ),
-              _ReadOnlyRow(
-                'System balance at count start',
-                item.hasSnapshot
-                    ? 'Cash ${_money(item.expectedCash!)} · MoMo ${_money(item.expectedMomo!)}'
-                    : 'Captured only when the custodian starts the count.',
-              ),
-              _ReadOnlyRow(
-                'Physical count',
-                hasCount
-                    ? 'Cash ${_money(item.actualCash!)} · MoMo ${_money(item.actualMomo!)}'
-                    : 'Not yet confirmed',
-              ),
-              _ReadOnlyRow(
-                'Evidence reference',
-                item.evidenceReference.trim().isEmpty
-                    ? 'No evidence reference attached'
-                    : item.evidenceReference,
-              ),
-              _ReadOnlyRow(
-                'Confirmation notes',
-                item.notes.trim().isEmpty
-                    ? 'No confirmation notes added'
-                    : item.notes,
-              ),
-              if (item.varianceResolution.isNotEmpty)
-                _ReadOnlyRow(
-                  'Variance resolution',
-                  _reconciliationResolutionLabel(item.varianceResolution),
-                ),
+              if (awaitingReview) ...[
+                const SizedBox(height: 14),
+                if (item.actualCash != null)
+                  _ReadOnlyRow('Cash counted', _money(item.actualCash!)),
+                if (item.actualMomo != null)
+                  _ReadOnlyRow('MoMo counted', _money(item.actualMomo!)),
+                if (!_isAssignedReview(item))
+                  Text('Waiting for ${item.requestedBy} to confirm the count.'),
+              ],
+              if (item.varianceResolution.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(_reconciliationResolutionLabel(item.varianceResolution)),
+              ],
             ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _SectionCard(
-          title: 'Timeline',
-          subtitle: 'A retained audit trail for this reconciliation record.',
-          child: Column(
-            children: [
-              timelineItem(
-                Icons.add_task_outlined,
-                'Reconciliation requested',
+          ],
+          details: [
+            if (!requested) ...[
+              if (item.reason.trim().isNotEmpty)
+                _ReadOnlyRow('Request reason', item.reason),
+              if (item.hasSnapshot)
+                _ReadOnlyRow(
+                  'Expected balances',
+                  'Cash ${_money(item.expectedCash!)} · MoMo ${_money(item.expectedMomo!)}',
+                ),
+              if (counted && item.actualCash != null && item.actualMomo != null)
+                _ReadOnlyRow(
+                  'Counted balances',
+                  'Cash ${_money(item.actualCash!)} · MoMo ${_money(item.actualMomo!)}',
+                ),
+              if (item.evidenceReference.trim().isNotEmpty)
+                _ReadOnlyRow('Evidence reference', item.evidenceReference),
+              if (item.notes.trim().isNotEmpty)
+                _ReadOnlyRow('Confirmation notes', item.notes),
+              const Divider(),
+              const Text(
+                'Timeline',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              _ReadOnlyRow(
+                'Requested',
                 '${item.requestedBy} · ${_date(item.requestedAt)}',
-                color: AppColors.amber,
-                isLast: item.startedAt == null,
               ),
               if (item.startedAt != null)
-                timelineItem(
-                  Icons.play_circle_outline_rounded,
+                _ReadOnlyRow(
                   'Count started',
                   '${item.startedBy ?? item.assignedTo} · ${_date(item.startedAt!)}',
-                  color: AppColors.blue,
-                  isLast: item.confirmedAt == null,
                 ),
               if (item.confirmedAt != null)
-                timelineItem(
-                  Icons.fact_check_outlined,
-                  'Balances confirmed',
+                _ReadOnlyRow(
+                  'Custodian confirmed',
                   '${item.confirmedBy ?? item.assignedTo} · ${_date(item.confirmedAt!)}',
-                  color: hasVariance ? AppColors.red : AppColors.green,
-                  isLast: item.varianceResolvedAt == null,
+                ),
+              if (item.reviewedAt != null)
+                _ReadOnlyRow(
+                  'Administrator confirmed',
+                  '${item.reviewedBy ?? item.requestedBy} · ${_date(item.reviewedAt!)}',
                 ),
               if (item.varianceResolvedAt != null)
-                timelineItem(
-                  Icons.task_alt_outlined,
-                  item.varianceResolution.isEmpty
-                      ? 'Reconciliation closed'
-                      : 'Variance resolved',
+                _ReadOnlyRow(
+                  item.varianceResolution.isEmpty ? 'Reconciliation closed' : 'Variance resolved',
                   '${item.varianceResolvedBy ?? 'Administrator'} · ${_date(item.varianceResolvedAt!)}',
-                  color: AppColors.green,
-                  isLast: true,
                 ),
             ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _SectionCard(
-          title: item.status == _ReconciliationStatus.varianceOpen
-              ? 'Variance action required'
-              : 'Next action',
-          subtitle: switch (item.status) {
-            _ReconciliationStatus.requested =>
-              'The assigned custodian should start the physical count when ready.',
-            _ReconciliationStatus.inProgress =>
-              'Record the counted Cash and MoMo amounts with supporting evidence.',
-            _ReconciliationStatus.varianceOpen =>
-              'An administrator must document how the variance will be handled.',
-            _ReconciliationStatus.varianceClosed =>
-              linkedFollowUp == null
-                  ? 'The reconciliation is closed.'
-                  : 'The reconciliation is closed. Its linked financial follow-up remains available for tracking.',
-            _ReconciliationStatus.confirmed =>
-              'The balances match. A school leader can close this reconciliation.',
-          },
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              if (item.status == _ReconciliationStatus.requested)
-                FilledButton.icon(
-                  onPressed: () => _startReconciliation(item),
-                  style: _primaryButtonStyle(),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('Start count'),
-                ),
-              if (item.status == _ReconciliationStatus.inProgress)
-                FilledButton.icon(
-                  onPressed: () => _openReconciliationConfirmationDialog(item),
-                  style: _primaryButtonStyle(),
-                  icon: const Icon(Icons.fact_check_outlined),
-                  label: const Text('Confirm balances'),
-                ),
-              if (item.status == _ReconciliationStatus.confirmed &&
-                  _canApproveFinance &&
-                  item.serverId != null)
-                FilledButton.icon(
-                  onPressed: () => _openReconciliationCloseDialog(item),
-                  style: _primaryButtonStyle(),
-                  icon: const Icon(Icons.lock_outline),
-                  label: const Text('Close reconciliation'),
-                ),
-              if (item.status == _ReconciliationStatus.varianceOpen &&
-                  _canApproveFinance)
-                FilledButton.icon(
-                  onPressed: () => _openVarianceClosureDialog(item),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.red,
-                    foregroundColor: Colors.white,
-                  ),
-                  icon: const Icon(Icons.rule_folder_outlined),
-                  label: const Text('Close variance'),
-                ),
-              if (linkedFollowUp != null)
-                OutlinedButton.icon(
-                  onPressed: () => setState(() {
-                    _selectedReconciliation = null;
-                    _financeLedgerPage = null;
-                    _tab = _ExpenseTab.pettyCash;
-                    _pettyCashSection = _PettyCashSection.followUps;
-                  }),
-                  icon: const Icon(Icons.account_tree_outlined),
-                  label: Text('Open ${linkedFollowUp.reference}'),
-                ),
-            ],
-          ),
+          ],
         ),
       ],
     );
@@ -4015,6 +4275,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildApprovalsTab() {
+    final advanceTasks = _requisitions.where(
+      (item) => _advanceTask(item) != null,
+    );
     final pendingRequisitions = _requisitions.where(
       (item) =>
           item.status == _RequisitionStatus.pending &&
@@ -4054,6 +4317,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         pendingExpenseReversals.isNotEmpty;
     if (!_canApproveFinance &&
         pendingRequisitions.isEmpty &&
+        advanceTasks.isEmpty &&
         !hasAssignedTopUpAction) {
       return const _SectionCard(
         title: 'Action queue',
@@ -4128,9 +4392,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       FilledButton(
                         onPressed: () => _approveRequisition(item),
                         style: _primaryButtonStyle(),
-                        child: const Text('Approve'),
+                        child: Text(
+                          item.isSchoolFundsAdvance
+                              ? 'Review advance'
+                              : 'Approve',
+                        ),
                       ),
                     ],
+                  ),
+                ),
+              for (final item in advanceTasks)
+                _ActionTile(
+                  icon: Icons.payments_outlined,
+                  iconColor: item.status.color,
+                  title: item.title,
+                  subtitle: [
+                    item.id,
+                    item.status.label,
+                    if (item.advanceChangeAmount != null)
+                      _money(item.advanceChangeAmount!),
+                  ].join(' · '),
+                  trailing: FilledButton(
+                    onPressed: () =>
+                        _openAdvanceAction(item, _advanceTask(item)!),
+                    child: Text(_advanceTask(item)!.label),
                   ),
                 ),
               for (final item in pendingTopUps)
@@ -4267,6 +4552,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   ),
                 ),
               if (pendingRequisitions.isEmpty &&
+                  advanceTasks.isEmpty &&
                   pendingTopUps.isEmpty &&
                   pendingDisbursements.isEmpty &&
                   pendingCorrections.isEmpty &&
@@ -4366,75 +4652,284 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildReportsTab() {
-    final reportCards = [
-      _ReportCardData(
-        icon: Icons.receipt_long_outlined,
-        title: 'Expense register',
-        subtitle:
-            'School and petty-cash expenses with amounts, receipts, refunds, and status.',
-        action: 'Open report',
-        actionKey: const ValueKey('open-expense-register-report'),
-        onPressed: () => _openFinanceReport(_FinanceReportType.expenses),
-      ),
-      _ReportCardData(
-        icon: Icons.balance_outlined,
-        title: 'Petty cash ledger',
-        subtitle:
-            'Top-ups, Cash/MoMo transfers, expenses, fees, reversals, and counts.',
-        action: 'Open report',
-        actionKey: const ValueKey('open-petty-cash-ledger-report'),
-        onPressed: () => _openFinanceReport(_FinanceReportType.pettyCash),
-      ),
-      _ReportCardData(
-        icon: Icons.rule_folder_outlined,
-        title: 'Approvals & exceptions',
-        subtitle:
-            'Approval decisions, emergency ratifications, variances, and open controls.',
-        action: 'Open report',
-        actionKey: const ValueKey('open-approvals-exceptions-report'),
-        onPressed: () => _openFinanceReport(_FinanceReportType.controls),
-      ),
-      _ReportCardData(
-        icon: Icons.currency_exchange_outlined,
-        title: 'Refunds & reversals',
-        subtitle:
-            'Returned money and approved or pending corrections linked to original expenses.',
-        action: 'Open report',
-        actionKey: const ValueKey('open-refunds-reversals-report'),
-        onPressed: () => _openFinanceReport(_FinanceReportType.corrections),
-      ),
-      _ReportCardData(
-        icon: Icons.picture_as_pdf_outlined,
-        title: 'Audit pack',
-        subtitle:
-            'One PDF containing all four current-term reports and generation details.',
-        action: 'Prepare pack',
-        actionKey: const ValueKey('open-finance-audit-pack'),
-        onPressed: () => _openFinanceReport(_FinanceReportType.auditPack),
-      ),
-    ];
+    final type = _financeReportType;
+    final auditPack = type == _FinanceReportType.auditPack;
+    final report = _financeReport(type);
+    final visibleReport = _filterFinanceReport(
+      report,
+      search: _financeReportSearch.text,
+      source: _financeReportSource,
+      status: _financeReportStatus,
+    );
+    final sections = auditPack
+        ? [
+            for (final section in _FinanceReportType.values)
+              if (section != _FinanceReportType.auditPack)
+                _financeReport(section),
+          ]
+        : [visibleReport];
+    final headers = auditPack
+        ? const ['Report', 'Records', 'Key total']
+        : visibleReport.headers;
+    final rows = auditPack
+        ? [
+            for (final section in sections)
+              [
+                section.title,
+                '${section.rows.length}',
+                '${section.totalLabel} · ${_reportMoney(section.totalValue)}',
+              ],
+          ]
+        : _financeReportDisplayRows(visibleReport);
+    const pageSize = 8;
+    final lastPage = rows.isEmpty ? 0 : (rows.length - 1) ~/ pageSize;
+    final page = _financeReportPage.clamp(0, lastPage);
+    final preview = rows.skip(page * pageSize).take(pageSize).toList();
+    final filtering =
+        _financeReportSearch.text.trim().isNotEmpty ||
+        _financeReportCategory != null ||
+        _financeReportSource != 'All sources' ||
+        _financeReportStatus != 'All statuses';
 
     return _SectionCard(
       title: 'Finance reports',
-      subtitle:
-          'Preview current-term records, download a CSV for Excel, or prepare the consolidated PDF audit pack.',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth > 900
-              ? (constraints.maxWidth - 16) / 2
-              : constraints.maxWidth;
-          return Wrap(
-            spacing: 16,
-            runSpacing: 16,
+      subtitle: 'Current academic term',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              for (final card in reportCards)
-                SizedBox(
-                  width: width,
-                  child: _ReportCard(data: card),
+              SizedBox(
+                width: 300,
+                child: DropdownButtonFormField<_FinanceReportType>(
+                  key: const ValueKey('finance-report-type'),
+                  value: type,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Report type'),
+                  items: [
+                    for (final option in _FinanceReportType.values)
+                      DropdownMenuItem(
+                        value: option,
+                        child: Text(option.label),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value == null || value == type) return;
+                    setState(() {
+                      _financeReportType = value;
+                      _financeReportSearch.clear();
+                      _financeReportSource = 'All sources';
+                      _financeReportCategory = null;
+                      _financeReportStatus = 'All statuses';
+                      _financeReportPage = 0;
+                    });
+                  },
+                ),
+              ),
+              FilledButton.icon(
+                key: const ValueKey('finance-download-report-pdf'),
+                onPressed: _financeReportPdfBusy
+                    ? null
+                    : () => _exportFinanceReportPdf(
+                        type,
+                        sections,
+                        forPrinting: false,
+                      ),
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                label: Text(
+                  _financeReportPdfBusy
+                      ? 'Preparing PDF…'
+                      : 'Generate PDF report',
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _downloadFinanceReportCsv(type, sections),
+                icon: const Icon(Icons.download_outlined),
+                label: const Text('Download CSV'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _financeReportPdfBusy
+                    ? null
+                    : () => _exportFinanceReportPdf(
+                        type,
+                        sections,
+                        forPrinting: true,
+                      ),
+                icon: const Icon(Icons.print_outlined),
+                label: const Text('Print report'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (auditPack)
+                Text('${sections.length} reports included')
+              else if (!filtering || type == _FinanceReportType.items)
+                Text(
+                  '${visibleReport.totalLabel} · ${_money(visibleReport.totalValue)}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              Text(
+                report.description,
+                style: const TextStyle(color: AppColors.muted),
+              ),
+              if (type == _FinanceReportType.corrections)
+                TextButton(
+                  onPressed: _openRefundRegister,
+                  child: const Text('Open refund register'),
                 ),
             ],
-          );
-        },
+          ),
+          if (!auditPack) ...[
+            const SizedBox(height: 12),
+            KeyedSubtree(
+              key: ValueKey(type),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  SizedBox(
+                    width: 300,
+                    child: TextField(
+                      key: const ValueKey('finance-report-search'),
+                      controller: _financeReportSearch,
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search_rounded),
+                        labelText: 'Filter report',
+                      ),
+                      onChanged: (_) => setState(() {
+                        _financeReportPage = 0;
+                      }),
+                    ),
+                  ),
+                  if (type == _FinanceReportType.items)
+                    SizedBox(
+                      width: 230,
+                      child: DropdownButtonFormField<String>(
+                        key: const ValueKey('finance-report-category'),
+                        value: _financeReportCategory ?? '',
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Category',
+                        ),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('All categories'),
+                          ),
+                          for (final category in {
+                            ..._purchaseCategories,
+                            for (final row in report.rows) row[3],
+                            if (_financeReportCategory != null)
+                              _financeReportCategory!,
+                          })
+                            DropdownMenuItem(
+                              value: category,
+                              child: Text(category),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _financeReportCategory = _nullableText(value);
+                          _financeReportPage = 0;
+                        }),
+                      ),
+                    ),
+                  if (type == _FinanceReportType.expenses) ...[
+                    SizedBox(
+                      width: 180,
+                      child: DropdownButtonFormField<String>(
+                        value: _financeReportSource,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Funding source',
+                        ),
+                        items: [
+                          for (final source in [
+                            'All sources',
+                            'School funds',
+                            'Petty cash',
+                          ])
+                            DropdownMenuItem(
+                              value: source,
+                              child: Text(source),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _financeReportSource = value ?? 'All sources';
+                          _financeReportPage = 0;
+                        }),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 210,
+                      child: DropdownButtonFormField<String>(
+                        value: _financeReportStatus,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Status'),
+                        items: [
+                          for (final status in [
+                            'All statuses',
+                            ..._expenses
+                                .map((item) => item.status.label)
+                                .toSet(),
+                          ])
+                            DropdownMenuItem(
+                              value: status,
+                              child: Text(status),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _financeReportStatus = value ?? 'All statuses';
+                          _financeReportPage = 0;
+                        }),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          if (preview.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                filtering
+                    ? 'No records match the current report filters.'
+                    : 'No records for this academic term.',
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            )
+          else ...[
+            _FinanceReportTable(
+              key: ValueKey('finance-report-table-$type'),
+              headers: headers,
+              rows: preview,
+            ),
+            if (!auditPack) ...[
+              const SizedBox(height: 12),
+              _LedgerPagination(
+                keyPrefix: 'finance-report',
+                page: page,
+                totalItems: rows.length,
+                pageSize: pageSize,
+                onPrevious: page == 0
+                    ? null
+                    : () => setState(() => _financeReportPage = page - 1),
+                onNext: page == lastPage
+                    ? null
+                    : () => setState(() => _financeReportPage = page + 1),
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }
@@ -4470,22 +4965,78 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               item.source.label,
               item.description,
               item.payee,
-              item.category,
+              item.purchase.items.isEmpty
+                  ? item.category
+                  : item.purchase.items
+                        .map(
+                          (line) => line.category.isEmpty
+                              ? item.category
+                              : line.category,
+                        )
+                        .toSet()
+                        .join(' / '),
               _reportMoney(item.amount),
               _reportMoney(item.momoFee),
               _reportMoney(item.refundedAmount),
               _reportMoney(item.accountingAmount),
               item.status.label,
               _requisitionReference(item.requisitionId) ?? 'Not linked',
-              item.receiptNumber.isEmpty ? 'Not provided' : item.receiptNumber,
+              item.purchase.receipts.isNotEmpty
+                  ? item.purchase.receipts
+                        .map((line) => line.receiptLabel)
+                        .join(' / ')
+                  : item.receiptSummary,
             ],
           )
           .toList(),
       totalLabel: 'Net recorded spend',
-      totalValue: _expenses.fold<double>(
-        0,
-        (total, item) => total + item.accountingAmount,
-      ),
+      totalValue: _netSpend(records),
+    );
+  }
+
+  _FinanceReportData _purchaseItemsReport() {
+    final records =
+        _expenses
+            .where((expense) => expense.status != _ExpenseStatus.reversed)
+            .toList()
+          ..sort((a, b) => b.transactionDate.compareTo(a.transactionDate));
+    final rows = <List<String>>[];
+    final itemCents = <List<String>, int>{};
+    for (final expense in records) {
+      for (final item in expense.purchase.items) {
+        final row = <String>[
+          _date(expense.transactionDate),
+          expense.expenseId,
+          expense.source.label,
+          item.category.isEmpty ? expense.category : item.category,
+          item.name,
+          item.quantity,
+          _reportMoney(item.unitCents / 100),
+          _reportMoney(item.cents / 100),
+        ];
+        rows.add(row);
+        itemCents[row] = item.cents;
+      }
+    }
+    return _FinanceReportData(
+      type: _FinanceReportType.items,
+      title: 'Purchase items',
+      description:
+          'Filter by category or item. Amounts are before refunds and fees. Reversed expenses are excluded.',
+      headers: const [
+        'Date',
+        'Expense ID',
+        'Source',
+        'Category',
+        'Item',
+        'Qty',
+        'Unit price',
+        'Item total',
+      ],
+      rows: rows,
+      totalLabel: 'Item total',
+      totalValue: itemCents.values.fold(0, (sum, cents) => sum + cents) / 100,
+      itemCents: itemCents,
     );
   }
 
@@ -4582,9 +5133,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     for (final item in _reconciliations) {
       lines.add(
         _FinanceReportLine(
-          date: item.confirmedAt ?? item.requestedAt,
+          date: item.reviewedAt ?? item.confirmedAt ?? item.requestedAt,
           cells: [
-            _date(item.confirmedAt ?? item.requestedAt),
+            _date(item.reviewedAt ?? item.confirmedAt ?? item.requestedAt),
             item.reference,
             'Reconciliation',
             'Cash and MoMo count',
@@ -4625,6 +5176,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   _FinanceReportData _controlsReport() {
     final lines = <_FinanceReportLine>[];
     for (final item in _requisitions) {
+      if (item.status == _RequisitionStatus.draft) continue;
       lines.add(
         _FinanceReportLine(
           date: item.decisionDate,
@@ -4664,7 +5216,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       (item) =>
           item.isEmergency ||
           item.varianceStatus != _VarianceStatus.none ||
-          item.receiptNumber.isEmpty ||
+          (item.receiptNumber.isEmpty && item.purchase.receipts.isEmpty) ||
           item.reversal != null,
     )) {
       final isVariance = item.varianceStatus != _VarianceStatus.none;
@@ -4748,7 +5300,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   _FinanceReportData _correctionsReport() {
     final lines = <_FinanceReportLine>[];
-    for (final item in _refunds) {
+    final termRefunds = _refunds.where(
+      (refund) =>
+          refund.academicTermId == null ||
+          refund.academicTermId == _academicTermId,
+    );
+    for (final item in termRefunds) {
       lines.add(
         _FinanceReportLine(
           date: item.receivedDate,
@@ -4761,11 +5318,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             'Received',
             item.destination,
             '${item.paymentMethod}${item.reference.isEmpty ? '' : ' / ${item.reference}'}',
+            item.reason,
           ],
         ),
       );
     }
-    for (final item in _expenseReversals) {
+    for (final item in _expenseReversals.where(
+      (reversal) =>
+          reversal.academicTermId == null ||
+          reversal.academicTermId == _academicTermId,
+    )) {
       lines.add(
         _FinanceReportLine(
           date: item.decidedAt ?? item.requestedAt,
@@ -4777,6 +5339,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             _reportMoney(item.amount),
             item.status.label,
             item.approver,
+            '—',
             '${item.reasonLabel}${item.notes.isEmpty ? '' : ' / ${item.notes}'}',
           ],
         ),
@@ -4796,11 +5359,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         'Amount',
         'Status',
         'Destination / approver',
-        'Reference / reason',
+        'Payment / reference',
+        'Reason',
       ],
       rows: lines.map((line) => line.cells).toList(),
       totalLabel: 'Refunds received',
-      totalValue: _refunds.fold<double>(
+      totalValue: termRefunds.fold<double>(
         0,
         (total, item) => total + item.amount,
       ),
@@ -4816,234 +5380,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   _FinanceReportData _financeReport(_FinanceReportType type) => switch (type) {
     _FinanceReportType.expenses => _expenseRegisterReport(),
+    _FinanceReportType.items => _purchaseItemsReport(),
     _FinanceReportType.pettyCash => _pettyCashLedgerReport(),
     _FinanceReportType.controls => _controlsReport(),
     _FinanceReportType.corrections => _correctionsReport(),
     _FinanceReportType.auditPack => _FinanceReportData.auditPack(),
   };
-
-  void _openFinanceReport(_FinanceReportType type) {
-    final report = _financeReport(type);
-    final auditReports = type == _FinanceReportType.auditPack
-        ? [
-            _expenseRegisterReport(),
-            _pettyCashLedgerReport(),
-            _controlsReport(),
-            _correctionsReport(),
-          ]
-        : const <_FinanceReportData>[];
-    var search = '';
-    var source = 'All sources';
-    var status = 'All statuses';
-    var visibleReport = report;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) {
-          visibleReport = _filterFinanceReport(
-            report,
-            search: search,
-            source: source,
-            status: status,
-          );
-          final preview = _financeReportDisplayRows(
-            visibleReport,
-          ).take(8).toList();
-          final previewHeaders = type == _FinanceReportType.auditPack
-              ? const ['Report', 'Records', 'Key total']
-              : visibleReport.headers;
-          final previewRows = type == _FinanceReportType.auditPack
-              ? auditReports
-                    .map(
-                      (item) => [
-                        item.title,
-                        '${item.rows.length}',
-                        '${item.totalLabel}: ${_reportMoney(item.totalValue)}',
-                      ],
-                    )
-                    .toList()
-              : preview;
-          return _ExpenseDialogShell(
-            title: report.title,
-            subtitle: type == _FinanceReportType.auditPack
-                ? 'Current academic term · PDF plus CSV workbook data'
-                : 'Current academic term · CSV opens in Excel',
-            width: 920,
-            secondaryLabel: 'Close',
-            primaryLabel: type == _FinanceReportType.auditPack
-                ? 'Download PDF'
-                : 'Download CSV',
-            persistentActions: [
-              if (type == _FinanceReportType.corrections)
-                TextButton.icon(
-                  onPressed: () {
-                    Navigator.pop(dialogContext);
-                    _openRefundRegister();
-                  },
-                  icon: const Icon(Icons.receipt_long_outlined),
-                  label: const Text('Open refund register'),
-                ),
-              if (type == _FinanceReportType.auditPack)
-                TextButton.icon(
-                  onPressed: () => _downloadAuditCsv(auditReports),
-                  icon: const Icon(Icons.table_view_outlined),
-                  label: const Text('Download CSV'),
-                ),
-            ],
-            onPrimary: () {
-              if (type == _FinanceReportType.auditPack) {
-                _downloadAuditPack(auditReports);
-              } else {
-                _downloadFinanceReportCsv(visibleReport);
-              }
-            },
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _DialogSummary(
-                  title: type == _FinanceReportType.auditPack
-                      ? 'Reports included'
-                      : report.totalLabel,
-                  value: type == _FinanceReportType.auditPack
-                      ? '${auditReports.length}'
-                      : _money(report.totalValue),
-                  subtitle: type == _FinanceReportType.auditPack
-                      ? '${auditReports.fold<int>(0, (total, item) => total + item.rows.length)} records across the current term'
-                      : '${visibleReport.rows.length} ${visibleReport.rows.length == 1 ? 'record' : 'records'} · ${report.description}',
-                  color: AppColors.green,
-                ),
-                if (type != _FinanceReportType.auditPack) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey('finance-report-search'),
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search_rounded),
-                      labelText: 'Filter report',
-                      hintText:
-                          'Search any reference, person, category, or status',
-                    ),
-                    onChanged: (value) => setDialogState(() => search = value),
-                  ),
-                  if (type == _FinanceReportType.expenses) ...[
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            value: source,
-                            decoration: const InputDecoration(
-                              labelText: 'Funding source',
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: 'All sources',
-                                child: Text('All sources'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'School funds',
-                                child: Text('School funds'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'Petty cash',
-                                child: Text('Petty cash'),
-                              ),
-                            ],
-                            onChanged: (value) => setDialogState(
-                              () => source = value ?? 'All sources',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            value: status,
-                            decoration: const InputDecoration(
-                              labelText: 'Status',
-                            ),
-                            items: [
-                              const DropdownMenuItem(
-                                value: 'All statuses',
-                                child: Text('All statuses'),
-                              ),
-                              ..._expenses
-                                  .map((item) => item.status.label)
-                                  .toSet()
-                                  .map(
-                                    (value) => DropdownMenuItem(
-                                      value: value,
-                                      child: Text(value),
-                                    ),
-                                  ),
-                            ],
-                            onChanged: (value) => setDialogState(
-                              () => status = value ?? 'All statuses',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-                const SizedBox(height: 14),
-                _FormSection(
-                  title: 'Preview',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (previewRows.isEmpty)
-                        const Text(
-                          'No records match the current report filters.',
-                          style: TextStyle(color: AppColors.muted),
-                        )
-                      else
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: DataTable(
-                            columns: previewHeaders
-                                .map(
-                                  (header) => DataColumn(label: Text(header)),
-                                )
-                                .toList(),
-                            rows: previewRows
-                                .map(
-                                  (row) => DataRow(
-                                    cells: row
-                                        .map(
-                                          (cell) => DataCell(
-                                            SizedBox(
-                                              width: 150,
-                                              child: Text(
-                                                cell,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                  ),
-                                )
-                                .toList(),
-                          ),
-                        ),
-                      if (type != _FinanceReportType.auditPack &&
-                          visibleReport.rows.length > preview.length) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          'Previewing ${preview.length} of ${visibleReport.rows.length} matching records. The download includes every match.',
-                          style: const TextStyle(color: AppColors.muted),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
 
   _FinanceReportData _filterFinanceReport(
     _FinanceReportData report, {
@@ -5058,6 +5400,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           !row.any((cell) => cell.toLowerCase().contains(query))) {
         return false;
       }
+      if (report.type == _FinanceReportType.items &&
+          _financeReportCategory != null &&
+          row[3] != _financeReportCategory) {
+        return false;
+      }
       if (report.type == _FinanceReportType.expenses) {
         if (source != 'All sources' && row[2] != source) return false;
         if (status != 'All statuses' && row[10] != status) return false;
@@ -5067,68 +5414,91 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return report.copyWithRows(rows);
   }
 
-  Future<void> _downloadFinanceReportCsv(_FinanceReportData report) async {
-    final exporter = widget.financeCsvDownloader ?? exportFinanceCsv;
-    final downloaded = await exporter(
-      _financeReportFileName(report.type, 'csv'),
-      _financeReportCsv(report),
-    );
-    if (!mounted) return;
-    _snack(
-      downloaded
-          ? '${report.title} downloaded.'
-          : 'CSV downloads are available in the web application.',
-    );
-  }
-
-  Future<void> _downloadAuditCsv(List<_FinanceReportData> reports) async {
-    final exporter = widget.financeCsvDownloader ?? exportFinanceCsv;
+  Future<void> _downloadFinanceReportCsv(
+    _FinanceReportType type,
+    List<_FinanceReportData> reports,
+  ) async {
+    final fileName = _financeReportFileName(type, 'csv');
     final contents = reports.map(_financeReportCsv).join('\r\n\r\n');
-    final downloaded = await exporter(
-      _financeReportFileName(_FinanceReportType.auditPack, 'csv'),
-      contents,
-    );
-    if (!mounted) return;
-    _snack(
-      downloaded
-          ? 'Audit pack CSV downloaded.'
-          : 'CSV downloads are available in the web application.',
-    );
+    try {
+      final exporter = widget.financeCsvDownloader;
+      final downloaded = exporter != null || kIsWeb
+          ? await (exporter ?? exportFinanceCsv)(fileName, contents)
+          : await picker.FilePicker.saveFile(
+                  fileName: fileName,
+                  type: picker.FileType.custom,
+                  allowedExtensions: const ['csv'],
+                  bytes: Uint8List.fromList(utf8.encode('\uFEFF$contents')),
+                ) !=
+                null;
+      if (downloaded && mounted) _snack('${type.label} downloaded.');
+    } catch (_) {
+      if (mounted) _snack('The CSV report could not be downloaded.');
+    }
   }
 
-  Future<void> _downloadAuditPack(List<_FinanceReportData> reports) async {
+  Future<void> _exportFinanceReportPdf(
+    _FinanceReportType type,
+    List<_FinanceReportData> reports, {
+    required bool forPrinting,
+  }) async {
+    if (_financeReportPdfBusy) return;
+    setState(() => _financeReportPdfBusy = true);
     try {
       final bytes = await buildFinanceAuditPackPdf(
+        title: type == _FinanceReportType.auditPack
+            ? 'Finance audit pack'
+            : type.label,
         schoolId: widget.customSchoolId,
         termLabel: 'Academic term ${_academicTermId ?? 'not set'}',
         generatedBy: (widget.recordedBy ?? '').trim().isEmpty
             ? 'Signed-in finance user'
             : widget.recordedBy!.trim(),
         generatedAt: DateTime.now(),
-        sections: reports
-            .map(
-              (item) => FinanceAuditSection(
-                title: item.title,
-                headers: item.headers,
-                rows: _financeReportDisplayRows(item),
-              ),
-            )
-            .toList(),
-      );
-      final downloader = widget.financePdfDownloader ?? downloadReportPdf;
-      final downloaded = await downloader(
-        _financeReportFileName(_FinanceReportType.auditPack, 'pdf'),
-        bytes,
+        sections: [
+          for (final item in reports)
+            FinanceAuditSection(
+              title: item.title,
+              headers: item.headers,
+              rows: _financeReportDisplayRows(item),
+            ),
+        ],
       );
       if (!mounted) return;
-      _snack(
-        downloaded
-            ? 'Finance audit pack downloaded.'
-            : 'PDF downloads are available in the web application.',
-      );
+      final fileName = _financeReportFileName(type, 'pdf');
+      if (forPrinting) {
+        await Printing.layoutPdf(name: fileName, onLayout: (_) => bytes);
+      } else if (await _saveFinancePdf(fileName, bytes) && mounted) {
+        _snack('${type.label} PDF downloaded.');
+      }
     } catch (_) {
-      if (mounted) _snack('The finance audit pack could not be prepared.');
+      if (mounted) {
+        _snack(
+          forPrinting
+              ? 'The report could not be opened for printing.'
+              : 'The PDF report could not be downloaded.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _financeReportPdfBusy = false);
     }
+  }
+
+  Future<bool> _saveFinancePdf(String fileName, Uint8List bytes) async {
+    final downloader = widget.financePdfDownloader;
+    if (downloader != null || kIsWeb) {
+      if (!await (downloader ?? downloadReportPdf)(fileName, bytes)) {
+        throw StateError('Could not download PDF.');
+      }
+      return true;
+    }
+    return await picker.FilePicker.saveFile(
+          fileName: fileName,
+          type: picker.FileType.custom,
+          allowedExtensions: const ['pdf'],
+          bytes: bytes,
+        ) !=
+        null;
   }
 
   String _financeReportCsv(_FinanceReportData report) {
@@ -5190,31 +5560,48 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     await _loadRefundRegister();
   }
 
+  Future<List<dynamic>> _loadFinanceTransactions({int? termId}) =>
+      _loadFinancePages('transactions', {
+        if (termId != null) ...{
+          'academicTermId': '$termId',
+          'includeSchoolExpenseHistory': 'true',
+        },
+      });
+
+  Future<List<dynamic>> _loadFinancePages(
+    String resource,
+    Map<String, String> filters,
+  ) async {
+    const pageSize = 200;
+    final records = <dynamic>[];
+    var page = 0;
+    var totalPages = 1;
+    do {
+      final response = await _financeApi.get(
+        '/api/schools/${widget.customSchoolId}/finance/$resource',
+        query: {...filters, 'page': '$page', 'size': '$pageSize'},
+      );
+      final pageItems = _pageContent(response);
+      records.addAll(pageItems);
+      final reportedPages = _asInt(_asMap(response)['totalPages']);
+      totalPages = reportedPages > 0
+          ? reportedPages
+          : pageItems.length < pageSize
+          ? page + 1
+          : page + 2;
+      page += 1;
+    } while (page < totalPages);
+    return records;
+  }
+
   Future<void> _loadRefundRegister() async {
     try {
-      const pageSize = 200;
-      final transactions = <dynamic>[];
-      var page = 0;
-      var totalPages = 1;
-      do {
-        final response = await _financeApi.get(
-          '/api/schools/${widget.customSchoolId}/finance/transactions',
-          query: {'page': '$page', 'size': '$pageSize'},
-        );
-        final pageItems = _pageContent(response);
-        transactions.addAll(pageItems);
-        final responseMap = _asMap(response);
-        final reportedPages = _asInt(responseMap['totalPages']);
-        totalPages = reportedPages > 0
-            ? reportedPages
-            : pageItems.length < pageSize
-            ? page + 1
-            : page + 2;
-        page += 1;
-      } while (page < totalPages);
+      final transactions = await _loadFinanceTransactions();
       if (!mounted) return;
       setState(() {
-        _parseRefundRegister({'content': transactions});
+        final records = _parseExpenseTransactions(transactions);
+        _refundExpenseHistory = records.expenses;
+        _refunds = records.refunds;
         _isLoadingRefundRegister = false;
         _refundRegisterError = null;
       });
@@ -5331,8 +5718,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 TextButton.icon(
                   onPressed: () => setState(() {
                     _financeLedgerPage = null;
-                    _tab = _ExpenseTab.pettyCash;
-                    _pettyCashSection = _PettyCashSection.followUps;
+                    _tab = _ExpenseTab.followUps;
+                    _followUpFundingFilter = 'All sources';
                     _followUpStatusFilter = 'Open';
                   }),
                   icon: const Icon(Icons.schedule_outlined),
@@ -5415,7 +5802,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _expenseListTile(_ExpenseRecord item) {
-    final requisitionReference = _requisitionReference(item.requisitionId);
     final sourceLabel = switch (item.source) {
       _ExpenseSource.direct => 'School funds',
       _ExpenseSource.pettyCash =>
@@ -5432,13 +5818,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           : AppColors.blue,
       title: item.description,
       subtitle:
-          '$sourceLabel · ${item.category} · ${item.payee}${requisitionReference == null ? '' : ' · $requisitionReference'} · ${_date(item.transactionDate)}',
+          '$sourceLabel · ${item.category} · ${item.payee} · ${_date(item.transactionDate)}',
       trailing: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            _money(item.netAmount),
+            _money(item.accountingAmount),
             style: const TextStyle(fontWeight: FontWeight.w800, color: _text),
           ),
           const SizedBox(height: 4),
@@ -5503,21 +5889,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<void> _openTopUpApprovalReviewDialog(_TopUpRequest item) async {
-    List<_TopUpEvent> events = const [];
-    try {
-      events = await _fetchTopUpEvents(item);
-    } catch (_) {}
-    if (!mounted) return;
-
-    String? requestNote;
-    for (final event in events) {
-      if (event.type.toUpperCase() == 'REQUESTED' &&
-          (event.note?.trim().isNotEmpty ?? false)) {
-        requestNote = event.note!.trim();
-        break;
-      }
-    }
-
     if (!_canApproveFinance || widget.currentUserId != item.approverUserId) {
       await _showBlockingNotice(
         title: 'Assigned approver only',
@@ -5545,6 +5916,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     final currentFloat = _cashBalance + _momoBalance;
     final projectedFloat = currentFloat + item.requestedAmount;
+    final events = _fetchTopUpEvents(item);
     final approvedFloat = _settings.floatApprovedAmount;
     final formKey = GlobalKey<FormState>();
     int? disburserId;
@@ -5618,12 +5990,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Text(
-                        requestNote ?? 'No request reason was provided.',
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      FutureBuilder<List<_TopUpEvent>>(
+                        future: events,
+                        builder: (context, snapshot) {
+                          final note = snapshot.data
+                              ?.where(
+                                (event) =>
+                                    event.type.toUpperCase() == 'REQUESTED',
+                              )
+                              .map((event) => event.note?.trim())
+                              .whereType<String>()
+                              .where((note) => note.isNotEmpty)
+                              .firstOrNull;
+                          return Text(
+                            snapshot.connectionState != ConnectionState.done
+                                ? 'Loading request reason…'
+                                : snapshot.hasError
+                                ? 'Could not load the request reason.'
+                                : note ?? 'No request reason was provided.',
+                            style: const TextStyle(
+                              color: AppColors.text,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -5643,6 +6033,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   child: Column(
                     children: [
                       DropdownButtonFormField<int>(
+                        isExpanded: true,
                         key: const ValueKey('top-up-approval-disburser'),
                         value: disburserId,
                         decoration: const InputDecoration(
@@ -5654,10 +6045,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 value: actor.id,
                                 child: Text(
                                   '${actor.name} · ${displayRoleName(actor.role)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             )
                             .toList(),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) => value == null
                             ? 'Select the person who will disburse the funds.'
                             : null,
@@ -5670,6 +6064,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         minLines: 2,
                         maxLines: 3,
                         onChanged: (value) => approvalNote = value,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) =>
                             value == null || value.trim().isEmpty
                             ? 'Add an approval note.'
@@ -5704,55 +6099,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Widget _buildTopUpDetailPage(_TopUpRequest item) {
-    final needsAction =
-        item.status == _TopUpStatus.pending ||
-        item.status == _TopUpStatus.approved ||
-        item.status == _TopUpStatus.disbursed ||
-        item.status == _TopUpStatus.disputed ||
-        item.status == _TopUpStatus.corrected;
-    _TopUpEvent? requestEvent;
-    for (final event in _selectedTopUpEvents) {
-      if (event.type.toUpperCase() == 'REQUESTED') {
-        requestEvent = event;
-        break;
-      }
-    }
-
-    Widget metric(String label, String value, {Color? valueColor}) {
-      return Container(
-        width: 220,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: _border),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              label.toUpperCase(),
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: _muted,
-                letterSpacing: .3,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: valueColor ?? _text,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
+    final waitingFor = switch (item.status) {
+      _TopUpStatus.pending => item.approver,
+      _TopUpStatus.approved => item.disburser,
+      _ => null,
+    };
+    final requestNote = _selectedTopUpEvents
+        .where((event) => event.type.toUpperCase() == 'REQUESTED')
+        .firstOrNull
+        ?.note;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -5765,205 +6120,99 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           }),
         ),
         const SizedBox(height: 12),
-        _SectionCard(
-          title: item.requestId,
-          subtitle:
-              'Top-up request · Submitted by ${item.requester} on ${_date(item.requestedAt)}',
-          trailing: _StatusPill(
-            label: item.status.label,
-            color: item.status.color,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 14,
-                runSpacing: 14,
-                children: [
-                  metric('Requested', _money(item.requestedAmount)),
-                  metric(
-                    'Approved',
-                    item.approvedAmount == null
-                        ? 'Not approved'
-                        : _money(item.approvedAmount!),
-                    valueColor: item.approvedAmount == null ? _muted : null,
-                  ),
-                  metric(
+        _financeRecordCard(
+          title: 'Top-up ${item.requestId}',
+          subtitle: [
+            item.status.label,
+            item.requester,
+            if (waitingFor != null && waitingFor.trim().isNotEmpty)
+              'Waiting for $waitingFor',
+          ].join(' · '),
+          actions: _topUpActions(item),
+          summary: [
+            Wrap(
+              spacing: 36,
+              runSpacing: 12,
+              children: [
+                _recordAmount('Requested', Text(_money(item.requestedAmount))),
+                if (item.approvedAmount != null)
+                  _recordAmount('Approved', Text(_money(item.approvedAmount!))),
+                if (item.actualReceived != null)
+                  _recordAmount(
                     'Actual received',
-                    item.actualReceived == null
-                        ? 'Not recorded'
-                        : _money(item.actualReceived!),
-                    valueColor: item.actualReceived == null ? _muted : _green,
+                    Text(_money(item.actualReceived!)),
                   ),
-                  metric('Expenses in cycle', '${item.expensesCount}'),
-                ],
-              ),
-              const SizedBox(height: 22),
-              const Text(
-                'REQUEST DETAILS',
-                style: TextStyle(
-                  color: _muted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: .8,
-                ),
-              ),
-              const SizedBox(height: 4),
-              _ReadOnlyRow('Status', item.status.label),
-              _ReadOnlyRow('Requested on', _date(item.requestedAt)),
-              _ReadOnlyRow('Requester', item.requester),
-              _ReadOnlyRow('Approver', item.approver ?? 'Not selected'),
-              _ReadOnlyRow('Disburser', item.disburser ?? 'Not selected'),
-              _ReadOnlyRow(
-                'Approved amount',
-                item.approvedAmount == null
-                    ? 'Not approved'
-                    : _money(item.approvedAmount!),
-              ),
-              if (item.approvedAt != null)
-                _ReadOnlyRow('Approved on', _date(item.approvedAt!)),
-              if (item.actualReceived != null)
-                _ReadOnlyRow('Actual received', _money(item.actualReceived!)),
-              if (item.cashAmount != null)
-                _ReadOnlyRow('Cash allocation', _money(item.cashAmount!)),
-              if (item.momoAmount != null)
-                _ReadOnlyRow('MoMo allocation', _money(item.momoAmount!)),
-              if (item.momoWalletNumber != null)
-                _ReadOnlyRow('MoMo wallet', item.momoWalletNumber!),
-              if (item.confirmedAt != null)
-                _ReadOnlyRow('Confirmed on', _date(item.confirmedAt!)),
-              if (requestEvent?.note?.trim().isNotEmpty ?? false) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF5F8FC),
-                    border: Border.all(color: const Color(0xFFDCE5F2)),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'REQUEST NOTE',
-                        style: TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: .6,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        requestEvent!.note!.trim(),
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ],
+            ),
+            if (item.cashAmount != null || item.momoAmount != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                [
+                  if (item.cashAmount != null)
+                    'Cash ${_money(item.cashAmount!)}',
+                  if (item.momoAmount != null)
+                    'MoMo ${_money(item.momoAmount!)}',
+                ].join(' · '),
+              ),
             ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _TopUpWorkflowGuide(status: item.status),
-        const SizedBox(height: 18),
-        _SectionCard(
-          title: 'Approval & disbursement history',
-          subtitle:
-              'Permanent record of approvals, handoffs, notes, and fund allocations.',
-          child: _selectedTopUpEvents.isEmpty
-              ? const Text(
-                  'Timeline is loading or no events have been recorded.',
-                  style: TextStyle(color: _muted),
-                )
-              : Column(
-                  children: _selectedTopUpEvents
-                      .map(
-                        (event) => ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(
-                            Icons.check_circle_outline,
-                            color: _green,
-                          ),
-                          title: Text(
-                            event.type.replaceAll('_', ' '),
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                          subtitle: Text(
-                            [
-                              event.actor,
-                              if (event.type.toUpperCase() == 'REQUESTED')
-                                'Requested ${_money(item.requestedAmount)}',
-                              if (event.type.toUpperCase() == 'APPROVED' &&
-                                  item.approvedAmount != null)
-                                'Approved ${_money(item.approvedAmount!)}',
-                              if (event.note != null) event.note!,
-                              if (event.cash != null)
-                                'Cash ${_money(event.cash!)}',
-                              if (event.momo != null)
-                                'MoMo ${_money(event.momo!)}',
-                              if (event.wallet != null) event.wallet!,
-                              if (event.reference != null) event.reference!,
-                            ].join(' · '),
-                          ),
-                          trailing: Text(
-                            _dateTime(event.at),
-                            style: const TextStyle(color: _muted),
-                          ),
-                        ),
-                      )
-                      .toList(),
+            if (requestNote != null && requestNote.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(requestNote),
+            ],
+          ],
+          details: [
+            _ReadOnlyRow('Requested on', _date(item.requestedAt)),
+            if (item.approver != null) _ReadOnlyRow('Approver', item.approver!),
+            if (item.approvedAt != null)
+              _ReadOnlyRow('Approved on', _date(item.approvedAt!)),
+            if (item.disburser != null)
+              _ReadOnlyRow('Disburser', item.disburser!),
+            if (item.receiver != null) _ReadOnlyRow('Receiver', item.receiver!),
+            if (item.momoWalletNumber != null)
+              _ReadOnlyRow('MoMo wallet', item.momoWalletNumber!),
+            if (item.confirmedAt != null)
+              _ReadOnlyRow('Confirmed on', _date(item.confirmedAt!)),
+            _ReadOnlyRow('Expenses in cycle', '${item.expensesCount}'),
+            if (_selectedTopUpEvents.isNotEmpty) ...[
+              const Divider(),
+              const Text(
+                'Approval & disbursement history',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              for (final event in _selectedTopUpEvents)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(event.type.replaceAll('_', ' ')),
+                  subtitle: Text(
+                    [
+                      event.actor,
+                      _dateTime(event.at),
+                      if (event.note != null) event.note!,
+                      if (event.cash != null) 'Cash ${_money(event.cash!)}',
+                      if (event.momo != null) 'MoMo ${_money(event.momo!)}',
+                      if (event.wallet != null) event.wallet!,
+                      if (event.reference != null) event.reference!,
+                    ].join(' · '),
+                  ),
                 ),
-        ),
-        const SizedBox(height: 18),
-        _SectionCard(
-          title: 'Cycle transactions',
-          subtitle:
-              'Expenses included when this replenishment request was prepared.',
-          child: item.transactions.isEmpty
-              ? const _EmptyState(
-                  icon: Icons.receipt_long_outlined,
-                  title: 'No cycle transactions attached',
-                  subtitle:
-                      'Expenses added after a top-up request remain in the next cycle.',
-                )
-              : _TableShell(
-                  columns: const ['Transaction', 'Category', 'Date', 'Amount'],
-                  rows: item.transactions
-                      .map(
-                        (transaction) => [
-                          _MainCell(
-                            title: transaction.description,
-                            subtitle: transaction.transactionId,
-                          ),
-                          Text(transaction.category),
-                          Text(_date(transaction.date)),
-                          Text(
-                            _money(transaction.amount),
-                            style: const TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                        ],
-                      )
-                      .toList(),
+            ],
+            if (item.transactions.isNotEmpty) ...[
+              const Divider(),
+              const Text(
+                'Cycle transactions',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              for (final transaction in item.transactions)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(transaction.description),
+                  subtitle: Text(
+                    '${transaction.transactionId} · ${transaction.category} · ${_date(transaction.date)}',
+                  ),
+                  trailing: Text(_money(transaction.amount)),
                 ),
-        ),
-        const SizedBox(height: 18),
-        _SectionCard(
-          title: needsAction ? 'Next action' : 'Workflow complete',
-          subtitle: needsAction
-              ? 'Use the actions below to move this request to its next controlled state.'
-              : 'This top-up request is retained as a read-only financial record.',
-          child: needsAction
-              ? Wrap(spacing: 10, runSpacing: 10, children: _topUpActions(item))
-              : const Text(
-                  'No further action is required for this top-up request.',
-                  style: TextStyle(color: _muted),
-                ),
+            ],
+          ],
         ),
       ],
     );
@@ -5999,23 +6248,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               child: const Text('Approve'),
             ),
           ],
-          if (!isRequester && !isApprover)
-            const _InlineNotice(
-              icon: Icons.lock_outline,
-              color: AppColors.amber,
-              text:
-                  'This request is awaiting action from its assigned approver.',
-            ),
         ];
       case _TopUpStatus.approved:
         return [
-          if (!isDisburser)
-            _InlineNotice(
-              icon: Icons.schedule_outlined,
-              color: AppColors.blue,
-              text:
-                  'Approved. Awaiting disbursement by ${item.disburser ?? 'the assigned disburser'}.',
-            ),
           if (isApprover)
             OutlinedButton(
               onPressed: () => _topUpNoteAction(
@@ -6058,13 +6293,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               style: _primaryButtonStyle(),
               child: const Text('Confirm received'),
             ),
-          if (!isRequester)
-            const _InlineNotice(
-              icon: Icons.hourglass_top,
-              color: AppColors.amber,
-              text:
-                  'Waiting for the named receiver to confirm or report a problem.',
-            ),
         ];
       case _TopUpStatus.disputed:
         return [
@@ -6105,12 +6333,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               style: _primaryButtonStyle(),
               child: const Text('Confirm corrected funds'),
             ),
-          if (!isRequester)
-            const _InlineNotice(
-              icon: Icons.hourglass_top,
-              color: AppColors.amber,
-              text: 'Correction recorded. Waiting for the named receiver.',
-            ),
         ];
       case _TopUpStatus.queried:
       case _TopUpStatus.declined:
@@ -6118,9 +6340,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       case _TopUpStatus.approvalRevoked:
       case _TopUpStatus.confirmed:
       case _TopUpStatus.confirmedWithDiscrepancy:
-        return [
-          _StatusPill(label: item.status.label, color: item.status.color),
-        ];
+        return [];
     }
   }
 
@@ -6129,6 +6349,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _snack('Create and approve a requisition before recording an expense.');
       return;
     }
+    if (requisition.advanceToRequester &&
+        requisition.status != _RequisitionStatus.awaitingSpend) {
+      _snack(
+        'The requester must confirm the exact advance received before recording spend.',
+      );
+      return;
+    }
+    final advance = requisition.advanceAmount;
     final approvedAmount =
         requisition.approvedAmount ??
         (requisition.isEmergency ? requisition.requestedAmount : null);
@@ -6136,16 +6364,53 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _snack('Approve this requisition before recording actual spend.');
       return;
     }
-    final description = TextEditingController(text: requisition.title);
-    final payee = TextEditingController(text: requisition.payee);
-    final amount = TextEditingController(
-      text: approvedAmount.toStringAsFixed(0),
+    final payee = TextEditingController(
+      text: requisition.payee == 'Not provided' ? '' : requisition.payee,
     );
     final receipt = TextEditingController();
+    final estimate = requisition.purchase;
+    final items = _purchaseLinesFor(requisition);
+    final receipts = <_PurchaseLine>[];
+    final changeReason = TextEditingController();
+    var saving = false;
     final notes = TextEditingController();
     final momoCharge = TextEditingController();
     final availableChannels = requisition.fundingSource.allowedChannels;
-    _PaymentChannel channel = availableChannels.first;
+    final reservedPocket = requisition.pettyCashPocket;
+    _PaymentChannel channel =
+        reservedPocket ??
+        availableChannels.firstWhere(
+          (value) => value.apiValue == requisition.advanceChannel,
+          orElse: () => availableChannels.first,
+        );
+    double availableFor(_PaymentChannel pocket) {
+      final (balance, unreserved, reserved) = switch (pocket) {
+        _PaymentChannel.floatCash => (
+          _cashBalance,
+          _cashAvailable,
+          _float.cashReserved,
+        ),
+        _PaymentChannel.floatMomo => (
+          _momoBalance,
+          _momoAvailable,
+          _float.momoReserved,
+        ),
+        _ => (0.0, 0.0, null),
+      };
+      if (pocket != reservedPocket) return unreserved;
+      final available = reserved == null ? unreserved : balance - reserved;
+      return (available + approvedAmount).clamp(0.0, balance).toDouble();
+    }
+
+    String paymentLabel(_PaymentChannel method) {
+      if (advance == null &&
+          (method == _PaymentChannel.floatCash ||
+              method == _PaymentChannel.floatMomo)) {
+        return '${method.label} · ${_money(availableFor(method))} available';
+      }
+      return method.label;
+    }
+
     var hasMomoCharge = false;
     picker.PlatformFile? receiptAttachment;
     final formKey = GlobalKey<FormState>();
@@ -6156,42 +6421,97 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
-            final amountValue = _parseAmount(amount.text);
+            void updatePurchase() => setDialogState(() {});
+
+            final actualCents = _purchaseTotal(items);
+            final amountValue = actualCents / 100;
+            final variance = _SpendVariance(
+              actualCents: actualCents,
+              approvedCents: (approvedAmount * 100).round(),
+              tolerance: _settings.varianceTolerancePercent,
+              complete:
+                  items.isNotEmpty && items.every((line) => line.cents > 0),
+            );
+            final purchase = _PurchaseDetails(items: items, receipts: receipts);
+            final changed =
+                purchase.changedFrom(estimate) ||
+                (estimate.items.isEmpty &&
+                    requisition.category != 'Uncategorised' &&
+                    purchase.category != requisition.category) ||
+                (requisition.payee != 'Not provided' &&
+                    receipts.any(
+                      (line) =>
+                          line.name.trim().toLowerCase() !=
+                          requisition.payee.toLowerCase(),
+                    )) ||
+                actualCents != (requisition.requestedAmount * 100).round();
+            final receiptMismatch =
+                receipts.isNotEmpty && _purchaseTotal(receipts) != actualCents;
             final momoChargeValue = channel.isMomo && hasMomoCharge
                 ? _parseAmount(momoCharge.text)
                 : 0.0;
-            final helper = _varianceMessage(requisition, amountValue);
-            final selectedPocketBalance = switch (channel) {
-              _PaymentChannel.floatCash => _cashBalance,
-              _PaymentChannel.floatMomo => _momoBalance,
-              _ => 0.0,
-            };
+            final selectedPocketBalance = availableFor(channel);
+            final returnedChange = advance == null
+                ? 0.0
+                : double.parse(
+                    (advance - amountValue - momoChargeValue).toStringAsFixed(
+                      2,
+                    ),
+                  );
+
+            String? validateSpend(double actual) {
+              if (actual <= 0) {
+                return 'Enter an amount greater than zero.';
+              }
+              if (advance != null) {
+                if (returnedChange < 0) {
+                  return 'Spend and charges cannot exceed the confirmed advance.';
+                }
+                return null;
+              }
+              if (requisition.fundingSource == _FundingSource.pettyCash &&
+                  actual > _settings.floatCeiling) {
+                return 'Maximum petty-cash spend is ${_money(_settings.floatCeiling)}.';
+              }
+              if (requisition.fundingSource == _FundingSource.pettyCash &&
+                  actual + momoChargeValue > selectedPocketBalance) {
+                return '${channel == _PaymentChannel.floatCash ? 'Cash' : 'MoMo'} has only ${_money(selectedPocketBalance)} available.';
+              }
+              return null;
+            }
 
             return _ExpenseDialogShell(
+              purchaseStyle: true,
+              showSecondaryAction: MediaQuery.sizeOf(context).width >= 490,
               title: 'Record actual spend',
-              subtitle: 'Enter the final paid amount and receipt details.',
+              subtitle: requisition.id,
+              persistentActions: [
+                _LiveSpendVariance(variance),
+                _PurchaseTotal(amount: amountValue, label: 'Actual total'),
+              ],
               primaryLabel: 'Record spend',
               onPrimary: () async {
-                if (!(formKey.currentState?.validate() ?? false)) return;
-                final actual = _parseAmount(amount.text);
+                if (saving ||
+                    !(formKey.currentState?.validate() ?? false) ||
+                    receiptMismatch) {
+                  return;
+                }
+                final actual = amountValue;
+                final details = _PurchaseDetails(
+                  items: items,
+                  receipts: receipts,
+                  reason: changed ? changeReason.text.trim() : '',
+                );
                 final charge = channel.isMomo && hasMomoCharge
                     ? _parseAmount(momoCharge.text)
                     : 0.0;
-                final difference = actual - approvedAmount;
-                final hasVariance = difference.abs() > 0.005;
-                final variancePercent = approvedAmount <= 0
-                    ? 0.0
-                    : difference.abs() * 100 / approvedAmount;
-                final exceedsTolerance =
-                    hasVariance &&
-                    variancePercent > _settings.varianceTolerancePercent;
                 final confirmed = await showDialog<bool>(
                   context: context,
                   builder: (confirmationContext) => _ExpenseDialogShell(
                     title: 'Confirm actual spend',
                     subtitle:
                         'Affirm the final amount before the expense is recorded.',
-                    primaryLabel: hasVariance
+                    primaryLabel: variance.hasDifference
                         ? 'Affirm and record'
                         : 'Confirm and record',
                     secondaryLabel: 'Back',
@@ -6221,6 +6541,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           const SizedBox(height: 10),
                           _InfoRow('Approved', _money(approvedAmount)),
                           _InfoRow('Actual', _money(actual)),
+                          ...details.rows,
+                          if (returnedChange > 0)
+                            _InfoRow(
+                              'Change to return',
+                              _money(returnedChange),
+                            ),
                           if (channel.isMomo && charge > 0)
                             _InfoRow(
                               channel == _PaymentChannel.floatMomo
@@ -6233,26 +6559,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Icon(
-                                hasVariance
+                                variance.hasDifference
                                     ? Icons.info_outline
                                     : Icons.check_circle_outline,
                                 size: 18,
-                                color: exceedsTolerance
-                                    ? AppColors.red
-                                    : hasVariance
-                                    ? AppColors.amber
-                                    : AppColors.green,
+                                color: variance.color,
                               ),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  hasVariance
-                                      ? '${_money(difference.abs())} ${difference > 0 ? 'above' : 'below'} approval (${variancePercent.toStringAsFixed(1)}%). ${exceedsTolerance ? 'Variance review required.' : 'Within the ${_settings.varianceTolerancePercent}% tolerance.'}'
-                                      : 'The actual amount matches the approval.',
+                                  variance.message,
                                   style: TextStyle(
-                                    color: exceedsTolerance
-                                        ? AppColors.red
-                                        : AppColors.muted,
+                                    color: variance.color,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -6265,18 +6583,33 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   ),
                 );
                 if (confirmed != true || !context.mounted) return;
+                setDialogState(() => saving = true);
                 final saved = await _fulfilRequisition(
                   requisition,
+                  purchase: details,
                   actualAmount: actual,
-                  payee: payee.text.trim(),
-                  description: description.text.trim(),
-                  receiptNumber: receipt.text.trim(),
+                  payee: receipts.isEmpty ? payee.text.trim() : '',
+                  receiptNumber: receipts.isEmpty ? receipt.text.trim() : '',
                   notes: notes.text.trim(),
                   channel: channel,
                   feeAmount: charge,
+                  changeDue: returnedChange > 0 ? returnedChange : null,
                   receiptAttachment: receiptAttachment,
                 );
-                if (saved && context.mounted) Navigator.pop(context);
+                if (!saved && context.mounted) {
+                  setDialogState(() => saving = false);
+                }
+                if (saved && context.mounted) {
+                  Navigator.pop(context);
+                  if (returnedChange > 0) {
+                    final updated = _requisitions
+                        .where((item) => item.serverId == requisition.serverId)
+                        .firstOrNull;
+                    if (updated?.status == _RequisitionStatus.changeDue) {
+                      _openRequisitionWorkspace(updated!);
+                    }
+                  }
+                }
               },
               child: Form(
                 key: formKey,
@@ -6286,79 +6619,91 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     _DialogSummary(
                       title: 'Approved amount',
                       value: _money(approvedAmount),
-                      subtitle: '${requisition.id} · ${requisition.payee}',
+                      subtitle: requisition.title,
                       color: AppColors.blue,
                     ),
-                    const SizedBox(height: 14),
-                    _FormSection(
-                      title: 'Expense details',
-                      child: Column(
-                        children: [
+                    const SizedBox(height: 8),
+                    Column(
+                      children: [
+                        if (requisition.payee != 'Not provided')
+                          _InfoRow('Vendor / payee', requisition.payee),
+                        if (advance != null || reservedPocket != null)
+                          _InfoRow('Payment method', paymentLabel(channel)),
+                        FormField<double>(
+                          autovalidateMode: AutovalidateMode.always,
+                          validator: (_) => validateSpend(amountValue),
+                          builder: (field) => field.hasError
+                              ? Text(
+                                  field.errorText!,
+                                  style: const TextStyle(color: AppColors.red),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        if (receipts.isEmpty &&
+                            requisition.payee == 'Not provided') ...[
+                          const SizedBox(height: 12),
+                          const _PurchaseLabel('Vendor / payee'),
                           TextFormField(
-                            controller: description,
-                            readOnly: true,
+                            key: const ValueKey('actual-spend-vendor'),
+                            controller: payee,
                             decoration: const InputDecoration(
-                              labelText: 'Description',
-                              suffixIcon: Icon(Icons.lock_outline),
+                              hintText: 'Supplier name',
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          _TwoFields(
-                            left: TextFormField(
-                              controller: amount,
-                              keyboardType: TextInputType.number,
-                              onChanged: (_) => setDialogState(() {}),
-                              validator: (text) {
-                                final actual = _strictAmount(text ?? '');
-                                if (actual == null || actual <= 0) {
-                                  return 'Enter an amount greater than zero.';
-                                }
-                                if (requisition.fundingSource ==
-                                        _FundingSource.pettyCash &&
-                                    actual > _settings.floatCeiling) {
-                                  return 'Maximum petty-cash spend is ${_money(_settings.floatCeiling)}.';
-                                }
-                                if (requisition.fundingSource ==
-                                        _FundingSource.pettyCash &&
-                                    actual + momoChargeValue >
-                                        selectedPocketBalance) {
-                                  return '${channel == _PaymentChannel.floatCash ? 'Cash' : 'MoMo'} has only ${_money(selectedPocketBalance)} available.';
-                                }
-                                return null;
-                              },
-                              decoration: const InputDecoration(
-                                labelText: 'Actual amount',
-                                prefixText: 'GH¢ ',
-                              ),
+                        ],
+                        const SizedBox(height: 20),
+                        const _PurchaseHeading('Items'),
+                        if (estimate.items.isNotEmpty)
+                          ExpansionTile(
+                            tilePadding: EdgeInsets.zero,
+                            title: const Text('Requested items'),
+                            children: estimate.rows,
+                          ),
+                        _PurchaseEditor(lines: items, onChange: updatePurchase),
+                        if (changed && amountValue > 0) ...[
+                          const SizedBox(height: 20),
+                          const _PurchaseLabel('Reason for changes'),
+                          TextFormField(
+                            key: const ValueKey('actual-spend-change-reason'),
+                            controller: changeReason,
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
+                            maxLength: 1000,
+                            minLines: 2,
+                            maxLines: 4,
+                            decoration: const InputDecoration(
+                              hintText: 'e.g. The supplier reduced the price.',
                             ),
-                            right: TextFormField(
-                              controller: payee,
-                              decoration: const InputDecoration(
-                                labelText: 'Vendor / payee',
-                                suffixIcon: Icon(Icons.lock_outline),
+                            validator: (value) =>
+                                value == null || value.trim().isEmpty
+                                ? 'Enter a reason for the changes.'
+                                : null,
+                          ),
+                          const SizedBox(height: 4),
+                          const Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Use a separate requisition for a different purchase.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: AppColors.muted,
                               ),
-                              readOnly: true,
                             ),
                           ),
-                          const SizedBox(height: 12),
+                        ],
+                        if (advance == null && reservedPocket == null) ...[
+                          const SizedBox(height: 20),
+                          const _PurchaseLabel('Payment method'),
                           DropdownButtonFormField<_PaymentChannel>(
                             value: channel,
                             isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Payment method',
-                            ),
+                            decoration: const InputDecoration(),
                             items: availableChannels
                                 .map(
                                   (item) => DropdownMenuItem(
                                     value: item,
                                     child: Text(
-                                      switch (item) {
-                                        _PaymentChannel.floatCash =>
-                                          '${item.label} · ${_money(_cashBalance)} available',
-                                        _PaymentChannel.floatMomo =>
-                                          '${item.label} · ${_money(_momoBalance)} available',
-                                        _ => item.label,
-                                      },
+                                      paymentLabel(item),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
@@ -6376,113 +6721,150 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               });
                             },
                           ),
-                          if (channel.isMomo &&
-                              _settings.captureTransactionFees) ...[
-                            const SizedBox(height: 14),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                'Were there MoMo charges?',
-                                style: Theme.of(context).textTheme.titleSmall
-                                    ?.copyWith(fontWeight: FontWeight.w800),
-                              ),
+                        ],
+                        if (channel.isMomo &&
+                            _settings.captureTransactionFees) ...[
+                          const SizedBox(height: 14),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Were there MoMo charges?',
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w800),
                             ),
-                            const SizedBox(height: 8),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: Wrap(
-                                spacing: 8,
-                                children: [
-                                  ChoiceChip(
-                                    key: const ValueKey('momo-charge-no'),
-                                    label: const Text('No'),
-                                    selected: !hasMomoCharge,
-                                    onSelected: (_) => setDialogState(() {
-                                      hasMomoCharge = false;
-                                      momoCharge.clear();
-                                    }),
-                                  ),
-                                  ChoiceChip(
-                                    key: const ValueKey('momo-charge-yes'),
-                                    label: const Text('Yes'),
-                                    selected: hasMomoCharge,
-                                    onSelected: (_) => setDialogState(
-                                      () => hasMomoCharge = true,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (hasMomoCharge) ...[
-                              const SizedBox(height: 12),
-                              TextFormField(
-                                key: const ValueKey('momo-charge-amount'),
-                                controller: momoCharge,
-                                keyboardType: TextInputType.number,
-                                onChanged: (_) => setDialogState(() {}),
-                                validator: (value) {
-                                  if (!hasMomoCharge) return null;
-                                  final fee = _strictAmount(value ?? '');
-                                  if (fee == null || fee <= 0) {
-                                    return 'Enter the MoMo charge amount.';
-                                  }
-                                  if (channel == _PaymentChannel.floatMomo &&
-                                      amountValue + fee >
-                                          selectedPocketBalance) {
-                                    return 'The expense and charge exceed the available MoMo balance.';
-                                  }
-                                  return null;
-                                },
-                                decoration: const InputDecoration(
-                                  labelText: 'MoMo charge',
-                                  prefixText: 'GH¢ ',
-                                  helperText:
-                                      'This charge will be linked to the expense automatically.',
+                          ),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Wrap(
+                              spacing: 8,
+                              children: [
+                                ChoiceChip(
+                                  key: const ValueKey('momo-charge-no'),
+                                  label: const Text('No'),
+                                  selected: !hasMomoCharge,
+                                  onSelected: (_) => setDialogState(() {
+                                    hasMomoCharge = false;
+                                    momoCharge.clear();
+                                  }),
                                 ),
-                              ),
-                            ],
-                          ],
-                          if (channel.isMomo &&
-                              !_settings.captureTransactionFees) ...[
-                            const SizedBox(height: 12),
-                            const _InlineNotice(
-                              icon: Icons.info_outline,
-                              color: AppColors.amber,
-                              text:
-                                  'MoMo charge recording is turned off in the finance settings.',
+                                ChoiceChip(
+                                  key: const ValueKey('momo-charge-yes'),
+                                  label: const Text('Yes'),
+                                  selected: hasMomoCharge,
+                                  onSelected: (_) => setDialogState(
+                                    () => hasMomoCharge = true,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                          if (requisition.fundingSource ==
-                              _FundingSource.pettyCash) ...[
+                          ),
+                          if (hasMomoCharge) ...[
                             const SizedBox(height: 12),
-                            _InlineNotice(
-                              icon: Icons.account_balance_wallet_outlined,
-                              color:
-                                  amountValue + momoChargeValue >
-                                      selectedPocketBalance
-                                  ? AppColors.red
-                                  : AppColors.green,
-                              text:
-                                  'The selected ${channel == _PaymentChannel.floatCash ? 'Cash' : 'MoMo'} pocket has ${_money(selectedPocketBalance)}. ${channel.isMomo && momoChargeValue > 0 ? 'Expense plus charge: ${_money(amountValue + momoChargeValue)}. ' : ''}The actual spend cannot make it negative.',
+                            TextFormField(
+                              key: const ValueKey('momo-charge-amount'),
+                              controller: momoCharge,
+                              keyboardType: TextInputType.number,
+                              onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
+                              validator: (value) {
+                                if (!hasMomoCharge) return null;
+                                final fee = _strictAmount(value ?? '');
+                                if (fee == null || fee <= 0) {
+                                  return 'Enter the MoMo charge amount.';
+                                }
+                                if (channel == _PaymentChannel.floatMomo &&
+                                    amountValue + fee > selectedPocketBalance) {
+                                  return 'The expense and charge exceed the available MoMo balance.';
+                                }
+                                return null;
+                              },
+                              decoration: const InputDecoration(
+                                labelText: 'MoMo charge',
+                                prefixText: 'GH¢ ',
+                                helperText:
+                                    'This charge will be linked to the expense automatically.',
+                              ),
                             ),
                           ],
                         ],
-                      ),
+                        if (channel.isMomo &&
+                            !_settings.captureTransactionFees) ...[
+                          const SizedBox(height: 12),
+                          const _InlineNotice(
+                            icon: Icons.info_outline,
+                            color: AppColors.amber,
+                            text:
+                                'MoMo charge recording is turned off in the finance settings.',
+                          ),
+                        ],
+                        if (advance == null &&
+                            requisition.fundingSource ==
+                                _FundingSource.pettyCash) ...[
+                          const SizedBox(height: 12),
+                          _InlineNotice(
+                            icon: Icons.account_balance_wallet_outlined,
+                            color:
+                                amountValue + momoChargeValue >
+                                    selectedPocketBalance
+                                ? AppColors.red
+                                : AppColors.green,
+                            text:
+                                'The selected ${channel == _PaymentChannel.floatCash ? 'Cash' : 'MoMo'} pocket has ${_money(selectedPocketBalance)}. ${channel.isMomo && momoChargeValue > 0 ? 'Expense plus charge: ${_money(amountValue + momoChargeValue)}. ' : ''}The actual spend cannot make it negative.',
+                          ),
+                        ],
+                        if (returnedChange > 0) ...[
+                          const SizedBox(height: 12),
+                          _DialogSummary(
+                            title: 'Change to return',
+                            value: _money(returnedChange),
+                            subtitle:
+                                'Return it to ${requisition.advanceDisburserName ?? 'the disburser'}, then report the return.',
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 14),
                     _FormSection(
-                      title: 'Receipt',
+                      title: 'Supplier receipts',
+                      flat: true,
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          TextField(
-                            controller: receipt,
-                            decoration: const InputDecoration(
-                              labelText: 'Physical receipt number',
-                              hintText: 'Optional, but recommended',
-                              helperText:
-                                  'Use the paper receipt book number or supplier invoice reference.',
+                          if (receipts.isNotEmpty) ...[
+                            const Text(
+                              'Enter each receipt separately. The total must match the actual spend.',
                             ),
-                          ),
+                            const SizedBox(height: 10),
+                            _PurchaseEditor(
+                              lines: receipts,
+                              receipts: true,
+                              expectedCents: _purchaseTotal(items),
+                              onChange: updatePurchase,
+                            ),
+                          ] else ...[
+                            const _PurchaseLabel('Receipt number'),
+                            TextField(
+                              controller: receipt,
+                              decoration: const InputDecoration(
+                                hintText:
+                                    'Optional · Receipt or invoice number',
+                              ),
+                            ),
+                            TextButton.icon(
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add supplier receipts'),
+                              onPressed: () => setDialogState(() {
+                                receipts.add(
+                                  _PurchaseLine(
+                                    name: payee.text,
+                                    reference: receipt.text.trim(),
+                                  ),
+                                );
+                              }),
+                            ),
+                          ],
                           const SizedBox(height: 12),
                           Container(
                             width: double.infinity,
@@ -6495,21 +6877,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             child: receiptAttachment == null
                                 ? Row(
                                     children: [
-                                      const Expanded(
+                                      Expanded(
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
                                             Text(
-                                              'Receipt photo or PDF',
-                                              style: TextStyle(
+                                              receipts.isEmpty
+                                                  ? 'Receipt photo or PDF'
+                                                  : 'One attachment for all receipts',
+                                              style: const TextStyle(
                                                 fontWeight: FontWeight.w700,
                                               ),
                                             ),
-                                            SizedBox(height: 3),
+                                            const SizedBox(height: 3),
                                             Text(
-                                              'Optional · JPG, PNG or PDF · up to 10 MB',
-                                              style: TextStyle(
+                                              receipts.isEmpty
+                                                  ? 'Optional · JPG, PNG or PDF · up to 10 MB'
+                                                  : 'Combine scans into one PDF · up to 10 MB',
+                                              style: const TextStyle(
                                                 color: _muted,
                                                 fontSize: 12,
                                               ),
@@ -6629,13 +7015,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    _DialogSummary(
-                      title: 'Variance check',
-                      value: amountValue <= 0 ? 'GH¢0' : _money(amountValue),
-                      subtitle: helper,
-                      color: _varianceColor(requisition, amountValue),
-                    ),
                   ],
                 ),
               ),
@@ -6647,83 +7026,89 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   void _openCreateRequisitionDialog({_RequisitionRecord? existing}) {
-    const standardCategories = [
-      'Supplies',
-      'Teaching Materials',
-      'Repairs & Maintenance',
-      'Utilities',
-      'Transport',
-      'Food & Refreshments',
-      'Medical / Emergency',
-      'Administration',
-      'Other',
-    ];
-    final categories = <String>[
-      ...standardCategories,
-      if (existing != null &&
-          existing.category.isNotEmpty &&
-          !standardCategories.contains(existing.category))
-        existing.category,
-    ];
-    final title = TextEditingController(text: existing?.title ?? '');
-    final payee = TextEditingController(
-      text: existing == null || existing.payee == 'Not provided'
-          ? ''
-          : existing.payee,
-    );
-    final amount = TextEditingController(
-      text: existing == null ? '' : _amountInput(existing.requestedAmount),
-    );
-    _FundingSource? fundingSource = existing?.fundingSource;
-    String? category = existing?.category;
+    final items = _purchaseLinesFor(existing);
+    _FundingSource? fundingSource =
+        existing?.fundingSource ??
+        (_tab == _ExpenseTab.pettyCash && _financeLedgerPage == null
+            ? _FundingSource.pettyCash
+            : null);
+    if (existing?.fundingUnselected == true) fundingSource = null;
     final reason = TextEditingController(text: existing?.notes ?? '');
     final verbalApprover = TextEditingController(
       text: existing?.verbalApprover ?? '',
     );
     bool emergencyApproval = existing?.isEmergency ?? false;
+    var verbalAuthorizationConfirmed = false;
+    var pettyCashPocket =
+        existing?.pettyCashPocket ?? _PaymentChannel.floatCash;
     int? approverId = existing?.approverUserId;
     final formKey = GlobalKey<FormState>();
     String? formError;
     var validationAttempted = false;
+    var submitting = false;
+    int? draftId = existing?.serverId;
+
+    Map<String, dynamic> draftFields() => {
+      'fundingSource': fundingSource?.apiValue,
+      'purchaseDetails': {
+        'draftItems': [for (final line in items) line.draftItem],
+      },
+      'reason': reason.text,
+      'emergency': emergencyApproval,
+      if (fundingSource == _FundingSource.pettyCash && !emergencyApproval)
+        'pettyCashPocket': pettyCashPocket.apiValue,
+      'approverUserId': approverId,
+      if (emergencyApproval) 'verbalApprover': verbalApprover.text,
+    };
+    var lastSaved = jsonEncode(draftFields());
+    var askingToLeave = false;
 
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final value = _parseAmount(amount.text);
-          return _ExpenseDialogShell(
-            title: existing == null ? 'New requisition' : 'Edit requisition',
-            subtitle: existing == null
-                ? 'Request approval before spending.'
-                : '${existing.id} is now a draft. Save and resubmit it for approval.',
-            primaryLabel: existing == null
-                ? 'Submit request'
-                : 'Save and resubmit',
-            onPrimary: () async {
-              setDialogState(() {
-                validationAttempted = true;
-                formError = null;
-              });
-              if (!(formKey.currentState?.validate() ?? false)) return;
-              final value = _parseAmount(amount.text);
-              final termId = _academicTermId;
-              if (termId == null) {
-                setDialogState(
-                  () => formError =
-                      'The current academic term is not available. Refresh the page and try again.',
-                );
-                return;
-              }
-              try {
-                final payload = <String, dynamic>{
-                  'academicTermId': termId,
-                  'fundingSource': fundingSource!.apiValue,
-                  'description': title.text.trim(),
-                  'category': category,
-                  'vendor': payee.text.trim().isEmpty
-                      ? null
-                      : payee.text.trim(),
+          final purchase = _PurchaseDetails(items: items);
+          final value = _purchaseTotal(items) / 100;
+          String? validateEstimate(double estimate) {
+            if (estimate <= 0) return 'Enter an amount greater than zero.';
+            if (fundingSource == _FundingSource.pettyCash &&
+                estimate > _settings.floatCeiling) {
+              return 'Maximum petty-cash request is ${_money(_settings.floatCeiling)}. Select School funds for a larger request.';
+            }
+            return null;
+          }
+
+          final automaticApproval =
+              fundingSource == _FundingSource.pettyCash &&
+              !emergencyApproval &&
+              _settings.autoApprovePettyCash &&
+              value > 0 &&
+              value <= _settings.autoApprovalLimit;
+          Future<void> save({required bool draft}) async {
+            if (submitting) return;
+            setDialogState(() {
+              if (!draft) validationAttempted = true;
+              formError = null;
+            });
+            if (!draft && !(formKey.currentState?.validate() ?? false)) return;
+            final termId = _academicTermId;
+            if (termId == null) {
+              setDialogState(
+                () => formError =
+                    'The current academic term is not available. Refresh the page and try again.',
+              );
+              return;
+            }
+            setDialogState(() => submitting = true);
+            try {
+              final payload = draftFields();
+              payload['academicTermId'] = termId;
+              if (!draft) {
+                payload.addAll({
+                  'description': purchase.title,
+                  'category': purchase.category,
                   'requestedAmount': value,
+                  'purchaseDetails': purchase.toJson(),
                   if (existing == null)
                     'expenseDate': DateTime.now()
                         .toIso8601String()
@@ -6731,260 +7116,340 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         .first,
                   'reason': reason.text.trim(),
                   'notes': reason.text.trim(),
-                  'emergency': emergencyApproval,
-                  'approverUserId': approverId,
+                  'advanceToRequester':
+                      fundingSource == _FundingSource.schoolFunds &&
+                      !emergencyApproval,
+                  if (emergencyApproval)
+                    'verbalAuthorizationConfirmed':
+                        verbalAuthorizationConfirmed,
                   'verbalApprover':
                       emergencyApproval && verbalApprover.text.trim().isNotEmpty
                       ? verbalApprover.text.trim()
                       : null,
-                };
-                final requisitionId =
-                    existing?.serverId ??
-                    _nullableServerId(
-                      _asMap(
-                        await _financeApi.post(
-                          '/api/schools/${widget.customSchoolId}/finance/requisitions',
-                          body: payload,
-                        ),
-                      )['id'],
-                    );
-                if (requisitionId == null) {
-                  throw const FinanceApiException(
-                    'The requisition was created without a server ID.',
-                  );
-                }
-                if (existing != null) {
-                  await _financeApi.put(
-                    '/api/schools/${widget.customSchoolId}/finance/requisitions/$requisitionId',
-                    body: payload,
-                  );
-                }
-                final submitted = await _financeApi.post(
-                  '/api/schools/${widget.customSchoolId}/finance/requisitions/$requisitionId/submit',
-                );
-                final submittedStatus = _requisitionStatus(
-                  _asMap(submitted)['status'],
-                );
-                await _loadFinanceWorkspace(showLoading: false);
-                if (!mounted) return;
-                _snack(
-                  submittedStatus == _RequisitionStatus.approved
-                      ? 'Requisition automatically approved under the school petty-cash policy.'
-                      : emergencyApproval
-                      ? 'Emergency requisition submitted for approval.'
-                      : existing == null
-                      ? 'Requisition submitted for approval.'
-                      : 'Requisition updated and resubmitted for approval.',
-                );
-                if (context.mounted) Navigator.pop(context);
-              } on FinanceApiException catch (error) {
-                if (context.mounted) {
-                  setDialogState(() => formError = error.message);
-                }
-              } catch (_) {
-                if (context.mounted) {
-                  setDialogState(
-                    () => formError = existing == null
-                        ? 'The requisition could not be submitted.'
-                        : 'The requisition changes could not be resubmitted.',
-                  );
-                }
+                });
+                if (automaticApproval) payload.remove('approverUserId');
               }
-            },
-            child: Form(
-              key: formKey,
-              autovalidateMode: validationAttempted
-                  ? AutovalidateMode.onUserInteraction
-                  : AutovalidateMode.disabled,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (formError != null) ...[
-                    _InlineNotice(
-                      icon: Icons.error_outline,
-                      color: AppColors.red,
-                      text: formError!,
+              final path =
+                  '/api/schools/${widget.customSchoolId}/finance/requisitions';
+              var requisitionId = draftId;
+              final saved = requisitionId == null
+                  ? await _financeApi.post(path, body: payload)
+                  : await _financeApi.put(
+                      '$path/$requisitionId',
+                      body: payload,
+                    );
+              requisitionId ??= _nullableServerId(_asMap(saved)['id']);
+              if (requisitionId == null) {
+                throw const FinanceApiException(
+                  'The requisition was saved without a server ID.',
+                );
+              }
+              draftId = requisitionId;
+              if (draft) {
+                final records = _requisitionRecords([saved]);
+                if (records.isEmpty ||
+                    records.first.status != _RequisitionStatus.draft ||
+                    records.first.purchase.draftItems.isEmpty) {
+                  throw const FinanceApiException(
+                    'Could not confirm that the draft was saved.',
+                  );
+                }
+                if (!context.mounted) return;
+                if (!mounted) {
+                  Navigator.pop(context);
+                  return;
+                }
+                setState(() {
+                  _requisitions = [
+                    records.first,
+                    ..._requisitions.where(
+                      (item) => item.serverId != requisitionId,
                     ),
-                    const SizedBox(height: 14),
-                  ],
-                  _FormSection(
-                    title: 'Funding source',
-                    child: FormField<_FundingSource>(
-                      initialValue: fundingSource,
-                      validator: (_) {
-                        if (fundingSource == null) {
-                          return 'Select how this purchase will be funded.';
-                        }
-                        if (fundingSource == _FundingSource.pettyCash &&
-                            _float.status != _FloatStatus.active) {
-                          return 'The petty-cash cycle must be active before requesting from the float.';
-                        }
-                        return null;
-                      },
-                      builder: (field) => Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'How will this purchase be funded?',
-                            style: TextStyle(
-                              color: AppColors.text,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          RadioListTile<_FundingSource>(
-                            value: _FundingSource.schoolFunds,
-                            groupValue: fundingSource,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('School funds'),
-                            subtitle: const Text(
-                              'Cash, bank transfer, cheque, or the main school MoMo account.',
-                            ),
-                            onChanged: (value) {
-                              field.didChange(value);
-                              setDialogState(() => fundingSource = value);
-                            },
-                          ),
-                          RadioListTile<_FundingSource>(
-                            value: _FundingSource.pettyCash,
-                            groupValue: fundingSource,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Petty cash'),
-                            subtitle: const Text(
-                              'The controlled Cash or MoMo float pocket.',
-                            ),
-                            onChanged: (value) {
-                              field.didChange(value);
-                              setDialogState(() => fundingSource = value);
-                            },
-                          ),
-                          if (existing != null) ...[
-                            const SizedBox(height: 8),
-                            const _InlineNotice(
-                              icon: Icons.info_outline,
-                              color: AppColors.blue,
-                              text:
-                                  'Changing the funding source applies the new route\'s rules and requires fresh approval when you resubmit.',
-                            ),
-                          ],
-                          if (field.hasError) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              field.errorText!,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                                fontSize: 12,
+                  ];
+                  _tab = _ExpenseTab.requisitions;
+                  _financeLedgerPage = null;
+                  _requisitionFilter = 'All';
+                  _requisitionFundingFilter = 'All funding';
+                });
+                Navigator.pop(context);
+                _snack('Draft saved. Continue editing from Requisitions.');
+                return;
+              }
+              lastSaved = jsonEncode(draftFields());
+              final submitted = await _financeApi.post(
+                '/api/schools/${widget.customSchoolId}/finance/requisitions/$requisitionId/submit',
+              );
+              final submittedStatus = _requisitionStatus(
+                _asMap(submitted)['status'],
+              );
+              await _loadFinanceWorkspace(showLoading: false);
+              if (!mounted) return;
+              _snack(
+                submittedStatus == _RequisitionStatus.approved
+                    ? 'Requisition automatically approved under the school petty-cash policy.'
+                    : emergencyApproval
+                    ? 'Emergency requisition submitted for approval.'
+                    : existing == null
+                    ? 'Requisition submitted for approval.'
+                    : 'Requisition updated and resubmitted for approval.',
+              );
+              if (context.mounted) Navigator.pop(context);
+            } on FinanceApiException catch (error) {
+              if (context.mounted) {
+                setDialogState(() => formError = error.message);
+              }
+            } catch (_) {
+              if (context.mounted) {
+                setDialogState(
+                  () => formError = draft
+                      ? 'Could not save this draft. Try again.'
+                      : existing == null
+                      ? 'The requisition could not be submitted.'
+                      : 'The requisition changes could not be resubmitted.',
+                );
+              }
+            } finally {
+              if (context.mounted) setDialogState(() => submitting = false);
+            }
+          }
+
+          Future<void> leave() async {
+            if (submitting || askingToLeave || !context.mounted) return;
+            if (lastSaved == jsonEncode(draftFields())) {
+              Navigator.pop(context);
+              return;
+            }
+            askingToLeave = true;
+            final choice = await showDialog<String>(
+              context: context,
+              builder: (promptContext) => AlertDialog(
+                title: const Text('Save your changes?'),
+                content: const Text(
+                  'You can finish this requisition later. Saving a draft keeps it out of approvals.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(promptContext),
+                    child: const Text('Keep editing'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(promptContext, 'discard'),
+                    child: const Text('Discard'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(promptContext, 'save'),
+                    child: const Text('Save draft'),
+                  ),
+                ],
+              ),
+            );
+            askingToLeave = false;
+            if (!context.mounted) return;
+            if (choice == 'discard') Navigator.pop(context);
+            if (choice == 'save') await save(draft: true);
+          }
+
+          return PopScope<void>(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) leave();
+            },
+            child: _ExpenseDialogShell(
+              onDismiss: leave,
+              purchaseStyle: true,
+              title: existing == null ? 'New requisition' : 'Edit requisition',
+              persistentActions: [
+                _PurchaseTotal(amount: value, label: 'Estimated total'),
+              ],
+              showSecondaryAction: MediaQuery.sizeOf(context).width >= 490,
+              subtitle: existing == null
+                  ? emergencyApproval
+                        ? 'Confirm the verbal authorisation for this purchase.'
+                        : automaticApproval
+                        ? 'This request will be approved automatically.'
+                        : 'Get approval before you spend'
+                  : existing.purchase.draftItems.isNotEmpty
+                  ? '${existing.id} · Draft'
+                  : '${existing.id} is now a draft. Save and resubmit it for approval.',
+              primaryLabel: submitting
+                  ? 'Submitting…'
+                  : existing == null || existing.purchase.draftItems.isNotEmpty
+                  ? automaticApproval || emergencyApproval
+                        ? 'Submit request'
+                        : 'Send for approval'
+                  : 'Save and resubmit',
+              onPrimary: submitting ? null : () => save(draft: false),
+              child: Form(
+                key: formKey,
+                autovalidateMode: validationAttempted
+                    ? AutovalidateMode.onUserInteraction
+                    : AutovalidateMode.disabled,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (formError != null) ...[
+                      _InlineNotice(
+                        icon: Icons.error_outline,
+                        color: AppColors.red,
+                        text: formError!,
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    _FormSection(
+                      title: 'Pay from',
+                      flat: true,
+                      child: FormField<_FundingSource>(
+                        initialValue: fundingSource,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
+                        validator: (_) {
+                          if (fundingSource == null) {
+                            return 'Select how this purchase will be funded.';
+                          }
+                          if (fundingSource == _FundingSource.pettyCash &&
+                              _float.status != _FloatStatus.active) {
+                            return 'The petty-cash cycle must be active before requesting from the float.';
+                          }
+                          return null;
+                        },
+                        builder: (field) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final source in _FundingSource.values) ...[
+                              if (source != _FundingSource.values.first)
+                                const SizedBox(height: 10),
+                              _FundingOption(
+                                source: source,
+                                selected: fundingSource,
+                                emergency: emergencyApproval,
+                                onChanged: (value) {
+                                  field.didChange(value);
+                                  setDialogState(() => fundingSource = value);
+                                },
                               ),
-                            ),
+                            ],
+                            if (fundingSource == _FundingSource.pettyCash &&
+                                !emergencyApproval) ...[
+                              const SizedBox(height: 14),
+                              const _PurchaseLabel('Petty cash pocket'),
+                              DropdownButtonFormField<_PaymentChannel>(
+                                key: const ValueKey(
+                                  'requisition-petty-cash-pocket',
+                                ),
+                                value: pettyCashPocket,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  filled: true,
+                                  fillColor: Colors.white,
+                                ),
+                                items: [
+                                  DropdownMenuItem(
+                                    value: _PaymentChannel.floatCash,
+                                    child: Text(
+                                      'Cash · ${_money(_cashAvailable)} available',
+                                    ),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: _PaymentChannel.floatMomo,
+                                    child: Text(
+                                      'MoMo · ${_money(_momoAvailable)} available',
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (value) {
+                                  if (value != null) {
+                                    setDialogState(
+                                      () => pettyCashPocket = value,
+                                    );
+                                  }
+                                },
+                              ),
+                            ],
+                            if (existing != null) ...[
+                              const SizedBox(height: 8),
+                              const _InlineNotice(
+                                icon: Icons.info_outline,
+                                color: AppColors.blue,
+                                text:
+                                    'Changing the funding source applies the new route\'s rules and requires fresh approval when you resubmit.',
+                              ),
+                            ],
+                            if (field.hasError) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                field.errorText!,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
                           ],
+                        ),
+                      ),
+                    ),
+                    if (fundingSource == _FundingSource.pettyCash) ...[
+                      const SizedBox(height: 14),
+                      _InlineNotice(
+                        icon: Icons.account_balance_wallet_outlined,
+                        color: value > _settings.floatCeiling
+                            ? AppColors.red
+                            : const Color(0xFF465B57),
+                        subdued: value <= _settings.floatCeiling,
+                        text:
+                            'Petty-cash requests cannot exceed the ${_money(_settings.floatCeiling)} single expense limit. '
+                            '${emergencyApproval ? 'The pocket balance is checked when the spend is recorded.' : 'Approval reserves the requested amount in the selected pocket until you record the spend or the approval ends.'} '
+                            'This request will expire ${_settings.requisitionExpiryDays} days after submission.${_settings.autoApprovePettyCash && !emergencyApproval ? ' Standard requests up to ${_money(_settings.autoApprovalLimit)} are eligible for automatic approval.' : ''}',
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+                    _FormSection(
+                      title: 'What are you buying?',
+                      flat: true,
+                      child: Column(
+                        children: [
+                          _PurchaseEditor(
+                            lines: items,
+                            onChange: () => setDialogState(() {
+                              verbalAuthorizationConfirmed = false;
+                            }),
+                          ),
+                          FormField<double>(
+                            autovalidateMode: AutovalidateMode.always,
+                            validator: (_) =>
+                                value > 0 ? validateEstimate(value) : null,
+                            builder: (field) => field.hasError
+                                ? Text(
+                                    field.errorText!,
+                                    style: TextStyle(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ],
                       ),
                     ),
-                  ),
-                  if (fundingSource == _FundingSource.pettyCash) ...[
-                    const SizedBox(height: 14),
-                    _InlineNotice(
-                      icon: Icons.account_balance_wallet_outlined,
-                      color: value > _settings.floatCeiling
-                          ? AppColors.red
-                          : AppColors.green,
-                      text:
-                          'Petty-cash requests cannot exceed the ${_money(_settings.floatCeiling)} single expense limit. '
-                          'The selected Cash or MoMo pocket balance is checked when actual spending is recorded. '
-                          'This request will expire ${_settings.requisitionExpiryDays} days after submission.${_settings.autoApprovePettyCash ? ' Standard requests up to ${_money(_settings.autoApprovalLimit)} may be approved automatically.' : ''}',
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  _FormSection(
-                    title: 'Request details',
-                    child: Column(
-                      children: [
-                        TextFormField(
-                          controller: title,
-                          validator: (value) =>
-                              value == null || value.trim().isEmpty
-                              ? 'Enter a description.'
-                              : null,
-                          decoration: const InputDecoration(
-                            labelText: 'Description',
-                            hintText: 'e.g. Repair leaking KG washroom tap',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        _TwoFields(
-                          left: TextFormField(
-                            controller: amount,
-                            keyboardType: TextInputType.number,
-                            onChanged: (_) => setDialogState(() {}),
-                            validator: (text) {
-                              final amountValue = _strictAmount(text ?? '');
-                              if (amountValue == null || amountValue <= 0) {
-                                return 'Enter an amount greater than zero.';
-                              }
-                              if (fundingSource == _FundingSource.pettyCash &&
-                                  amountValue > _settings.floatCeiling) {
-                                return 'Maximum petty-cash request is ${_money(_settings.floatCeiling)}. Select School funds for a larger request.';
-                              }
-                              return null;
-                            },
-                            decoration: const InputDecoration(
-                              labelText: 'Estimated amount',
-                              prefixText: 'GH¢ ',
-                            ),
-                          ),
-                          right: TextFormField(
-                            controller: payee,
-                            decoration: const InputDecoration(
-                              labelText: 'Vendor',
-                              hintText: 'Optional',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        DropdownButtonFormField<String>(
-                          value: category,
-                          decoration: const InputDecoration(
-                            labelText: 'Category',
-                          ),
-                          hint: const Text('Select category'),
-                          validator: (value) => value == null || value.isEmpty
-                              ? 'Select a category.'
-                              : null,
-                          items: categories
-                              .map(
-                                (item) => DropdownMenuItem(
-                                  value: item,
-                                  child: Text(item),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (value) =>
-                              setDialogState(() => category = value),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  _FormSection(
-                    title: 'Reason',
-                    child: TextFormField(
+                    const SizedBox(height: 20),
+                    const _PurchaseHeading('Approval'),
+                    const _PurchaseLabel('Reason'),
+                    TextFormField(
+                      key: const ValueKey('purchase-reason'),
                       controller: reason,
-                      minLines: 3,
+                      minLines: 2,
                       maxLines: 5,
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: (value) =>
                           value == null || value.trim().isEmpty
                           ? 'Explain why this request is needed.'
                           : null,
                       decoration: const InputDecoration(
-                        labelText: 'Why is this needed?',
-                        hintText: 'Add enough detail for approval and audit.',
+                        hintText: 'Why is this needed?',
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _FormSection(
-                    title: 'Approval route',
-                    child: Column(
+                    const SizedBox(height: 14),
+                    Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _SegmentedChoice<bool>(
@@ -6993,91 +7458,116 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           labelOf: (value) => value
                               ? 'Emergency purchase'
                               : 'Standard approval',
-                          onChanged: (value) =>
-                              setDialogState(() => emergencyApproval = value),
+                          onChanged: (value) => setDialogState(() {
+                            emergencyApproval = value;
+                            verbalAuthorizationConfirmed = false;
+                          }),
                         ),
                         const SizedBox(height: 8),
                         Text(
                           emergencyApproval
-                              ? 'Purchase already made or cannot wait for prior approval.'
+                              ? 'Choose who will formally approve the expense within 24 hours.'
+                              : automaticApproval
+                              ? 'No approver is required at this amount.'
                               : 'Submit for approval before purchasing.',
                           style: const TextStyle(
                             color: AppColors.muted,
                             fontSize: 13,
                           ),
                         ),
-                        const SizedBox(height: 12),
-                        DropdownButtonFormField<int>(
-                          value: approverId,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: emergencyApproval
-                                ? 'Select ratifying approver'
-                                : 'Select approver',
-                          ),
-                          hint: const Text(
-                            'Choose who will decide this request',
-                          ),
-                          validator: (value) => value == null
-                              ? emergencyApproval
-                                    ? 'Select the ratifying approver.'
-                                    : 'Select an approver.'
-                              : null,
-                          items: _topUpApprovers
-                              .where(
-                                (actor) => actor.id != widget.currentUserId,
-                              )
-                              .map(
-                                (actor) => DropdownMenuItem<int>(
-                                  value: actor.id,
-                                  child: Text(
-                                    '${actor.name} · ${displayRoleName(actor.role)}',
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (value) =>
-                              setDialogState(() => approverId = value),
-                        ),
-                        if (emergencyApproval) ...[
+                        if (!automaticApproval) ...[
                           const SizedBox(height: 12),
-                          _InlineNotice(
-                            icon: Icons.emergency_outlined,
-                            color: AppColors.amber,
-                            text:
-                                'Use only when urgent circumstances prevented prior approval. The expense must still be reviewed and ratified afterward.',
+                          ApproverFormField<int>(
+                            value: approverId,
+                            openInPopup: true,
+                            decoration: InputDecoration(
+                              labelText: emergencyApproval
+                                  ? 'Select ratifying approver'
+                                  : 'Select approver',
+                              hintText: 'Choose who will decide this request',
+                            ),
+                            validator: (value) => value == null
+                                ? emergencyApproval
+                                      ? 'Select the ratifying approver.'
+                                      : 'Select an approver.'
+                                : null,
+                            options: _topUpApprovers
+                                .where(
+                                  (actor) => actor.id != widget.currentUserId,
+                                )
+                                .map(
+                                  (actor) => ApproverOption<int>(
+                                    value: actor.id,
+                                    name: actor.name,
+                                    role: actor.role,
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) =>
+                                setDialogState(() => approverId = value),
                           ),
+                        ],
+                        if (emergencyApproval) ...[
                           const SizedBox(height: 12),
                           TextFormField(
                             controller: verbalApprover,
+                            onChanged: (_) => setDialogState(() {
+                              verbalAuthorizationConfirmed = false;
+                            }),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
                                 ? 'Enter who gave verbal approval.'
                                 : null,
                             decoration: const InputDecoration(
-                              labelText: 'Who approved verbally?',
+                              labelText: 'Who gave verbal authorisation?',
+                            ),
+                          ),
+                          FormField<bool>(
+                            key: ValueKey((verbalApprover.text, value)),
+                            validator: (_) => verbalAuthorizationConfirmed
+                                ? null
+                                : 'Confirm the verbal authorisation before submitting.',
+                            builder: (field) => CheckboxListTile(
+                              key: const ValueKey(
+                                'verbal-authorization-confirmation',
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              value: verbalAuthorizationConfirmed,
+                              onChanged:
+                                  value > 0 &&
+                                      verbalApprover.text.trim().isNotEmpty
+                                  ? (checked) => setDialogState(() {
+                                      verbalAuthorizationConfirmed =
+                                          checked == true;
+                                      field.didChange(
+                                        verbalAuthorizationConfirmed,
+                                      );
+                                    })
+                                  : null,
+                              title: Text(
+                                value > 0 &&
+                                        verbalApprover.text.trim().isNotEmpty
+                                    ? 'I confirm that ${verbalApprover.text.trim()} verbally authorised ${_money(value)} for this purchase.'
+                                    : 'Enter the name and amount to confirm verbal authorisation.',
+                              ),
+                              subtitle: field.errorText == null
+                                  ? null
+                                  : Text(
+                                      field.errorText!,
+                                      style: const TextStyle(
+                                        color: AppColors.red,
+                                      ),
+                                    ),
                             ),
                           ),
                         ],
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _DialogSummary(
-                    title: 'Estimated spend',
-                    value: value <= 0 ? 'GH¢0' : _money(value),
-                    subtitle: emergencyApproval
-                        ? 'Formal ratification must follow within 24 hours.'
-                        : fundingSource == _FundingSource.pettyCash &&
-                              !emergencyApproval &&
-                              _settings.autoApprovePettyCash &&
-                              value > 0 &&
-                              value <= _settings.autoApprovalLimit
-                        ? 'Eligible for automatic approval under the school policy.'
-                        : 'This request will wait for approval before spending.',
-                    color: emergencyApproval ? AppColors.amber : _green,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -7128,305 +7618,370 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   void _openRequisitionWorkspace(_RequisitionRecord requisition) {
-    _ExpenseRecord? linkedExpense;
-    for (final candidate in _expenses) {
-      if (candidate.requisitionId == requisition.id ||
-          candidate.requisitionId == requisition.serverId?.toString()) {
-        linkedExpense = candidate;
-        break;
-      }
+    final isShopRefund = requisition.shopRefundId != null;
+    if (isShopRefund && _canViewAllFinance) {
+      _showShopRefunds();
+      return;
     }
-    final history = requisition.serverId == null
-        ? Future<dynamic>.value(const <dynamic>[])
-        : _financeApi.get(
-            '/api/schools/${widget.customSchoolId}/finance/notes',
-            query: {
-              'parentType': 'REQUISITION',
-              'parentId': '${requisition.serverId}',
-            },
-          );
+    if (_canReviewRequisition(requisition)) {
+      _approveRequisition(requisition);
+      return;
+    }
+    final expense = _expenses
+        .where(
+          (candidate) =>
+              candidate.requisitionId == requisition.id ||
+              candidate.requisitionId == requisition.serverId?.toString(),
+        )
+        .firstOrNull;
+    final status = requisition.status;
+    final isRequester = _isCurrentUser(requisition.requesterUserId);
+    final advanceTask = _advanceTask(requisition);
+    final canEdit =
+        !isShopRefund &&
+        requisition.advanceAmount == null &&
+        expense == null &&
+        isRequester &&
+        (requisition.fundingSource == _FundingSource.pettyCash ||
+            status == _RequisitionStatus.draft) &&
+        status != _RequisitionStatus.cancelled &&
+        status != _RequisitionStatus.fulfilled;
+    final canCancel =
+        !isShopRefund &&
+        requisition.advanceAmount == null &&
+        isRequester &&
+        status != _RequisitionStatus.fulfilled &&
+        status != _RequisitionStatus.cancelled &&
+        status != _RequisitionStatus.rejected;
+    final canRevoke =
+        _canApproveFinance &&
+        (_isAssignedRequisitionApprover(requisition) ||
+            (requisition.approverUserId == null && !isRequester)) &&
+        (status == _RequisitionStatus.awaitingRelease ||
+            (status == _RequisitionStatus.awaitingSpend &&
+                requisition.pettyCashPocket != null));
+    final canRecordSpend =
+        !isShopRefund &&
+        expense == null &&
+        (isRequester || requisition.requesterUserId == null) &&
+        (status == _RequisitionStatus.approved ||
+            status == _RequisitionStatus.awaitingSpend ||
+            (requisition.isEmergency && status == _RequisitionStatus.pending));
+    final continueDraft = canEdit && status == _RequisitionStatus.draft;
+    final hasPurpose =
+        requisition.notes.trim().isNotEmpty &&
+        requisition.notes.trim().toLowerCase() !=
+            requisition.title.trim().toLowerCase();
+    final summaryTitle = expense != null
+        ? 'Actual spend'
+        : requisition.approvedAmount != null
+        ? 'Approved amount'
+        : 'Requested amount';
+    final amount =
+        expense?.amount ??
+        requisition.approvedAmount ??
+        requisition.requestedAmount;
+    Future<dynamic>? history;
 
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => _ExpenseDialogShell(
-        title: 'Requisition ${requisition.id}',
-        subtitle: 'Manage approval, actual spend, and any follow-up here.',
-        primaryLabel: 'Close',
-        width: 820,
-        showSecondaryAction: false,
-        persistentActions: [
-          if (linkedExpense == null &&
-              _isCurrentUser(requisition.requesterUserId) &&
-              (requisition.fundingSource == _FundingSource.pettyCash ||
-                  requisition.status == _RequisitionStatus.draft) &&
-              requisition.status != _RequisitionStatus.cancelled &&
-              requisition.status != _RequisitionStatus.fulfilled)
-            OutlinedButton.icon(
-              onPressed: () async {
-                Navigator.pop(dialogContext);
-                await Future<void>.delayed(const Duration(milliseconds: 250));
-                if (mounted) await _editRequisition(requisition);
-              },
-              icon: const Icon(Icons.edit_outlined),
-              label: Text(
-                requisition.status == _RequisitionStatus.draft
-                    ? 'Continue editing'
-                    : 'Edit requisition',
+      builder: (dialogContext) {
+        Future<void> edit() async {
+          Navigator.pop(dialogContext);
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          if (mounted) await _editRequisition(requisition);
+        }
+
+        final (primaryLabel, onPrimary) = switch (true) {
+          _ when advanceTask != null => (
+            advanceTask.label,
+            () => _openAdvanceAction(requisition, advanceTask),
+          ),
+          _ when canRecordSpend => (
+            'Record actual spend',
+            () => _openRecordExpenseDialog(requisition: requisition),
+          ),
+          _ when expense != null => (
+            'Open expense',
+            () => _openExpenseDetailDialog(expense),
+          ),
+          _ => (null, null),
+        };
+        final editFirst = canEdit && (continueDraft || onPrimary == null);
+        return _ExpenseDialogShell(
+          title: requisition.title,
+          subtitle: [
+            requisition.id,
+            if (requisition.isEmergency) 'Emergency',
+          ].join(' · '),
+          actionsAtTop: true,
+          primaryLabel: editFirst
+              ? (continueDraft ? 'Continue editing' : 'Edit requisition')
+              : primaryLabel,
+          width: 620,
+          showSecondaryAction: false,
+          onPrimary: editFirst
+              ? edit
+              : onPrimary == null
+              ? null
+              : () {
+                  Navigator.pop(dialogContext);
+                  onPrimary();
+                },
+          persistentActions: [
+            if (_canApproveFinance &&
+                expense?.approvalStatus ==
+                    _ExpenseApprovalStatus.pendingRatification)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  _ratifyExpense(expense!);
+                },
+                child: const Text('Ratify emergency'),
               ),
-            ),
-          if (_isCurrentUser(requisition.requesterUserId) &&
-              requisition.status != _RequisitionStatus.fulfilled &&
-              requisition.status != _RequisitionStatus.cancelled &&
-              requisition.status != _RequisitionStatus.rejected)
-            TextButton.icon(
-              onPressed: () async {
-                Navigator.pop(dialogContext);
-                await Future<void>.delayed(const Duration(milliseconds: 250));
-                if (mounted) await _cancelRequisition(requisition);
-              },
-              icon: const Icon(Icons.cancel_outlined),
-              label: const Text('Cancel requisition'),
-            ),
-        ],
-        onPrimary: () => Navigator.pop(dialogContext),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _StatusPill(
-                  label: requisition.status.label,
-                  color: requisition.status.color,
+            if (_canApproveFinance &&
+                expense?.varianceStatus == _VarianceStatus.pendingReview)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  _openVarianceReviewDialog(expense!);
+                },
+                child: const Text('Review variance'),
+              ),
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                status.label,
+                style: TextStyle(
+                  color: status.color,
+                  fontWeight: FontWeight.w700,
                 ),
-                if (requisition.isEmergency)
-                  const _StatusPill(
-                    label: 'Emergency route',
-                    color: AppColors.amber,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _FormSection(
-              title: 'Request',
-              child: Column(
-                children: [
-                  _InfoRow('Description', requisition.title),
-                  _InfoRow('Vendor / payee', requisition.payee),
-                  _InfoRow('Category', requisition.category),
-                  _InfoRow('Funding source', requisition.fundingSource.label),
-                  _InfoRow(
-                    'Approved amount',
-                    requisition.approvedAmount == null
-                        ? 'Not approved'
-                        : _money(requisition.approvedAmount!),
-                  ),
-                  _InfoRow('Requested by', requisition.requestedBy),
-                  _InfoRow(
-                    'Approver',
-                    requisition.approver ?? 'Legacy request · not assigned',
-                  ),
-                  _InfoRow('Requested on', _date(requisition.requestedAt)),
-                  _InfoRow(
-                    'Validity',
-                    _requisitionExpiryLabel(requisition.expiresAt),
-                  ),
-                  _InfoRow(
-                    'Reason',
-                    requisition.notes.isEmpty
-                        ? 'Not provided'
-                        : requisition.notes,
-                  ),
-                  if (requisition.isEmergency)
-                    _InfoRow(
-                      'Verbal approver',
-                      requisition.verbalApprover ?? 'Not provided',
-                    ),
-                ],
               ),
-            ),
-            const SizedBox(height: 16),
-            if (linkedExpense == null &&
-                requisition.status == _RequisitionStatus.draft)
-              const _InlineNotice(
-                icon: Icons.edit_note_outlined,
-                color: AppColors.blue,
-                text:
-                    'This requisition is a draft. Edit and resubmit it before approval can continue.',
+              const SizedBox(height: 8),
+              _DialogSummary(
+                title: summaryTitle,
+                value: _money(amount),
+                subtitle: isShopRefund
+                    ? 'Main school account'
+                    : requisition.fundingSource.label,
               ),
-            if (linkedExpense == null &&
-                requisition.status == _RequisitionStatus.pending &&
-                !requisition.isEmergency)
-              _InlineNotice(
-                icon: Icons.pending_actions_outlined,
-                color: AppColors.amber,
-                text:
-                    'Approve this requisition before any money is recorded as spent.',
-              ),
-            if (linkedExpense == null &&
-                requisition.isEmergency &&
-                requisition.status == _RequisitionStatus.pending)
-              const _InlineNotice(
-                icon: Icons.emergency_outlined,
-                color: AppColors.amber,
-                text:
-                    'Verbal authorisation is recorded. Record the payment now; a head teacher must ratify it afterward.',
-              ),
-            if (linkedExpense == null &&
-                requisition.status == _RequisitionStatus.approved)
-              _InlineNotice(
-                icon: Icons.receipt_long_outlined,
-                color: AppColors.blue,
-                text:
-                    'Approval is complete. Record the actual paid amount when spending happens.',
-              ),
-            if (linkedExpense != null) ...[
-              _FormSection(
-                title: 'Actual spend',
-                child: Column(
+              if (requisition.pettyCashPocket case final pocket?)
+                _InfoRow(
+                  status == _RequisitionStatus.awaitingSpend
+                      ? 'Reserved from'
+                      : 'Petty-cash pocket',
+                  pocket.label,
+                ),
+              if (requisition.advanceAmount != null)
+                _InfoRow(
+                  'Released to requester',
+                  _money(requisition.advanceAmount!),
+                ),
+              if (requisition.advanceChangeAmount case final change?)
+                _InfoRow(
+                  status == _RequisitionStatus.fulfilled
+                      ? 'Change received'
+                      : status == _RequisitionStatus.changeDisputed
+                      ? 'Full amount due'
+                      : 'Change for ${requisition.advanceDisburserName ?? 'the disburser'}',
+                  _money(change),
+                ),
+              if (requisition.advanceReportedAmount != null)
+                _InfoRow(
+                  status == _RequisitionStatus.changeDisputed
+                      ? 'Disburser counted'
+                      : 'Requester reported',
+                  _money(requisition.advanceReportedAmount!),
+                ),
+              if (status == _RequisitionStatus.changeDisputed)
+                Text(
+                  isRequester
+                      ? 'Settle the difference with ${requisition.advanceDisburserName ?? 'the disburser'}, then report the full return again.'
+                      : 'The full amount is due. The requester must report the corrected return.',
+                ),
+              if (requisition.payee != 'Not provided')
+                _InfoRow('Payee', requisition.payee),
+              if (requisition.purchase.items.isNotEmpty)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(
+                    'Requested items (${requisition.purchase.items.length})',
+                  ),
+                  children: requisition.purchase.rows,
+                ),
+              if (expense?.purchase.hasDetails == true)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Actual purchase'),
+                  children: expense!.purchase.rows,
+                ),
+              if (requisition.isEmergency &&
+                  status == _RequisitionStatus.pending)
+                const _InlineNotice(
+                  icon: Icons.emergency_outlined,
+                  color: AppColors.amber,
+                  text:
+                      'A head teacher must ratify the payment after it is recorded.',
+                ),
+              const SizedBox(height: 12),
+              StatefulBuilder(
+                builder: (context, setDetailsState) => ExpansionTile(
+                  title: const Text('More details'),
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(bottom: 8),
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  onExpansionChanged: (expanded) {
+                    if (!expanded || history != null) return;
+                    setDetailsState(() {
+                      history = requisition.serverId == null
+                          ? Future<dynamic>.value(const <dynamic>[])
+                          : _financeApi.get(
+                              '/api/schools/${widget.customSchoolId}/finance/notes',
+                              query: {
+                                'parentType': 'REQUISITION',
+                                'parentId': '${requisition.serverId}',
+                              },
+                            );
+                    });
+                  },
                   children: [
-                    _InfoRow('Expense reference', linkedExpense.expenseId),
-                    _InfoRow('Actual amount', _money(linkedExpense.amount)),
-                    _InfoRow('Payment channel', linkedExpense.channel.label),
-                    _InfoRow('Expense status', linkedExpense.status.label),
-                    if (linkedExpense.approvedAmount != null)
-                      _InfoRow('Variance', linkedExpense.varianceLabel),
-                    if (linkedExpense.receiptNumber.isNotEmpty)
-                      _InfoRow('Receipt', linkedExpense.receiptNumber),
+                    if (requisition.advanceDisburserName != null)
+                      _InfoRow('Disburser', requisition.advanceDisburserName!),
+                    if (requisition.advanceReference != null)
+                      _InfoRow(
+                        'Disbursement reference',
+                        requisition.advanceReference!,
+                      ),
+                    if (hasPurpose) _InfoRow('Purpose', requisition.notes),
+                    _InfoRow('Category', requisition.category),
+                    _InfoRow('Requested by', requisition.requestedBy),
+                    _InfoRow('Requested on', _date(requisition.requestedAt)),
+                    if (requisition.approver != null)
+                      _InfoRow('Approver', requisition.approver!),
+                    if (_hasUsableDate(requisition.expiresAt))
+                      _InfoRow(
+                        'Validity',
+                        _requisitionExpiryLabel(requisition.expiresAt),
+                      ),
+                    if (requisition.isEmergency &&
+                        requisition.verbalApprover != null)
+                      _InfoRow('Verbal approver', requisition.verbalApprover!),
+                    if (expense != null) ...[
+                      if (requisition.approvedAmount != null)
+                        _InfoRow(
+                          'Approved amount',
+                          _money(requisition.approvedAmount!),
+                        ),
+                      _InfoRow('Expense reference', expense.expenseId),
+                      _InfoRow('Payment channel', expense.channel.label),
+                      _InfoRow('Expense status', expense.status.label),
+                      if (expense.approvedAmount != null)
+                        _InfoRow('Variance', expense.varianceLabel),
+                      if (expense.receiptNumber.isNotEmpty)
+                        _InfoRow('Receipt', expense.receiptNumber),
+                    ],
+                    const SizedBox(height: 12),
+                    _FormSection(
+                      title: 'Approval history',
+                      child: FutureBuilder<dynamic>(
+                        future: history,
+                        builder: (context, snapshot) {
+                          if (snapshot.connectionState ==
+                              ConnectionState.waiting) {
+                            return const Center(
+                              child: CircularProgressIndicator(),
+                            );
+                          }
+                          if (snapshot.hasError) {
+                            return const Text(
+                              'Approval history could not be loaded.',
+                            );
+                          }
+                          final entries = _financeHistoryEntries(snapshot.data);
+                          if (entries.isEmpty) {
+                            return const Text(
+                              'No approval events have been recorded yet.',
+                            );
+                          }
+                          return Column(
+                            children: [
+                              for (final entry in entries)
+                                _ActionTile(
+                                  icon: entry.icon,
+                                  iconColor: entry.color,
+                                  title: entry.label,
+                                  subtitle: entry.requisitionSubtitle(
+                                    requisition,
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                    if (canEdit && !editFirst || canCancel || canRevoke) ...[
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          if (canEdit && !editFirst)
+                            TextButton(
+                              onPressed: edit,
+                              child: const Text('Edit requisition'),
+                            ),
+                          if (canCancel || canRevoke)
+                            TextButton(
+                              onPressed: () async {
+                                Navigator.pop(dialogContext);
+                                await Future<void>.delayed(
+                                  const Duration(milliseconds: 250),
+                                );
+                                if (mounted) {
+                                  await _cancelRequisition(
+                                    requisition,
+                                    revoke: canRevoke,
+                                  );
+                                }
+                              },
+                              child: Text(
+                                canRevoke
+                                    ? status ==
+                                              _RequisitionStatus.awaitingRelease
+                                          ? 'Revoke disbursement assignment'
+                                          : 'Revoke approval'
+                                    : 'Cancel requisition',
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
             ],
-            _FormSection(
-              title: 'Approval history',
-              child: FutureBuilder<dynamic>(
-                future: history,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return const _InlineNotice(
-                      icon: Icons.sync_problem_outlined,
-                      color: AppColors.amber,
-                      text: 'Approval history could not be loaded.',
-                    );
-                  }
-                  final entries = _financeHistoryEntries(snapshot.data);
-                  if (entries.isEmpty) {
-                    return const Text(
-                      'No approval events have been recorded yet.',
-                      style: TextStyle(color: AppColors.muted),
-                    );
-                  }
-                  return Column(
-                    children: [
-                      for (final entry in entries)
-                        _ActionTile(
-                          icon: entry.icon,
-                          iconColor: entry.color,
-                          title: entry.label,
-                          subtitle:
-                              '${entry.author} · ${_dateTime(entry.createdAt)}${entry.amount == null ? '' : ' · ${_money(entry.amount!)}'}${entry.note.isEmpty ? '' : '\n${entry.note}'}',
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                if (_canApproveFinance &&
-                    _isAssignedRequisitionApprover(requisition) &&
-                    requisition.status == _RequisitionStatus.pending &&
-                    !requisition.isEmergency) ...[
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _approveRequisition(requisition);
-                    },
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Approve'),
-                    style: _primaryButtonStyle(),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _rejectRequisition(requisition);
-                    },
-                    icon: const Icon(Icons.close_outlined),
-                    label: const Text('Reject'),
-                  ),
-                ],
-                if (linkedExpense == null &&
-                    (requisition.status == _RequisitionStatus.approved ||
-                        (requisition.isEmergency &&
-                            requisition.status == _RequisitionStatus.pending)))
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _openRecordExpenseDialog(requisition: requisition);
-                    },
-                    icon: const Icon(Icons.payments_outlined),
-                    label: const Text('Record actual spend'),
-                    style: _primaryButtonStyle(),
-                  ),
-                if (linkedExpense != null)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _openExpenseDetailDialog(linkedExpense!);
-                    },
-                    icon: const Icon(Icons.receipt_long_outlined),
-                    label: const Text('Open expense'),
-                  ),
-                if (_canApproveFinance &&
-                    linkedExpense?.approvalStatus ==
-                        _ExpenseApprovalStatus.pendingRatification)
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _ratifyExpense(linkedExpense!);
-                    },
-                    icon: const Icon(Icons.verified_outlined),
-                    label: const Text('Ratify emergency'),
-                  ),
-                if (_canApproveFinance &&
-                    linkedExpense?.varianceStatus ==
-                        _VarianceStatus.pendingReview)
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                      _openVarianceReviewDialog(linkedExpense!);
-                    },
-                    icon: const Icon(Icons.rule_outlined),
-                    label: const Text('Review variance'),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
   Future<bool> _fulfilRequisition(
     _RequisitionRecord requisition, {
+    required _PurchaseDetails purchase,
     required double actualAmount,
     required String payee,
-    required String description,
     required String receiptNumber,
     required String notes,
     required _PaymentChannel channel,
     required double feeAmount,
+    double? changeDue,
     picker.PlatformFile? receiptAttachment,
   }) async {
     if (requisition.status != _RequisitionStatus.approved &&
+        requisition.status != _RequisitionStatus.awaitingSpend &&
         !(requisition.isEmergency &&
             requisition.status == _RequisitionStatus.pending)) {
       _snack('Only approved requisitions can be fulfilled.');
@@ -7456,32 +8011,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _PaymentChannel.floatMomo => 'MOMO',
       _ => null,
     };
-    final paymentChannel = switch (channel) {
-      _PaymentChannel.floatCash => 'CASH',
-      _PaymentChannel.floatMomo => 'MOMO',
-      _PaymentChannel.schoolCash => 'SCHOOL_CASH',
-      _PaymentChannel.directMomo => 'DIRECT_MOMO',
-      _PaymentChannel.cheque => 'CHEQUE',
-      _PaymentChannel.bankTransfer => 'BANK_TRANSFER',
-    };
     try {
       final created = await _financeApi.post(
         '/api/schools/${widget.customSchoolId}/finance/requisitions/${requisition.serverId}/actual-spend',
         body: {
           'actualAmount': actualAmount,
+          if (purchase.hasDetails) 'purchaseDetails': purchase.toJson(),
           if (pocket != null) 'pocket': pocket,
-          'paymentChannel': paymentChannel,
+          'paymentChannel': channel.apiValue,
           'feeAmount': feeAmount,
-          'vendor': payee.isEmpty ? requisition.payee : payee,
-          'category': requisition.category,
+          'vendor': payee.isEmpty ? null : payee,
+          'category': purchase.category,
           'transactionDate': DateTime.now().toIso8601String().split('T').first,
           'receiptNumber': receiptNumber.trim().isEmpty
               ? null
               : receiptNumber.trim(),
-          'notes': [
-            description.trim(),
-            notes.trim(),
-          ].where((value) => value.isNotEmpty).join(' · '),
+          'notes': notes.trim(),
           'confirmDuplicate': false,
         },
       );
@@ -7510,7 +8055,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _snack('$attachmentError Open the expense to attach it again.');
       } else {
         _snack(
-          requisition.isEmergency
+          changeDue != null
+              ? 'Expense recorded. Return ${_money(changeDue)} and report the handover.'
+              : requisition.isEmergency
               ? 'Emergency expense recorded. Formal ratification is required.'
               : hasVariance
               ? 'Expense recorded. The ${difference > 0 ? 'higher' : 'lower'} actual amount is awaiting variance review.'
@@ -7594,6 +8141,604 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
+  Future<void> _openChangeDialog(
+    _RequisitionRecord item,
+    _AdvanceAction action,
+  ) async {
+    final due = item.advanceChangeAmount;
+    if (item.serverId == null ||
+        due == null ||
+        due <= 0 ||
+        _advanceTask(item) != action) {
+      return;
+    }
+    final confirming = action == _AdvanceAction.confirmChange;
+    final recipient = item.advanceDisburserName ?? 'the disburser';
+    var entered = '';
+    var confirmed = false;
+    var saving = false;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final received = _exactMoneyInput(entered);
+          final matches = received == due;
+          final discrepancy = confirming && received != null && !matches;
+          return _ExpenseDialogShell(
+            title: action.label,
+            subtitle: '${item.id} · ${item.title}',
+            primaryLabel: !confirming
+                ? 'Report return'
+                : discrepancy
+                ? 'Report discrepancy'
+                : 'Confirm receipt',
+            onPrimary: saving || (!discrepancy && !confirmed)
+                ? null
+                : () async {
+                    update(() => saving = true);
+                    final endpoint = !confirming
+                        ? 'report-change'
+                        : discrepancy
+                        ? 'dispute-change'
+                        : 'confirm-change';
+                    final saved = await _runFinanceMutation(
+                      request: () => _financeApi.post(
+                        '/api/schools/${widget.customSchoolId}/finance/requisitions/${item.serverId}/$endpoint',
+                        body: confirming
+                            ? {
+                                'amount': received,
+                                if (!discrepancy)
+                                  'possessionConfirmed': confirmed,
+                              }
+                            : {
+                                'amount': due,
+                                'disburserUserId': item.advanceDisburserId,
+                                'possessionConfirmed': confirmed,
+                              },
+                      ),
+                      successMessage: !confirming
+                          ? 'Return reported. Waiting for $recipient to confirm receipt.'
+                          : discrepancy
+                          ? 'Discrepancy reported. The full ${_money(due)} remains due.'
+                          : 'Change confirmed. Requisition closed.',
+                    );
+                    if (!context.mounted) return;
+                    if (saved) {
+                      Navigator.pop(context);
+                    } else {
+                      update(() => saving = false);
+                    }
+                  },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _DialogSummary(
+                  title: confirming ? 'Change expected' : 'Change returned',
+                  value: _money(due),
+                  subtitle: confirming
+                      ? 'From ${item.requestedBy}'
+                      : 'To $recipient',
+                ),
+                const SizedBox(height: 14),
+                if (confirming) ...[
+                  TextField(
+                    key: const ValueKey('advance-change-received'),
+                    enabled: !saving,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    onChanged: (value) => update(() {
+                      entered = value;
+                      confirmed = false;
+                    }),
+                    decoration: InputDecoration(
+                      labelText: 'Amount received',
+                      prefixText: 'GH¢ ',
+                      errorText: discrepancy
+                          ? '${_money((received - due).abs())} ${received < due ? 'short' : 'over'}. The full ${_money(due)} remains due.'
+                          : entered.isNotEmpty && received == null
+                          ? 'Enter a valid amount with up to two decimal places.'
+                          : null,
+                      errorMaxLines: 3,
+                      suffixIcon: matches
+                          ? const Icon(
+                              Icons.check_circle_outline,
+                              color: AppColors.green,
+                            )
+                          : null,
+                    ),
+                  ),
+                  if (!discrepancy) ...[
+                    const SizedBox(height: 12),
+                    _ExactReceiptConfirmation(
+                      key: const ValueKey('advance-change-confirmed'),
+                      amount: due,
+                      sender: item.requestedBy,
+                      requirePossession: true,
+                      value: confirmed,
+                      onChanged: saving || !matches
+                          ? null
+                          : (value) => update(() => confirmed = value == true),
+                    ),
+                  ],
+                ] else
+                  CheckboxListTile(
+                    key: const ValueKey('advance-change-possession'),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: confirmed,
+                    onChanged: saving
+                        ? null
+                        : (value) => update(() => confirmed = value == true),
+                    title: Text(
+                      'I confirm that ${_money(due)} is now in the possession of $recipient.',
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openAdvanceAction(
+    _RequisitionRecord item,
+    _AdvanceAction action,
+  ) async {
+    final id = item.serverId;
+    if (id == null) return;
+    if (action == _AdvanceAction.reportChange ||
+        action == _AdvanceAction.confirmChange) {
+      await _openChangeDialog(item, action);
+      return;
+    }
+    final channels = item.fundingSource.allowedChannels;
+    final disbursers = _topUpDisbursers
+        .where((actor) => actor.id != item.requesterUserId)
+        .toList();
+    final currentId = widget.currentUserId;
+    final approving = action == _AdvanceAction.approve;
+    int? disburserId = approving
+        ? (disbursers.length == 1 ? disbursers.single.id : null)
+        : item.advanceDisburserId;
+    final recordedMethod = channels
+        .where((value) => value.apiValue == item.advanceChannel)
+        .firstOrNull;
+    var channel = approving ? null : recordedMethod;
+    String amountText = '';
+    String reference = '';
+    String reason = '';
+    bool released = false;
+    bool receiptConfirmed = false;
+    final disburserName =
+        item.advanceDisburserName ??
+        disbursers
+            .where((actor) => actor.id == item.advanceDisburserId)
+            .firstOrNull
+            ?.name ??
+        'the disburser';
+    bool saving = false;
+    String? error;
+    final formKey = GlobalKey<FormState>();
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final needsDisburser = approving && disburserId == null;
+          final assigning =
+              approving && !needsDisburser && disburserId != currentId;
+          final receiving = action == _AdvanceAction.receive;
+          final correcting = action == _AdvanceAction.correct;
+          final recordingRelease =
+              action == _AdvanceAction.release ||
+              (approving && !needsDisburser && !assigning);
+          final choosingMethod =
+              recordingRelease && (approving || recordedMethod == null);
+          final amount = recordingRelease || receiving
+              ? _exactMoneyInput(amountText)
+              : _strictAmount(amountText);
+          final releaseMatches =
+              recordingRelease && amount == item.requestedAmount;
+          final String? releaseAmountError =
+              !recordingRelease || amountText.trim().isEmpty
+              ? null
+              : amount == null
+              ? 'Enter a money amount with up to two decimal places.'
+              : !releaseMatches
+              ? 'Enter exactly ${_money(item.requestedAmount)}.'
+              : null;
+          final receiptMatches =
+              receiving && amount != null && amount == item.advanceAmount;
+          final discrepancy = receiving && amount != null && !receiptMatches;
+          final useReference =
+              channel != null &&
+              channel != _PaymentChannel.floatCash &&
+              channel != _PaymentChannel.schoolCash;
+          final label = receiving
+              ? discrepancy
+                    ? 'Report discrepancy'
+                    : 'Confirm receipt'
+              : needsDisburser || assigning
+              ? 'Assign disburser'
+              : action.label;
+          return PopScope(
+            canPop: !saving,
+            child: _ExpenseDialogShell(
+              title: approving && !recordingRelease
+                  ? 'Review requisition'
+                  : action.label,
+              subtitle: '${item.title} · ${item.id}',
+              primaryLabel: saving ? 'Saving…' : label,
+              secondaryLabel: 'Back',
+              persistentActions: [
+                if (approving && !saving) _rejectReviewButton(context, item),
+              ],
+              onPrimary:
+                  saving ||
+                      needsDisburser ||
+                      (recordingRelease &&
+                          (!releaseMatches || channel == null)) ||
+                      (receiving &&
+                          !discrepancy &&
+                          !(receiptMatches && receiptConfirmed))
+                  ? null
+                  : () async {
+                      if (saving || formKey.currentState?.validate() != true) {
+                        return;
+                      }
+                      final endpoint = switch (action) {
+                        _AdvanceAction.approve => 'approve',
+                        _AdvanceAction.release => 'disburse',
+                        _AdvanceAction.correct => 'resolve-advance',
+                        _AdvanceAction.reportChange ||
+                        _AdvanceAction.confirmChange => throw StateError(
+                          'Use the change dialog.',
+                        ),
+                        _AdvanceAction.receive =>
+                          discrepancy ? 'dispute-advance' : 'confirm-advance',
+                      };
+                      final disbursement = <String, dynamic>{
+                        'disburserUserId': disburserId,
+                        if (channel != null && !assigning)
+                          'paymentChannel': channel!.apiValue,
+                        if (recordingRelease || correcting) 'amount': amount,
+                        if (useReference && !assigning)
+                          'reference': reference.trim(),
+                        'released': released && !assigning,
+                        if (correcting) 'reason': reason.trim(),
+                      };
+                      final body = switch (action) {
+                        _AdvanceAction.approve => <String, dynamic>{
+                          'notes': reason.trim().isNotEmpty
+                              ? reason.trim()
+                              : assigning
+                              ? 'Reviewed ${item.id} and assigned the disbursement.'
+                              : 'Approved ${item.id} for ${_money(item.requestedAmount)}.',
+                          'advance': disbursement,
+                        },
+                        _AdvanceAction.receive => <String, dynamic>{
+                          'amount': amount,
+                          if (discrepancy) 'reason': reason.trim(),
+                        },
+                        _ => disbursement,
+                      };
+                      update(() {
+                        saving = true;
+                        error = null;
+                      });
+                      try {
+                        await _financeApi.post(
+                          '/api/schools/${widget.customSchoolId}/finance/requisitions/$id/$endpoint',
+                          body: body,
+                        );
+                        if (context.mounted) Navigator.pop(context);
+                        await _loadFinanceWorkspace(showLoading: false);
+                        if (mounted) {
+                          _snack(switch (action) {
+                            _AdvanceAction.approve when assigning =>
+                              'Disbursement assigned. Approval completes when the money is released.',
+                            _AdvanceAction.receive when discrepancy =>
+                              'Discrepancy reported. Spending stays blocked until receipt is confirmed.',
+                            _AdvanceAction.receive =>
+                              'Receipt confirmed. You can record the actual spend.',
+                            _AdvanceAction.correct =>
+                              item.isSchoolFundsAdvance
+                                  ? 'Correction recorded. The requester must confirm receipt.'
+                                  : 'Correction recorded. You can record the actual spend.',
+                            _ =>
+                              'Approval and disbursement recorded. The requester must confirm receipt.',
+                          });
+                        }
+                      } on FinanceApiException catch (failure) {
+                        if (context.mounted) {
+                          update(() {
+                            error = failure.message;
+                            saving = false;
+                          });
+                        }
+                      }
+                    },
+              child: Form(
+                key: formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (approving) ...[
+                      _RequisitionApprovalReview(item),
+                      const SizedBox(height: 16),
+                      if (disbursers.isEmpty)
+                        const Text('No eligible disburser is available.')
+                      else if (disbursers.length == 1)
+                        _InfoRow(
+                          'Disburser',
+                          disburserId == currentId
+                              ? '${disbursers.single.name} (me)'
+                              : disbursers.single.name,
+                        )
+                      else ...[
+                        const _PurchaseLabel('Who will release the money?'),
+                        DropdownButtonFormField<int>(
+                          key: const ValueKey('advance-disburser'),
+                          value: disburserId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            hintText: 'Select disburser',
+                          ),
+                          items: disbursers
+                              .map(
+                                (actor) => DropdownMenuItem(
+                                  value: actor.id,
+                                  child: Text(
+                                    actor.id == currentId
+                                        ? '${actor.name} (me)'
+                                        : actor.name,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: saving
+                              ? null
+                              : (value) {
+                                  if (value == disburserId) return;
+                                  update(() {
+                                    disburserId = value;
+                                    amountText = '';
+                                    channel = null;
+                                    reference = '';
+                                    released = false;
+                                  });
+                                },
+                          validator: (value) =>
+                              value == null ? 'Select a disburser.' : null,
+                        ),
+                      ],
+                      if (assigning) ...[
+                        const SizedBox(height: 12),
+                        const Text(
+                          'The disburser will choose the payment method and record the release.',
+                        ),
+                      ],
+                    ] else ...[
+                      _DialogSummary(
+                        title: receiving || correcting
+                            ? 'Recorded disbursement'
+                            : 'Amount to release',
+                        value: _money(
+                          item.advanceAmount ?? item.requestedAmount,
+                        ),
+                        subtitle: receiving
+                            ? 'From $disburserName'
+                            : item.fundingSource.label,
+                      ),
+                      if (recordingRelease)
+                        _InfoRow('Requested by', item.requestedBy),
+                      if (!receiving && recordedMethod != null)
+                        _InfoRow('Disbursement method', recordedMethod.label),
+                    ],
+                    if (choosingMethod) ...[
+                      const SizedBox(height: 12),
+                      const _PurchaseLabel('Disbursement method'),
+                      DropdownButtonFormField<_PaymentChannel>(
+                        key: const ValueKey('advance-payment-method'),
+                        value: channel,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          hintText: 'Select payment method',
+                        ),
+                        items: channels
+                            .map(
+                              (value) => DropdownMenuItem(
+                                value: value,
+                                child: Text(value.label),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: saving
+                            ? null
+                            : (value) {
+                                if (value != null) {
+                                  update(() {
+                                    channel = value;
+                                    reference = '';
+                                    released = false;
+                                  });
+                                }
+                              },
+                      ),
+                    ],
+                    if (receiving ||
+                        correcting ||
+                        (recordingRelease && channel != null)) ...[
+                      const SizedBox(height: 12),
+                      if (correcting && item.advanceReportedAmount != null)
+                        _InfoRow(
+                          'Requester reported',
+                          _money(item.advanceReportedAmount!),
+                        ),
+                      TextFormField(
+                        key: ValueKey(
+                          recordingRelease
+                              ? 'advance-released-amount'
+                              : 'advance-received-amount',
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        readOnly: saving,
+                        onChanged: (value) => update(() {
+                          amountText = value;
+                          receiptConfirmed = false;
+                          released = false;
+                        }),
+                        decoration: InputDecoration(
+                          labelText: recordingRelease
+                              ? 'Amount actually released'
+                              : correcting
+                              ? 'Corrected amount released'
+                              : 'Amount actually received',
+                          prefixText: 'GH¢ ',
+                          errorText:
+                              receiving &&
+                                  amountText.trim().isNotEmpty &&
+                                  amount == null
+                              ? 'Enter an amount with up to two decimal places.'
+                              : releaseAmountError,
+                          errorMaxLines: 2,
+                          helperMaxLines: 2,
+                          helperText: recordingRelease
+                              ? releaseMatches
+                                    ? 'Amount matches the request.'
+                                    : 'Type the amount you released.'
+                              : discrepancy
+                              ? 'The amount differs. Report the discrepancy to the disburser.'
+                              : null,
+                          suffixIcon: releaseMatches || receiptMatches
+                              ? const Icon(
+                                  Icons.check_circle_outline,
+                                  color: AppColors.green,
+                                )
+                              : null,
+                        ),
+                        validator: (_) => recordingRelease && !releaseMatches
+                            ? 'Enter exactly ${_money(item.requestedAmount)}.'
+                            : amount == null ||
+                                  amount < 0 ||
+                                  (correcting &&
+                                      (amount == 0 ||
+                                          amount > item.requestedAmount))
+                            ? 'Enter a valid amount.'
+                            : null,
+                      ),
+                    ],
+                    if (receiving &&
+                        !discrepancy &&
+                        item.advanceAmount != null) ...[
+                      const SizedBox(height: 12),
+                      _ExactReceiptConfirmation(
+                        key: const ValueKey('advance-receipt-confirmed'),
+                        amount: item.advanceAmount!,
+                        sender: disburserName,
+                        value: receiptConfirmed,
+                        onChanged: saving || !receiptMatches
+                            ? null
+                            : (value) => update(
+                                () => receiptConfirmed = value == true,
+                              ),
+                      ),
+                    ],
+                    if (discrepancy || correcting) ...[
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        key: const ValueKey('advance-action-reason'),
+                        readOnly: saving,
+                        minLines: 2,
+                        maxLines: 4,
+                        onChanged: (value) => reason = value,
+                        validator: (value) =>
+                            value == null || value.trim().isEmpty
+                            ? 'Add a note.'
+                            : null,
+                        decoration: InputDecoration(
+                          labelText: discrepancy
+                              ? 'What differed?'
+                              : 'How was the discrepancy resolved?',
+                        ),
+                      ),
+                    ],
+                    if (useReference && (correcting || recordingRelease)) ...[
+                      const SizedBox(height: 12),
+                      KeyedSubtree(
+                        key: ValueKey(channel),
+                        child: TextFormField(
+                          key: const ValueKey('advance-payment-reference'),
+                          readOnly: saving,
+                          maxLength: 120,
+                          onChanged: (value) => reference = value,
+                          validator: (value) =>
+                              value == null || value.trim().isEmpty
+                              ? 'Enter the payment reference.'
+                              : null,
+                          decoration: const InputDecoration(
+                            labelText: 'Payment reference',
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (correcting ||
+                        (recordingRelease && channel != null)) ...[
+                      FormField<bool>(
+                        validator: (_) => released
+                            ? null
+                            : 'Confirm that the funds have been released.',
+                        builder: (field) => CheckboxListTile(
+                          key: const ValueKey('advance-release-confirmed'),
+                          contentPadding: EdgeInsets.zero,
+                          value: released,
+                          onChanged:
+                              saving || (recordingRelease && !releaseMatches)
+                              ? null
+                              : (value) => update(() {
+                                  released = value == true;
+                                  field.didChange(released);
+                                }),
+                          title: Text(
+                            correcting
+                                ? 'I confirm this is the total released after resolving the discrepancy.'
+                                : 'I confirm I released exactly ${_money(item.requestedAmount)} to ${item.requestedBy}.',
+                          ),
+                          subtitle: field.errorText == null
+                              ? null
+                              : Text(
+                                  field.errorText!,
+                                  style: const TextStyle(color: AppColors.red),
+                                ),
+                        ),
+                      ),
+                    ],
+                    if (approving)
+                      _OptionalApprovalNote(
+                        initialValue: reason,
+                        onChanged: (value) => reason = value,
+                      ),
+                    if (error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        error!,
+                        style: const TextStyle(color: AppColors.red),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _approveRequisition(_RequisitionRecord item) async {
     if (!_canApproveFinance) {
       _snack('Your role cannot approve finance requests.');
@@ -7609,64 +8754,33 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       _snack('Only the selected approver can approve this request.');
       return;
     }
+    if (item.isSchoolFundsAdvance) {
+      await _openAdvanceAction(item, _AdvanceAction.approve);
+      return;
+    }
     var approvalNote = '';
-    final formKey = GlobalKey<FormState>();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => _ExpenseDialogShell(
         title: 'Confirm requisition approval',
-        subtitle: 'Review the request before recording your decision.',
+        subtitle: '${item.title} · ${item.id}',
         primaryLabel: 'Confirm approval',
         secondaryLabel: 'Cancel',
+        persistentActions: [_rejectReviewButton(dialogContext, item)],
         width: 560,
-        onPrimary: () {
-          if (!(formKey.currentState?.validate() ?? false)) return;
-          Navigator.pop(dialogContext, true);
-        },
-        child: Form(
-          key: formKey,
-          child: Column(
-            children: [
-              _DialogSummary(
-                title: 'Amount requested',
-                value: _money(item.requestedAmount),
-                subtitle: item.id,
-                color: AppColors.green,
-              ),
-              const SizedBox(height: 14),
-              _FormSection(
-                title: 'Approval confirmation',
-                child: Column(
-                  children: [
-                    _InfoRow('Description', item.title),
-                    _InfoRow('Requested by', item.requestedBy),
-                    _InfoRow('Funding source', item.fundingSource.label),
-                    _InfoRow('Vendor / payee', item.payee),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextFormField(
-                minLines: 2,
-                maxLines: 4,
-                onChanged: (value) => approvalNote = value,
-                validator: (value) => value == null || value.trim().isEmpty
-                    ? 'Add an approval note.'
-                    : null,
-                decoration: const InputDecoration(
-                  labelText: 'Approval note *',
-                  hintText: 'State why this request is approved.',
-                ),
-              ),
-              const SizedBox(height: 14),
-              const _InlineNotice(
-                icon: Icons.verified_user_outlined,
-                color: AppColors.blue,
-                text:
-                    'Confirming will record you as the approver and add this decision to the audit history.',
+        onPrimary: () => Navigator.pop(dialogContext, true),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _RequisitionApprovalReview(item),
+            if (item.fundingSource == _FundingSource.pettyCash) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Approval reserves this amount in the selected petty cash pocket.',
               ),
             ],
-          ),
+            _OptionalApprovalNote(onChanged: (value) => approvalNote = value),
+          ],
         ),
       ),
     );
@@ -7675,13 +8789,24 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       request: () => _financeApi.post(
         '/api/schools/${widget.customSchoolId}/finance/requisitions/${item.serverId}/approve',
         body: {
-          'approvedAmount': item.approvedAmount,
-          'notes': approvalNote.trim(),
+          'approvedAmount': item.requestedAmount,
+          'notes': approvalNote.trim().isEmpty
+              ? 'Approved ${item.id} for ${_money(item.requestedAmount)}.'
+              : approvalNote.trim(),
         },
       ),
       successMessage: '${item.id} approved.',
     );
   }
+
+  Widget _rejectReviewButton(BuildContext context, _RequisitionRecord item) =>
+      TextButton(
+        onPressed: () {
+          Navigator.pop(context);
+          _rejectRequisition(item);
+        },
+        child: const Text('Reject'),
+      );
 
   Future<void> _rejectRequisition(_RequisitionRecord item) async {
     if (!_canApproveFinance) {
@@ -7707,7 +8832,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  Future<void> _cancelRequisition(_RequisitionRecord item) async {
+  Future<void> _cancelRequisition(
+    _RequisitionRecord item, {
+    bool revoke = false,
+  }) async {
+    final actionLabel = revoke
+        ? item.status == _RequisitionStatus.awaitingRelease
+              ? 'Revoke disbursement assignment'
+              : 'Revoke approval'
+        : 'Cancel requisition';
     if (item.status == _RequisitionStatus.fulfilled) {
       _snack('Fulfilled requisitions cannot be cancelled.');
       return;
@@ -7724,7 +8857,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Cancel requisition'),
+          title: Text(actionLabel),
           content: SizedBox(
             width: 440,
             child: Form(
@@ -7733,12 +8866,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 minLines: 3,
                 maxLines: 5,
                 onChanged: (value) => note = value,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
-                    ? 'A cancellation note is required.'
+                    ? 'Enter a reason.'
                     : null,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Required note',
-                  hintText: 'Why is this request being cancelled?',
+                  hintText: revoke
+                      ? 'Why are you revoking this?'
+                      : 'Why is this request being cancelled?',
                 ),
               ),
             ),
@@ -7754,7 +8890,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 Navigator.pop(context, true);
               },
               style: FilledButton.styleFrom(backgroundColor: AppColors.red),
-              child: const Text('Cancel requisition'),
+              child: Text(actionLabel),
             ),
           ],
         ),
@@ -7763,10 +8899,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     if (confirmed != true || !mounted) return;
     await _runFinanceMutation(
       request: () => _financeApi.post(
-        '/api/schools/${widget.customSchoolId}/finance/requisitions/${item.serverId}/cancel',
+        '/api/schools/${widget.customSchoolId}/finance/requisitions/${item.serverId}/${revoke ? 'revoke' : 'cancel'}',
         body: {'note': note.trim()},
       ),
-      successMessage: '${item.id} cancelled.',
+      successMessage: revoke
+          ? '${item.id} approval revoked.'
+          : '${item.id} cancelled.',
     );
   }
 
@@ -7814,6 +8952,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('Request petty-cash top-up'),
+          scrollable: true,
           content: SizedBox(
             width: 480,
             child: Form(
@@ -7832,6 +8971,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     initialValue: amountText,
                     keyboardType: TextInputType.number,
                     onChanged: (v) => amountText = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final amount = _strictAmount(text ?? '');
                       if (amount == null || amount <= 0) {
@@ -7847,20 +8987,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
+                  ApproverFormField<int>(
                     key: const ValueKey('top-up-request-approver'),
                     value: approverId,
                     decoration: const InputDecoration(
                       labelText: 'Approver',
                       helperText: 'Choose someone other than yourself.',
                     ),
-                    items: eligibleApprovers
+                    options: eligibleApprovers
                         .map(
-                          (a) => DropdownMenuItem(
+                          (a) => ApproverOption(
                             value: a.id,
-                            child: Text(
-                              '${a.name} · ${displayRoleName(a.role)}',
-                            ),
+                            name: a.name,
+                            role: a.role,
                           ),
                         )
                         .toList(),
@@ -7880,6 +9019,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     minLines: 2,
                     maxLines: 3,
                     onChanged: (v) => note = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add a request note.'
                         : null,
@@ -7998,6 +9138,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     _money(item.requestedAmount),
                   ),
                   DropdownButtonFormField<int>(
+                    isExpanded: true,
                     key: const ValueKey('top-up-approval-disburser'),
                     value: disburserId,
                     decoration: const InputDecoration(labelText: 'Disburser'),
@@ -8007,10 +9148,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             value: a.id,
                             child: Text(
                               '${a.name} · ${displayRoleName(a.role)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                         )
                         .toList(),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null
                         ? 'Select the person who will disburse the funds.'
                         : null,
@@ -8022,6 +9166,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     minLines: 2,
                     maxLines: 3,
                     onChanged: (v) => note = v,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add an approval note.'
                         : null,
@@ -8094,7 +9239,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 TextField(
                   minLines: 3,
                   maxLines: 4,
-                  onChanged: (value) => reason = value,
+                  onChanged: (value) {
+                    reason = value;
+                    if (errorMessage != null && reason.trim().isNotEmpty) {
+                      setDialogState(() => errorMessage = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Reason for declining',
                     hintText: 'Explain why this top-up cannot be approved',
@@ -8165,14 +9315,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ),
                       )
                       .toList(),
-                  onChanged: (value) =>
-                      setDialogState(() => disburserId = value),
+                  onChanged: (value) => setDialogState(() {
+                    disburserId = value;
+                    if (disburserId != null && note.trim().isNotEmpty) {
+                      error = null;
+                    }
+                  }),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   minLines: 3,
                   maxLines: 4,
-                  onChanged: (value) => note = value,
+                  onChanged: (value) {
+                    note = value;
+                    if (error != null &&
+                        disburserId != null &&
+                        note.trim().isNotEmpty) {
+                      setDialogState(() => error = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Reason for reassignment',
                     errorText: error,
@@ -8237,184 +9398,208 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final dialog = showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => _ExpenseDialogShell(
-          title: correction
-              ? 'Record corrected disbursement'
-              : 'Record disbursement',
-          subtitle: correction
-              ? 'Record the allocation after the problem was corrected.'
-              : 'Issue the exact amount approved for this top-up.',
-          primaryLabel: correction ? 'Save correction' : 'Confirm disbursement',
-          width: 620,
-          onPrimary: () async {
-            if (!(formKey.currentState?.validate() ?? false)) return;
-            final cash = _parseAmount(cashController.text);
-            final momo = _parseAmount(momoController.text);
-            Navigator.pop(dialogContext);
-            await _runFinanceMutation(
-              request: () => _financeApi.post(
-                '/api/schools/${widget.customSchoolId}/finance/top-ups/${item.serverId}/${correction ? 'correct' : 'disburse'}',
-                body: {
-                  'cashAmount': cash,
-                  'momoAmount': momo,
-                  'receiverUserId': selectedReceiverId,
-                  'momoWalletNumber': wallet.trim(),
-                  'disbursementDate': selectedDate
-                      .toIso8601String()
-                      .split('T')
-                      .first,
-                  'reference': reference.trim(),
-                  'notes': notes.trim(),
-                },
-              ),
-              successMessage:
-                  '${_money(approvedAmount)} disbursed. Awaiting recipient confirmation.',
-            );
-          },
-          child: Form(
-            key: formKey,
-            child: Column(
-              children: [
-                _DialogSummary(
-                  title: 'Amount to disburse',
-                  value: _money(approvedAmount),
-                  subtitle: item.requestId,
-                  color: AppColors.blue,
+        builder: (dialogContext, setDialogState) {
+          final cash = _strictAmount(cashController.text);
+          final momo = _strictAmount(momoController.text);
+          final total = cash == null || momo == null ? null : cash + momo;
+          final splitMismatch =
+              total != null && (total - approvedAmount).abs() > .009;
+
+          return _ExpenseDialogShell(
+            title: correction
+                ? 'Record corrected disbursement'
+                : 'Record disbursement',
+            subtitle: correction
+                ? 'Record the allocation after the problem was corrected.'
+                : 'Issue the exact amount approved for this top-up.',
+            primaryLabel: correction
+                ? 'Save correction'
+                : 'Confirm disbursement',
+            width: 620,
+            onPrimary: () async {
+              if (formKey.currentState?.validate() != true || splitMismatch) {
+                return;
+              }
+              final cash = _parseAmount(cashController.text);
+              final momo = _parseAmount(momoController.text);
+              Navigator.pop(dialogContext);
+              await _runFinanceMutation(
+                request: () => _financeApi.post(
+                  '/api/schools/${widget.customSchoolId}/finance/top-ups/${item.serverId}/${correction ? 'correct' : 'disburse'}',
+                  body: {
+                    'cashAmount': cash,
+                    'momoAmount': momo,
+                    'receiverUserId': selectedReceiverId,
+                    'momoWalletNumber': wallet.trim(),
+                    'disbursementDate': selectedDate
+                        .toIso8601String()
+                        .split('T')
+                        .first,
+                    'reference': reference.trim(),
+                    'notes': notes.trim(),
+                  },
                 ),
-                const SizedBox(height: 14),
-                _FormSection(
-                  title: 'Disbursement record',
-                  child: Column(
-                    children: [
-                      DropdownButtonFormField<int>(
-                        value: selectedReceiverId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Select receiver of funds',
-                        ),
-                        items: item.requesterUserId == null
-                            ? const []
-                            : [
-                                DropdownMenuItem(
-                                  value: item.requesterUserId,
-                                  child: Text(
-                                    '${item.receiver ?? item.requester} · Requester',
+                successMessage:
+                    '${_money(approvedAmount)} disbursed. Awaiting recipient confirmation.',
+              );
+            },
+            child: Form(
+              key: formKey,
+              child: Column(
+                children: [
+                  _DialogSummary(
+                    title: 'Amount to disburse',
+                    value: _money(approvedAmount),
+                    subtitle: item.requestId,
+                    color: AppColors.blue,
+                  ),
+                  const SizedBox(height: 14),
+                  _FormSection(
+                    title: 'Disbursement record',
+                    child: Column(
+                      children: [
+                        DropdownButtonFormField<int>(
+                          value: selectedReceiverId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Select receiver of funds',
+                            errorMaxLines: 2,
+                          ),
+                          items: item.requesterUserId == null
+                              ? const []
+                              : [
+                                  DropdownMenuItem(
+                                    value: item.requesterUserId,
+                                    child: Text(
+                                      '${item.receiver ?? item.requester} · Requester',
+                                    ),
                                   ),
-                                ),
-                              ],
-                        validator: (value) => value != item.requesterUserId
-                            ? 'Confirm the requester as the receiver of funds.'
-                            : null,
-                        onChanged: (value) =>
-                            setDialogState(() => selectedReceiverId = value),
-                      ),
-                      const SizedBox(height: 12),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () async {
-                          final picked = await showDatePicker(
-                            context: dialogContext,
-                            initialDate: selectedDate,
-                            firstDate: requestDate,
-                            lastDate: DateTime.now(),
-                          );
-                          if (picked != null) {
-                            setDialogState(() => selectedDate = picked);
-                          }
-                        },
-                        child: InputDecorator(
-                          decoration: const InputDecoration(
-                            labelText: 'Disbursement date',
-                            suffixIcon: Icon(Icons.calendar_today_outlined),
-                          ),
-                          child: Text(_date(selectedDate)),
+                                ],
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
+                          validator: (value) => value != item.requesterUserId
+                              ? 'Confirm the requester as the receiver of funds.'
+                              : null,
+                          onChanged: (value) =>
+                              setDialogState(() => selectedReceiverId = value),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      _TwoFields(
-                        left: TextFormField(
-                          key: const ValueKey('disbursement-cash-amount'),
-                          controller: cashController,
-                          keyboardType: TextInputType.number,
-                          onChanged: (_) => setDialogState(() {}),
-                          validator: (text) {
-                            final value = _strictAmount(text ?? '');
-                            return value == null || value < 0
+                        const SizedBox(height: 12),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            final picked = await showDatePicker(
+                              context: dialogContext,
+                              initialDate: selectedDate,
+                              firstDate: requestDate,
+                              lastDate: DateTime.now(),
+                            );
+                            if (picked != null) {
+                              setDialogState(() => selectedDate = picked);
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: const InputDecoration(
+                              labelText: 'Disbursement date',
+                              suffixIcon: Icon(Icons.calendar_today_outlined),
+                            ),
+                            child: Text(_date(selectedDate)),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        _TwoFields(
+                          left: TextFormField(
+                            key: const ValueKey('disbursement-cash-amount'),
+                            controller: cashController,
+                            keyboardType: TextInputType.number,
+                            onChanged: (_) => setDialogState(() {}),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
+                            validator: (text) {
+                              final value = _strictAmount(text ?? '');
+                              return value == null || value < 0
+                                  ? 'Enter zero or a valid amount.'
+                                  : null;
+                            },
+                            decoration: const InputDecoration(
+                              labelText: 'Cash amount',
+                              prefixText: 'GH¢ ',
+                              errorMaxLines: 2,
+                            ),
+                          ),
+                          right: TextFormField(
+                            key: const ValueKey('disbursement-momo-amount'),
+                            controller: momoController,
+                            keyboardType: TextInputType.number,
+                            onChanged: (_) => setDialogState(() {}),
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
+                            validator: (text) =>
+                                _strictAmount(text ?? '') == null
                                 ? 'Enter zero or a valid amount.'
-                                : null;
-                          },
-                          decoration: const InputDecoration(
-                            labelText: 'Cash amount',
-                            prefixText: 'GH¢ ',
+                                : null,
+                            decoration: const InputDecoration(
+                              labelText: 'MoMo amount',
+                              prefixText: 'GH¢ ',
+                              errorMaxLines: 2,
+                            ),
                           ),
                         ),
-                        right: TextFormField(
-                          key: const ValueKey('disbursement-momo-amount'),
-                          controller: momoController,
-                          keyboardType: TextInputType.number,
-                          onChanged: (_) => setDialogState(() {}),
-                          validator: (text) {
-                            final momo = _strictAmount(text ?? '');
-                            final cash = _strictAmount(cashController.text);
-                            if (momo == null || momo < 0) {
-                              return 'Enter zero or a valid amount.';
-                            }
-                            if (cash != null &&
-                                (cash + momo - approvedAmount).abs() > .009) {
-                              return 'Cash and MoMo must total ${_money(approvedAmount)}.';
-                            }
-                            return null;
-                          },
-                          decoration: const InputDecoration(
-                            labelText: 'MoMo amount',
-                            prefixText: 'GH¢ ',
+                        if (splitMismatch) ...[
+                          const SizedBox(height: 8),
+                          _InlineNotice(
+                            icon: Icons.error_outline,
+                            color: AppColors.red,
+                            text:
+                                'Cash and MoMo must total ${_money(approvedAmount)}. Entered total ${_money(total)}.',
                           ),
-                        ),
-                      ),
-                      if (_parseAmount(momoController.text) > 0) ...[
+                        ],
+                        if (_parseAmount(momoController.text) > 0) ...[
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            key: const ValueKey('disbursement-momo-wallet'),
+                            initialValue: wallet,
+                            onChanged: (v) => wallet = v,
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
+                            validator: (value) =>
+                                value == null || value.trim().isEmpty
+                                ? 'Enter the MoMo wallet number.'
+                                : null,
+                            decoration: const InputDecoration(
+                              labelText: 'MoMo wallet number',
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         TextFormField(
-                          key: const ValueKey('disbursement-momo-wallet'),
-                          initialValue: wallet,
-                          onChanged: (v) => wallet = v,
+                          key: const ValueKey('disbursement-reference'),
+                          onChanged: (value) => reference = value,
+                          decoration: const InputDecoration(
+                            labelText: 'Payment reference (optional)',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const ValueKey('disbursement-note'),
+                          onChanged: (value) => notes = value,
+                          minLines: 2,
+                          maxLines: 3,
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
                           validator: (value) =>
                               value == null || value.trim().isEmpty
-                              ? 'Enter the MoMo wallet number.'
+                              ? 'Add a disbursement note.'
                               : null,
                           decoration: const InputDecoration(
-                            labelText: 'MoMo wallet number',
+                            labelText: 'Disbursement note',
                           ),
                         ),
                       ],
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        key: const ValueKey('disbursement-reference'),
-                        onChanged: (value) => reference = value,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment reference (optional)',
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        key: const ValueKey('disbursement-note'),
-                        onChanged: (value) => notes = value,
-                        minLines: 2,
-                        maxLines: 3,
-                        validator: (value) =>
-                            value == null || value.trim().isEmpty
-                            ? 'Add a disbursement note.'
-                            : null,
-                        decoration: const InputDecoration(
-                          labelText: 'Disbursement note',
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
     unawaited(
@@ -8430,53 +9615,120 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   void _openConfirmTopUpDialog(_TopUpRequest item) {
-    final approvedAmount = item.approvedAmount;
-    if (approvedAmount == null) {
-      _snack('This top-up does not have an approved amount.');
+    final id = item.serverId;
+    final expectedCash = item.cashAmount ?? 0.0;
+    final expectedMomo = item.momoAmount ?? 0.0;
+    if (id == null || item.approvedAmount == null) {
+      _snack('This top-up is not ready for confirmation.');
       return;
     }
+    final canReportProblem =
+        item.status == _TopUpStatus.disbursed ||
+        item.status == _TopUpStatus.corrected;
+    var cashInput = '';
+    var momoInput = '';
     var note = '';
-    String? error;
+    String? noteError;
     showDialog<void>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final cash = _exactMoneyInput(cashInput);
+          final momo = _exactMoneyInput(momoInput);
+          final matches = cash == expectedCash && momo == expectedMomo;
+
+          Widget amountField({
+            required String channel,
+            required String input,
+            required double? entered,
+            required double expected,
+            required ValueChanged<String> onChanged,
+          }) {
+            final matched = entered == expected;
+            final expectedLabel = 'Recorded amount ${_money(expected)}';
+            return TextField(
+              key: ValueKey('top-up-received-$channel'),
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              onChanged: onChanged,
+              decoration: InputDecoration(
+                labelText: '$channel received',
+                prefixText: 'GH¢ ',
+                helperText: expectedLabel,
+                helperMaxLines: 2,
+                errorText: input.trim().isEmpty || matched
+                    ? null
+                    : entered == null
+                    ? 'Enter a valid amount with up to two decimal places.'
+                    : 'Must match ${_money(expected)}.',
+                errorMaxLines: 2,
+                suffixIcon: matched
+                    ? const Icon(
+                        Icons.check_circle_outline,
+                        color: AppColors.green,
+                      )
+                    : null,
+              ),
+            );
+          }
+
           return _ExpenseDialogShell(
             title: 'Confirm amount received',
-            subtitle: 'Confirm the exact allocation recorded by the disburser.',
+            subtitle:
+                'Enter what you received in Cash and MoMo. Enter zero for any method you did not receive.',
             primaryLabel: 'Confirm received',
             width: 500,
-            onPrimary: () async {
-              if (note.trim().isEmpty) {
-                setDialogState(() => error = 'Add a confirmation note.');
-                return;
-              }
-              Navigator.pop(context);
-              final saved = await _runFinanceMutation(
-                request: () => _financeApi.post(
-                  '/api/schools/${widget.customSchoolId}/finance/top-ups/${item.serverId}/confirm',
-                  body: {
-                    'cashAmount': item.cashAmount ?? 0,
-                    'momoAmount': item.momoAmount ?? 0,
-                    'momoWalletNumber': item.momoWalletNumber,
-                    'notes': note.trim(),
+            persistentActions: [
+              if (canReportProblem)
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(dialogContext);
+                    _topUpNoteAction(
+                      item,
+                      'report-problem',
+                      'Report a problem',
+                      'Describe what was wrong with the cash, MoMo amount, or wallet.',
+                    );
                   },
+                  child: const Text('Report a problem'),
                 ),
-                successMessage: 'Top-up confirmed and float restored.',
-              );
-              if (saved && mounted) {
-                setState(() {
-                  _selectedTopUp = null;
-                  _financeLedgerPage = _FinanceLedgerPage.topUps;
-                });
-              }
-            },
+            ],
+            onPrimary: !matches
+                ? null
+                : () async {
+                    if (note.trim().isEmpty) {
+                      setDialogState(
+                        () => noteError = 'Add a confirmation note.',
+                      );
+                      return;
+                    }
+                    Navigator.pop(dialogContext);
+                    final saved = await _runFinanceMutation(
+                      request: () => _financeApi.post(
+                        '/api/schools/${widget.customSchoolId}/finance/top-ups/$id/confirm',
+                        body: {
+                          'cashAmount': cash,
+                          'momoAmount': momo,
+                          'momoWalletNumber': item.momoWalletNumber,
+                          'notes': note.trim(),
+                        },
+                      ),
+                      successMessage: 'Top-up confirmed and float restored.',
+                    );
+                    if (saved && mounted) {
+                      setState(() {
+                        _selectedTopUp = null;
+                        _financeLedgerPage = _FinanceLedgerPage.topUps;
+                      });
+                    }
+                  },
             child: Column(
               children: [
                 _DialogSummary(
-                  title: 'Approved amount',
-                  value: _money(approvedAmount),
-                  subtitle: '${item.requestId} · confirm funds received',
+                  title: 'Recorded disbursement',
+                  value: _money(expectedCash + expectedMomo),
+                  subtitle: item.requestId,
                   color: AppColors.blue,
                 ),
                 const SizedBox(height: 14),
@@ -8484,13 +9736,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   title: 'Recipient confirmation',
                   child: Column(
                     children: [
-                      _ReadOnlyRow(
-                        'Cash received',
-                        _money(item.cashAmount ?? 0),
+                      amountField(
+                        channel: 'Cash',
+                        input: cashInput,
+                        entered: cash,
+                        expected: expectedCash,
+                        onChanged: (value) =>
+                            setDialogState(() => cashInput = value),
                       ),
-                      _ReadOnlyRow(
-                        'MoMo received',
-                        _money(item.momoAmount ?? 0),
+                      const SizedBox(height: 12),
+                      amountField(
+                        channel: 'MoMo',
+                        input: momoInput,
+                        entered: momo,
+                        expected: expectedMomo,
+                        onChanged: (value) =>
+                            setDialogState(() => momoInput = value),
                       ),
                       if (item.momoWalletNumber != null)
                         _ReadOnlyRow('MoMo wallet', item.momoWalletNumber!),
@@ -8498,10 +9759,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       TextField(
                         minLines: 2,
                         maxLines: 3,
-                        onChanged: (value) => note = value,
+                        onChanged: (value) {
+                          note = value;
+                          if (noteError != null && note.trim().isNotEmpty) {
+                            setDialogState(() => noteError = null);
+                          }
+                        },
                         decoration: InputDecoration(
                           labelText: 'Confirmation note',
-                          errorText: error,
+                          errorText: noteError,
                         ),
                       ),
                     ],
@@ -8534,7 +9800,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             child: TextField(
               minLines: 3,
               maxLines: 5,
-              onChanged: (v) => note = v,
+              onChanged: (v) {
+                note = v;
+                if (error != null && note.trim().isNotEmpty) {
+                  setDialogState(() => error = null);
+                }
+              },
               decoration: InputDecoration(
                 labelText: 'Required note',
                 hintText: prompt,
@@ -8804,6 +10075,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       decimal: true,
                     ),
                     onChanged: (_) => setDialogState(() {}),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final moved = _strictAmount(text ?? '');
                       final charge = _strictAmount(fee.text);
@@ -8812,8 +10084,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       }
                       if (charge == null || charge < 0) return null;
                       final available = momoToCash
-                          ? _momoBalance
-                          : _cashBalance;
+                          ? _momoAvailable
+                          : _cashAvailable;
                       if (moved + charge > available) {
                         return '${momoToCash ? 'MoMo' : 'Cash'} has only ${_money(available)} available, including the fee.';
                       }
@@ -8839,6 +10111,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       decimal: true,
                     ),
                     onChanged: (_) => setDialogState(() {}),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (text) {
                       final charge = _strictAmount(text ?? '');
                       if (charge == null || charge < 0) {
@@ -8892,95 +10165,104 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   void _openRefundDialog(_ExpenseRecord item) {
-    final amount = TextEditingController(
-      text: item.refundableAmount.toStringAsFixed(0),
-    );
-    final reference = TextEditingController();
-    final reason = TextEditingController();
     final formKey = GlobalKey<FormState>();
+    var amountInput = '';
+    var reference = '';
+    var reason = '';
     var receivedDate = DateTime.now();
-    var paymentMethod = 'Bank transfer';
-    var affirmed = false;
+    String? paymentMethod;
+    var received = false;
+    var saving = false;
     String? formError;
+
     showDialog<void>(
       context: context,
-      builder: (context) => StatefulBuilder(
+      builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => _ExpenseDialogShell(
           title: 'Record refund received',
           subtitle: '${item.expenseId} · ${item.description}',
-          primaryLabel: 'Record refund',
-          onPrimary: () async {
-            setDialogState(() => formError = null);
-            if (!(formKey.currentState?.validate() ?? false)) return;
-            final termId = _academicTermId;
-            if (termId == null || item.serverId == null) {
-              setDialogState(
-                () => formError =
-                    'The current academic term is unavailable. Refresh and try again.',
-              );
-              return;
-            }
-            final method = switch (paymentMethod) {
-              'Cheque' => 'CHEQUE',
-              'Cash deposit' => 'CASH_DEPOSIT',
-              'School MoMo' => 'DIRECT_MOMO',
-              _ => 'BANK_TRANSFER',
-            };
-            final saved = await _runFinanceMutation(
-              request: () => _financeApi.post(
-                '/api/schools/${widget.customSchoolId}/finance/transactions/${item.serverId}/refunds',
-                body: {
-                  'academicTermId': termId,
-                  'amount': _parseAmount(amount.text),
-                  'reason': reason.text.trim(),
-                  'transactionDate': receivedDate
-                      .toIso8601String()
-                      .split('T')
-                      .first,
-                  'reference': reference.text.trim(),
-                  'paymentMethod': method,
+          primaryLabel: saving ? 'Recording…' : 'Record refund',
+          onPrimary: saving
+              ? null
+              : () async {
+                  if (saving || formKey.currentState?.validate() != true) {
+                    return;
+                  }
+                  final termId = _academicTermId;
+                  final transactionId = item.serverId;
+                  if (termId == null || transactionId == null) {
+                    setDialogState(
+                      () => formError =
+                          'The expense or current term could not be loaded. Refresh and try again.',
+                    );
+                    return;
+                  }
+                  setDialogState(() {
+                    saving = true;
+                    formError = null;
+                  });
+                  final saved = await _runFinanceMutation(
+                    request: () => _financeApi.post(
+                      '/api/schools/${widget.customSchoolId}/finance/transactions/$transactionId/refunds',
+                      body: {
+                        'academicTermId': termId,
+                        'amount': _exactMoneyInput(amountInput),
+                        'reason': reason.trim(),
+                        'transactionDate': receivedDate
+                            .toIso8601String()
+                            .split('T')
+                            .first,
+                        'reference': reference.trim(),
+                        'paymentMethod': paymentMethod,
+                        'receiptConfirmed': received,
+                      },
+                    ),
+                    successMessage: 'Refund recorded in School funds.',
+                  );
+                  if (saved) {
+                    if (mounted &&
+                        _financeLedgerPage == _FinanceLedgerPage.refunds) {
+                      await _loadRefundRegister();
+                    }
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                  } else if (dialogContext.mounted) {
+                    setDialogState(() => saving = false);
+                  }
                 },
-              ),
-              successMessage:
-                  'Refund received into School funds and linked to ${item.expenseId}.',
-            );
-            if (saved) {
-              if (_financeLedgerPage == _FinanceLedgerPage.refunds) {
-                await _loadRefundRegister();
-              }
-              if (context.mounted) Navigator.pop(context);
-            }
-          },
           child: Form(
             key: formKey,
             autovalidateMode: AutovalidateMode.onUserInteraction,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const _InlineNotice(
-                  icon: Icons.account_balance_outlined,
-                  color: AppColors.blue,
-                  text:
-                      'Record this only after the money has been received. It will go to School funds and will not change the petty-cash float.',
+                const Text(
+                  'This refund will be recorded in School funds.',
+                  style: TextStyle(color: AppColors.muted),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 TextFormField(
-                  controller: amount,
+                  key: const ValueKey('expense-refund-amount'),
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
-                  validator: (text) {
-                    final value = _strictAmount(text ?? '');
-                    if (value == null || value <= 0) {
-                      return 'Enter an amount greater than zero.';
+                  readOnly: saving,
+                  onChanged: (value) => amountInput = value,
+                  validator: (value) {
+                    final amount = _exactMoneyInput(value ?? '');
+                    if (amount == null || amount <= 0) {
+                      return 'Enter the amount received, up to two decimal places.';
                     }
-                    if (value > item.refundableAmount) {
-                      return 'Maximum available refund is ${_money(item.refundableAmount)}.';
+                    if (amount > item.refundableAmount) {
+                      return 'The remaining refundable amount is ${_money(item.refundableAmount)}.';
                     }
                     return null;
                   },
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Amount received',
                     prefixText: 'GH¢ ',
+                    helperText:
+                        'Up to ${_money(item.refundableAmount)} refundable',
+                    errorMaxLines: 2,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -8988,55 +10270,57 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   label: 'Date received',
                   date: receivedDate,
                   onPressed: () async {
+                    if (saving) return;
                     final selected = await showDatePicker(
                       context: context,
                       initialDate: receivedDate,
                       firstDate: item.transactionDate,
                       lastDate: DateTime.now(),
                     );
-                    if (selected != null) {
+                    if (selected != null && context.mounted) {
                       setDialogState(() => receivedDate = selected);
                     }
                   },
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
+                  key: const ValueKey('expense-refund-method'),
                   value: paymentMethod,
-                  items:
-                      const [
-                            'Bank transfer',
-                            'Cheque',
-                            'Cash deposit',
-                            'School MoMo',
-                          ]
-                          .map(
-                            (value) => DropdownMenuItem(
-                              value: value,
-                              child: Text(value),
-                            ),
-                          )
-                          .toList(),
-                  onChanged: (value) => setDialogState(
-                    () => paymentMethod = value ?? paymentMethod,
-                  ),
+                  isExpanded: true,
+                  items: _refundPaymentMethods.entries
+                      .map(
+                        (method) => DropdownMenuItem(
+                          value: method.key,
+                          child: Text(method.value),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: saving ? null : (value) => paymentMethod = value,
+                  validator: (value) => value == null
+                      ? 'Select how the refund was received.'
+                      : null,
                   decoration: const InputDecoration(
                     labelText: 'How the refund was received',
+                    errorMaxLines: 2,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
-                  controller: reference,
+                  readOnly: saving,
+                  onChanged: (value) => reference = value,
                   validator: (value) => value == null || value.trim().isEmpty
-                      ? 'Enter the bank, deposit, cheque, or MoMo reference.'
+                      ? 'Enter the receipt or payment reference.'
                       : null,
                   decoration: const InputDecoration(
                     labelText: 'Receipt reference',
-                    hintText: 'Bank credit, deposit slip, cheque, or MoMo ID',
+                    hintText: 'Receipt number or transaction ID',
+                    errorMaxLines: 2,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
-                  controller: reason,
+                  readOnly: saving,
+                  onChanged: (value) => reason = value,
                   minLines: 2,
                   maxLines: 3,
                   validator: (value) => value == null || value.trim().isEmpty
@@ -9044,49 +10328,42 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       : null,
                   decoration: const InputDecoration(labelText: 'Reason'),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 FormField<bool>(
-                  initialValue: affirmed,
+                  initialValue: false,
                   validator: (value) => value == true
                       ? null
-                      : 'Confirm that the money has been received.',
-                  builder: (field) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: affirmed,
-                        onChanged: (value) {
-                          setDialogState(() => affirmed = value ?? false);
-                          field.didChange(value ?? false);
-                        },
-                        title: const Text(
-                          'I confirm that this refund has been received into School funds.',
-                        ),
-                        controlAffinity: ListTileControlAffinity.leading,
-                      ),
-                      if (field.hasError)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 12),
-                          child: Text(
+                      : 'Confirm the school has received the refund.',
+                  builder: (field) => CheckboxListTile(
+                    key: const ValueKey('expense-refund-receipt-confirmation'),
+                    contentPadding: EdgeInsets.zero,
+                    value: field.value ?? false,
+                    onChanged: saving
+                        ? null
+                        : (value) {
+                            received = value ?? false;
+                            field.didChange(received);
+                          },
+                    title: const Text(
+                      'I confirm the school has received this refund and has access to the money.',
+                    ),
+                    subtitle: field.errorText == null
+                        ? null
+                        : Text(
                             field.errorText!,
                             style: TextStyle(
                               color: Theme.of(context).colorScheme.error,
-                              fontSize: 12,
                             ),
                           ),
-                        ),
-                    ],
+                    controlAffinity: ListTileControlAffinity.leading,
                   ),
                 ),
-                if (formError != null) ...[
-                  const SizedBox(height: 8),
+                if (formError != null)
                   _InlineNotice(
                     icon: Icons.error_outline,
                     color: AppColors.red,
                     text: formError!,
                   ),
-                ],
               ],
             ),
           ),
@@ -9099,164 +10376,160 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     if (!_canRequestExpenseReversal(item)) return;
     final approvers = _topUpApprovers
         .where((actor) => actor.id != widget.currentUserId)
+        .map(
+          (actor) => ApproverOption(
+            value: actor.id,
+            name: actor.name,
+            role: actor.role,
+          ),
+        )
         .toList();
     if (approvers.isEmpty) {
       _snack('No independent expense-reversal approver is available.');
       return;
     }
-    var reasonType = _ExpenseReversalReason.duplicate;
+    final pocket = item.channel == _PaymentChannel.floatMomo ? 'MoMo' : 'Cash';
+    final effect = item.source == _ExpenseSource.pettyCash
+        ? 'If approved, this amount returns to the $pocket pocket.'
+        : 'If approved, this amount is removed from school expense totals.';
+    _ExpenseReversalReason? reasonType;
     var reason = '';
     int? approverId;
-    var affirmed = false;
+    var saving = false;
     final formKey = GlobalKey<FormState>();
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Request expense reversal'),
-          content: SizedBox(
-            width: 540,
-            child: Form(
-              key: formKey,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _DialogSummary(
-                      title: item.expenseId,
-                      value: _money(item.amount),
-                      subtitle:
-                          '${item.description} · ${item.source.label} · ${item.channel.label}',
-                      color: AppColors.red,
-                    ),
-                    const SizedBox(height: 14),
-                    const _InlineNotice(
-                      icon: Icons.info_outline,
-                      color: AppColors.amber,
-                      text:
-                          'Use reversal only when the expense record itself is wrong. If a valid payment was later returned, record a refund instead. Reversal is always for the full expense.',
-                    ),
-                    const SizedBox(height: 14),
-                    DropdownButtonFormField<_ExpenseReversalReason>(
-                      value: reasonType,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Recording error type',
-                      ),
-                      items: _ExpenseReversalReason.values
-                          .map(
-                            (value) => DropdownMenuItem(
-                              value: value,
-                              child: Text(value.label),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) {
-                        if (value != null) {
-                          setDialogState(() => reasonType = value);
-                        }
+        builder: (context, setDialogState) => _ExpenseDialogShell(
+          title: 'Request expense reversal',
+          subtitle: item.description,
+          primaryLabel: saving ? 'Sending…' : 'Send for approval',
+          primaryKey: const ValueKey('submit-expense-reversal'),
+          width: 540,
+          onPrimary: saving
+              ? null
+              : () async {
+                  if (saving || formKey.currentState?.validate() != true) {
+                    return;
+                  }
+
+                  setDialogState(() => saving = true);
+                  final saved = await _runFinanceMutation(
+                    request: () => _financeApi.post(
+                      '/api/schools/${widget.customSchoolId}/finance/transactions/${item.serverId}/reversals',
+                      body: {
+                        'reasonCode': reasonType!.code,
+                        'reason': reason.trim(),
+                        'approverUserId': approverId,
                       },
                     ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      minLines: 3,
-                      maxLines: 5,
-                      onChanged: (value) => reason = value,
-                      validator: (value) => (value?.trim().length ?? 0) < 10
-                          ? 'Explain the error in at least 10 characters.'
-                          : null,
-                      decoration: const InputDecoration(
-                        labelText: 'Reason and evidence *',
-                        hintText:
-                            'Explain what was recorded incorrectly and how it was verified.',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
-                      key: const ValueKey('expense-reversal-approver'),
-                      value: approverId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Independent approver *',
-                      ),
-                      hint: const Text('Choose who will decide this reversal'),
-                      items: approvers
-                          .map(
-                            (actor) => DropdownMenuItem(
-                              value: actor.id,
-                              child: Text(
-                                '${actor.name} · ${displayRoleName(actor.role)}',
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      validator: (value) => value == null
-                          ? 'Select an independent approver.'
-                          : null,
-                      onChanged: (value) =>
-                          setDialogState(() => approverId = value),
-                    ),
-                    const SizedBox(height: 12),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: affirmed,
-                      onChanged: (value) =>
-                          setDialogState(() => affirmed = value ?? false),
-                      title: const Text(
-                        'I confirm this expense record is erroneous and the full amount must be reviewed for reversal.',
-                      ),
-                      subtitle: Text(
-                        item.source == _ExpenseSource.pettyCash
-                            ? 'If approved, ${_money(item.amount)} returns to the ${item.channel == _PaymentChannel.floatMomo ? 'MoMo' : 'Cash'} pocket.'
-                            : 'If approved, ${_money(item.amount)} is removed from school-expense totals. Petty cash is not changed.',
-                      ),
-                    ),
-                    if (!affirmed)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 12),
-                        child: Text(
-                          'Confirm the statement before submitting.',
-                          style: TextStyle(color: AppColors.red, fontSize: 12),
-                        ),
-                      ),
-                  ],
+                    successMessage: 'Expense reversal submitted for approval.',
+                  );
+                  if (!dialogContext.mounted) return;
+                  if (saved) {
+                    Navigator.pop(dialogContext);
+                  } else {
+                    setDialogState(() => saving = false);
+                  }
+                },
+          child: Form(
+            key: formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _DialogSummary(
+                  title: 'Full amount to reverse',
+                  value: _money(item.amount),
+                  subtitle:
+                      '${item.expenseId} · ${item.source.label} · ${item.channel.label}',
+                  color: AppColors.blue,
                 ),
-              ),
+                const SizedBox(height: 10),
+                Text(effect),
+                const SizedBox(height: 4),
+                const Text(
+                  'If you returned an item, use Record refund once the supplier pays the school back.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<_ExpenseReversalReason>(
+                  key: const ValueKey('expense-reversal-error-type'),
+                  value: reasonType,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Recording error type *',
+                    hintText: 'Select an error type',
+                  ),
+                  items: _ExpenseReversalReason.values
+                      .map(
+                        (value) => DropdownMenuItem(
+                          value: value,
+                          child: Text(value.label),
+                        ),
+                      )
+                      .toList(),
+                  validator: (value) =>
+                      value == null ? 'Select an error type.' : null,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  onChanged: saving ? null : (value) => reasonType = value,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  minLines: 2,
+                  maxLines: 4,
+                  readOnly: saving,
+                  onChanged: (value) => reason = value,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: (value) => (value?.trim().length ?? 0) < 10
+                      ? 'Explain the error in at least 10 characters.'
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason for reversal *',
+                    hintText: 'Describe the error and how you verified it.',
+                    errorMaxLines: 2,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ApproverFormField<int>(
+                  key: const ValueKey('expense-reversal-approver'),
+                  value: approverId,
+                  decoration: const InputDecoration(
+                    labelText: 'Independent approver *',
+                    hintText: 'Select approver',
+                  ),
+                  options: approvers,
+                  validator: (value) =>
+                      value == null ? 'Select an independent approver.' : null,
+                  onChanged: saving
+                      ? null
+                      : (value) => setDialogState(() => approverId = value),
+                ),
+                const SizedBox(height: 4),
+                FormField<bool>(
+                  initialValue: false,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: (value) =>
+                      value == true ? null : 'Confirm the full reversal.',
+                  builder: (field) => CheckboxListTile(
+                    controlAffinity: ListTileControlAffinity.leading,
+                    contentPadding: EdgeInsets.zero,
+                    value: field.value ?? false,
+                    onChanged: saving ? null : field.didChange,
+                    title: const Text(
+                      'I confirm this expense was recorded in error, and I want to reverse the entire amount.',
+                    ),
+                    subtitle: field.errorText == null
+                        ? null
+                        : Text(
+                            field.errorText!,
+                            style: const TextStyle(color: AppColors.red),
+                          ),
+                  ),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              key: const ValueKey('submit-expense-reversal'),
-              onPressed: () async {
-                if (!(formKey.currentState?.validate() ?? false) ||
-                    !affirmed ||
-                    item.serverId == null) {
-                  return;
-                }
-                final saved = await _runFinanceMutation(
-                  request: () => _financeApi.post(
-                    '/api/schools/${widget.customSchoolId}/finance/transactions/${item.serverId}/reversals',
-                    body: {
-                      'reasonCode': reasonType.code,
-                      'reason': reason.trim(),
-                      'approverUserId': approverId,
-                    },
-                  ),
-                  successMessage: 'Expense reversal submitted for approval.',
-                );
-                if (saved && dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
-                }
-              },
-              style: _primaryButtonStyle(),
-              child: const Text('Submit reversal'),
-            ),
-          ],
         ),
       ),
     );
@@ -9302,6 +10575,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     controller: note,
                     minLines: 2,
                     maxLines: 4,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Enter a decision note.'
                         : null,
@@ -9366,21 +10640,96 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  ApprovalItem _reversalReviewItem(
+    _ExpenseReversal reversal,
+    _ExpenseRecord expense,
+  ) {
+    final pocket = expense.channel == _PaymentChannel.floatMomo
+        ? 'MoMo'
+        : 'Cash';
+    final funding = expense.source == _ExpenseSource.pettyCash
+        ? 'Petty cash · $pocket pocket'
+        : expense.source.label;
+    final fields = {
+      'Expense ID': expense.expenseId,
+      'Description': expense.description,
+      'Recorded amount': _money(expense.amount),
+      'Amount to reverse': _money(reversal.amount),
+      'Funding source': funding,
+      'Payment channel': expense.recordedPaymentMethod ?? expense.channel.label,
+      'Payee': expense.payee,
+      'Receipt': expense.receiptNumber,
+      'Reason type': reversal.reasonLabel,
+    };
+    return ApprovalItem(
+      key: 'FINANCE_EXPENSE_REVERSAL:${reversal.serverId}',
+      type: 'FINANCE_EXPENSE_REVERSAL',
+      entityId: reversal.serverId!,
+      category: 'Expenses & petty cash',
+      title: 'Expense reversal · ${reversal.reference}',
+      subtitle: expense.description,
+      status: 'PENDING_APPROVAL',
+      amount: reversal.amount,
+      requesterName: reversal.requester,
+      approverName: reversal.approver,
+      reason: reversal.notes,
+      requesterNote: reversal.notes,
+      submittedAt: reversal.requestedAt,
+      canApprove: true,
+      canReject: true,
+      canWithdraw: false,
+      sourcePage: 'expenses',
+      detailSections: [
+        ApprovalDetailSection(
+          title: 'Expense reversal request',
+          description: '',
+          entries: [
+            ApprovalDetailEntry(
+              title: expense.expenseId,
+              subtitle: expense.description,
+              fields: [
+                for (final field in fields.entries)
+                  ApprovalDetailField(
+                    label: field.key,
+                    value: field.value,
+                    emphasized: false,
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Future<void> _reviewExpenseReversal(_ExpenseReversal reversal) async {
     final reversalId = reversal.serverId;
     if (reversalId == null) {
       _snack('This reversal cannot be opened right now.');
       return;
     }
+    if (!_isCurrentUser(reversal.approverUserId) ||
+        _isCurrentUser(reversal.requesterUserId) ||
+        reversal.status != _ExpenseReversalStatus.pending) {
+      return;
+    }
     try {
-      final inbox = await _approvalApi.getInbox(widget.customSchoolId);
+      final expense = _expenses
+          .where((item) => item.serverId == reversal.parentTransactionId)
+          .firstOrNull;
       ApprovalItem? approval;
-      for (final item in [...inbox.myApprovals, ...inbox.myRequests]) {
-        if (item.type == 'FINANCE_EXPENSE_REVERSAL' &&
-            item.entityId == reversalId) {
-          approval = item;
-          break;
-        }
+      if (expense != null) {
+        approval = _reversalReviewItem(reversal, expense);
+      } else {
+        // An older expense may be outside the loaded term.
+        final inbox = await _approvalApi.getInbox(widget.customSchoolId);
+        approval = inbox.myApprovals
+            .where(
+              (item) =>
+                  item.type == 'FINANCE_EXPENSE_REVERSAL' &&
+                  item.entityId == reversalId,
+            )
+            .firstOrNull;
       }
       if (!mounted) return;
       if (approval == null) {
@@ -9426,140 +10775,218 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<void> _openExpenseDetailDialog(_ExpenseRecord item) async {
-    _RequisitionRecord? linkedRequisition;
-    if (item.requisitionId != null) {
-      for (final requisition in _requisitions) {
-        if (requisition.id == item.requisitionId ||
-            requisition.serverId?.toString() == item.requisitionId) {
-          linkedRequisition = requisition;
-          break;
-        }
-      }
-    }
-
-    final approvedAmount = item.approvedAmount;
+    final linkedRequisition = _requisitions
+        .where(
+          (requisition) =>
+              item.requisitionId != null &&
+              (requisition.id == item.requisitionId ||
+                  requisition.serverId?.toString() == item.requisitionId),
+        )
+        .firstOrNull;
+    final requisitionReference = _requisitionReference(item.requisitionId);
+    final requestedItems = linkedRequisition?.purchase.items ?? const [];
+    final approvedAmount =
+        item.approvedAmount ?? linkedRequisition?.approvedAmount;
+    final approvalLabel = item.isEmergency
+        ? 'Verbal estimate'
+        : 'Approved amount';
     final difference = approvedAmount == null
         ? 0.0
         : item.amount - approvedAmount;
-    final hasVariance = approvedAmount != null && difference.abs() > 0.005;
-    final varianceSummary = hasVariance
-        ? '${_money(difference.abs())} ${difference > 0 ? 'higher' : 'lower'} than approved'
-        : 'No variance';
-    final reversalHistory =
-        _expenseReversals
-            .where((reversal) => reversal.parentTransactionId == item.serverId)
-            .toList()
-          ..sort((a, b) => b.requestedAt.compareTo(a.requestedAt));
-    var history = <_FinanceHistoryEntry>[];
-    if (item.serverId != null) {
-      try {
-        final response = await _financeApi.get(
-          '/api/schools/${widget.customSchoolId}/finance/notes',
-          query: {'parentType': 'TRANSACTION', 'parentId': '${item.serverId}'},
-        );
-        history = _financeHistoryEntries(response);
-      } on FinanceApiException {
-        // The expense remains usable when its audit notes cannot be loaded.
-      }
-    }
-    if (!mounted) return;
+    final paymentMethod = item.recordedPaymentMethod ?? item.channel.label;
+    final showNet =
+        item.refundedAmount > 0 || item.status == _ExpenseStatus.reversed;
+    Future<dynamic>? reviewHistory;
 
-    showDialog<void>(
+    Widget section(
+      String title, {
+      String? summary,
+      required List<Widget> children,
+      ValueChanged<bool>? onExpansionChanged,
+    }) {
+      const divider = Border(top: BorderSide(color: AppColors.border));
+      return ExpansionTile(
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        subtitle: summary == null
+            ? null
+            : Text(summary, style: const TextStyle(color: AppColors.muted)),
+        dense: true,
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 8),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        shape: divider,
+        collapsedShape: divider,
+        onExpansionChanged: onExpansionChanged,
+        children: children,
+      );
+    }
+
+    await showDialog<void>(
       context: context,
       builder: (context) => _ExpenseDialogShell(
         title: item.description,
-        subtitle: '${item.expenseId} · ${item.status.label}',
+        subtitle: item.expenseId,
         primaryLabel: 'Close',
         showSecondaryAction: false,
-        width: 620,
+        width: 560,
         onPrimary: () => Navigator.pop(context),
+        persistentActions: [
+          _expenseDetailActions(context, item, linkedRequisition),
+        ],
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _DialogSummary(
-              title: 'Actual expense',
-              value: _money(item.amount),
-              subtitle:
-                  '${item.source.label} · ${item.channel.label} · ${_date(item.transactionDate)}',
-              color: hasVariance ? AppColors.amber : AppColors.green,
-            ),
-            const SizedBox(height: 14),
-            _FormSection(
-              title: 'Payment record',
-              child: Column(
-                children: [
-                  _InfoRow('Expense ID', item.expenseId),
-                  _InfoRow('Status', item.status.label),
-                  _InfoRow('Funding source', item.source.label),
-                  _InfoRow('Payment channel', item.channel.label),
-                  if (item.momoFee > 0)
-                    _InfoRow('MoMo fee', _money(item.momoFee)),
-                  if (item.requisitionId != null)
-                    _InfoRow(
-                      'Requisition',
-                      _requisitionReference(item.requisitionId)!,
-                    ),
-                  if (item.linkedExpenseId != null)
-                    _InfoRow('Linked expense', item.linkedExpenseId!),
-                  _InfoRow(
-                    'Receipt',
-                    item.receiptNumber.isEmpty
-                        ? 'Not provided'
-                        : item.receiptNumber,
-                  ),
-                ],
-              ),
-            ),
-            if (approvedAmount != null) ...[
-              const SizedBox(height: 14),
-              _FormSection(
-                title: 'Approval and variance',
-                child: Column(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _InfoRow(
-                      item.isEmergency ? 'Verbal estimate' : 'Approved amount',
-                      _money(approvedAmount),
+                    const Text(
+                      'Actual expense',
+                      style: TextStyle(color: AppColors.muted),
                     ),
-                    _InfoRow('Actual amount', _money(item.amount)),
-                    _InfoRow('Difference', varianceSummary),
-                    _InfoRow('Review status', item.varianceStatus.label),
-                    if (item.approvalStatus ==
-                        _ExpenseApprovalStatus.pendingRatification)
-                      _InfoRow('Emergency approval', item.approvalStatus.label),
+                    Text(
+                      _money(item.amount),
+                      style: const TextStyle(
+                        color: AppColors.text,
+                        fontSize: 28,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ],
                 ),
+                _StatusPill(label: item.status.label, color: item.status.color),
+              ],
+            ),
+            if (showNet) ...[
+              const SizedBox(height: 6),
+              Text(
+                [
+                  if (item.refundedAmount > 0)
+                    'Refunded ${_money(item.refundedAmount)}',
+                  'Net ${_money(item.accountingAmount)}',
+                ].join(' · '),
+                style: const TextStyle(color: AppColors.muted),
               ),
             ],
-            if (reversalHistory.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _FormSection(
-                title: 'Reversal history',
-                child: Column(
-                  children: [
-                    for (final reversal in reversalHistory)
-                      _ActionTile(
-                        icon: Icons.cancel_presentation_outlined,
-                        iconColor: reversal.status.color,
-                        title:
-                            '${reversal.reference} · ${reversal.status.label}',
-                        subtitle:
-                            '${reversal.reasonLabel} · requested by ${reversal.requester} · approver ${reversal.approver}\n${reversal.notes}',
-                        trailing: _StatusPill(
-                          label: reversal.status.label,
-                          color: reversal.status.color,
-                        ),
+            const SizedBox(height: 16),
+            section(
+              'Payment record',
+              summary: '${item.source.label} · $paymentMethod',
+              children: [
+                if (_hasUsableDate(item.transactionDate))
+                  _InfoRow('Payment date', _date(item.transactionDate)),
+                if (item.payee != 'Not provided') _InfoRow('Payee', item.payee),
+                _InfoRow('Recorded by', item.recordedBy),
+                _InfoRow('Receipt', item.receiptSummary),
+                if (item.momoFee > 0) ...[
+                  _InfoRow('MoMo fee', _money(item.momoFee)),
+                  _InfoRow('Total paid', _money(item.amount + item.momoFee)),
+                ],
+                if (item.linkedExpenseId != null)
+                  _InfoRow('Linked expense', item.linkedExpenseId!),
+              ],
+            ),
+            if (requestedItems.isNotEmpty || item.purchase.hasDetails)
+              section(
+                'Purchase details',
+                children: [
+                  const SizedBox(height: 8),
+                  if (requestedItems.isNotEmpty)
+                    _PurchaseItemList(
+                      title: 'Requested items',
+                      items: requestedItems,
+                      showTotal: true,
+                    ),
+                  if (item.purchase.items.isNotEmpty) ...[
+                    if (requestedItems.isNotEmpty)
+                      const Divider(height: 28, color: AppColors.border),
+                    _PurchaseItemList(
+                      title: 'Actual items',
+                      items: item.purchase.items,
+                      showTotal: true,
+                    ),
+                  ],
+                  if (item.purchase.receipts.isNotEmpty) ...[
+                    const Divider(height: 28, color: AppColors.border),
+                    const _PurchaseHeading('Supplier receipts'),
+                    for (final receipt in item.purchase.receipts)
+                      _InfoRow(
+                        receipt.receiptLabel,
+                        _money(receipt.cents / 100),
                       ),
                   ],
-                ),
+                  if (item.purchase.reason.isNotEmpty) ...[
+                    const Divider(height: 28, color: AppColors.border),
+                    const _PurchaseLabel('Reason for changes'),
+                    Text(item.purchase.reason),
+                  ],
+                ],
               ),
-            ],
-            if (item.notes.isNotEmpty ||
+            if (approvedAmount != null ||
+                requisitionReference != null ||
+                item.isEmergency)
+              section(
+                'Approval',
+                summary: approvedAmount == null
+                    ? requisitionReference
+                    : '$approvalLabel ${_money(approvedAmount)}',
+                children: [
+                  if (requisitionReference != null)
+                    _InfoRow('Requisition', requisitionReference),
+                  if (linkedRequisition?.approver case final approver?)
+                    _InfoRow('Approver', approver),
+                  if (linkedRequisition?.approvedAt case final approvedAt?)
+                    _InfoRow('Approved on', _date(approvedAt)),
+                  if (item.isEmergency)
+                    _InfoRow('Emergency approval', item.approvalStatus.label),
+                  if (approvedAmount != null)
+                    _InfoRow(
+                      'Difference',
+                      difference.abs() <= 0.005
+                          ? 'No variance'
+                          : '${_money(difference.abs())} ${difference > 0 ? 'higher' : 'lower'} than approved',
+                    ),
+                  if (item.varianceStatus != _VarianceStatus.none)
+                    _InfoRow('Review status', item.varianceStatus.label),
+                ],
+              ),
+            section(
+              'Transaction history',
+              children: [
+                _ExpenseTransactionHistory(
+                  item: item,
+                  requisition: requisitionReference,
+                ),
+              ],
+            ),
+            if (item.serverId != null ||
+                item.notes.isNotEmpty ||
                 item.varianceExplanation.isNotEmpty ||
-                item.varianceReviewNotes.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _FormSection(
-                title: 'Notes',
-                child: Column(
+                item.varianceReviewNotes.isNotEmpty)
+              StatefulBuilder(
+                builder: (context, setSectionState) => section(
+                  'Notes and review',
+                  onExpansionChanged: (expanded) {
+                    if (!expanded ||
+                        reviewHistory != null ||
+                        item.serverId == null) {
+                      return;
+                    }
+                    setSectionState(() {
+                      reviewHistory = _financeApi.get(
+                        '/api/schools/${widget.customSchoolId}/finance/notes',
+                        query: {
+                          'parentType': 'TRANSACTION',
+                          'parentId': '${item.serverId}',
+                        },
+                      );
+                    });
+                  },
                   children: [
                     if (item.notes.isNotEmpty)
                       _InfoRow('Expense note', item.notes),
@@ -9570,143 +10997,234 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       ),
                     if (item.varianceReviewNotes.isNotEmpty)
                       _InfoRow('Review note', item.varianceReviewNotes),
-                  ],
-                ),
-              ),
-            ],
-            if (history.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _FormSection(
-                title: 'Review history',
-                child: Column(
-                  children: [
-                    for (final entry in history)
-                      _ActionTile(
-                        icon: entry.icon,
-                        iconColor: entry.color,
-                        title: entry.label,
-                        subtitle:
-                            '${entry.author} · ${_dateTime(entry.createdAt)}\n${entry.note}',
+                    if (reviewHistory != null)
+                      FutureBuilder<dynamic>(
+                        future: reviewHistory,
+                        builder: (context, snapshot) {
+                          if (snapshot.connectionState ==
+                              ConnectionState.waiting) {
+                            return const LinearProgressIndicator();
+                          }
+                          if (snapshot.hasError) {
+                            return const Text(
+                              'Review history could not be loaded.',
+                            );
+                          }
+                          final entries = _financeHistoryEntries(snapshot.data);
+                          if (entries.isEmpty) {
+                            return const Text('No review entries.');
+                          }
+                          return Column(
+                            children: [
+                              for (final entry in entries)
+                                _ActionTile(
+                                  icon: entry.icon,
+                                  iconColor: entry.color,
+                                  title: entry.label,
+                                  subtitle:
+                                      '${entry.author} · ${_dateTime(entry.createdAt)}\n${entry.note}',
+                                ),
+                            ],
+                          );
+                        },
                       ),
                   ],
                 ),
               ),
-            ],
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (linkedRequisition != null)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openRequisitionWorkspace(linkedRequisition!);
-                    },
-                    icon: const Icon(Icons.assignment_outlined),
-                    label: const Text('Open requisition'),
-                  ),
-                OutlinedButton.icon(
-                  onPressed: () => _printExpenseRecord(item),
-                  icon: const Icon(Icons.print_outlined),
-                  label: const Text('Print'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _downloadExpenseCopy(item),
-                  icon: const Icon(Icons.download_outlined),
-                  label: const Text('Download'),
-                ),
-                if (item.amount > 0 && item.refundableAmount > 0)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openRefundDialog(item);
-                    },
-                    icon: const Icon(Icons.currency_exchange_outlined),
-                    label: const Text('Record refund'),
-                  ),
-                if (_canRequestExpenseReversal(item))
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openExpenseReversalDialog(item);
-                    },
-                    icon: const Icon(Icons.cancel_presentation_outlined),
-                    label: const Text('Request reversal'),
-                  ),
-                if (item.reversal case final reversal?
-                    when reversal.status == _ExpenseReversalStatus.pending &&
-                        _isCurrentUser(reversal.requesterUserId))
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _decideExpenseReversal(reversal, 'cancel');
-                    },
-                    icon: const Icon(Icons.close_outlined),
-                    label: const Text('Cancel reversal'),
-                  ),
-                if (item.reversal case final reversal?
-                    when reversal.status == _ExpenseReversalStatus.pending &&
-                        _isCurrentUser(reversal.approverUserId)) ...[
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _decideExpenseReversal(reversal, 'decline');
-                    },
-                    icon: const Icon(Icons.block_outlined),
-                    label: const Text('Decline reversal'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _decideExpenseReversal(reversal, 'approve');
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.red,
-                    ),
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: const Text('Approve reversal'),
-                  ),
-                ],
-                if (_canApproveFinance &&
-                    item.approvalStatus ==
-                        _ExpenseApprovalStatus.pendingRatification)
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _ratifyExpense(item);
-                    },
-                    icon: const Icon(Icons.verified_outlined),
-                    label: const Text('Ratify emergency'),
-                  ),
-                if (_canApproveFinance &&
-                    item.varianceStatus == _VarianceStatus.pendingReview)
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _openVarianceReviewDialog(item);
-                    },
-                    icon: const Icon(Icons.rule_outlined),
-                    label: const Text('Review variance'),
-                  ),
-              ],
-            ),
           ],
         ),
       ),
     );
   }
 
-  void _printExpenseRecord(_ExpenseRecord item) {
-    _snack(
-      'Print record for ${item.expenseId} is ready to connect to the receipt service.',
+  Widget _expenseDetailActions(
+    BuildContext dialogContext,
+    _ExpenseRecord item,
+    _RequisitionRecord? linkedRequisition,
+  ) {
+    PopupMenuItem<VoidCallback> action(
+      String label,
+      VoidCallback callback, {
+      bool closeDetails = true,
+    }) => PopupMenuItem(
+      value: () {
+        if (closeDetails) Navigator.pop(dialogContext);
+        callback();
+      },
+      child: Text(label),
+    );
+
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Expense detail actions',
+      onSelected: (callback) => callback(),
+      itemBuilder: (context) => [
+        if (linkedRequisition != null)
+          action(
+            'Open requisition',
+            () => _openRequisitionWorkspace(linkedRequisition),
+          ),
+        action('Print', () => _printExpenseRecord(item), closeDetails: false),
+        action(
+          'Download',
+          () => _downloadExpenseCopy(item),
+          closeDetails: false,
+        ),
+        if (item.amount > 0 && item.refundableAmount > 0)
+          action('Record refund', () => _openRefundDialog(item)),
+        if (_canRequestExpenseReversal(item))
+          action('Request reversal', () => _openExpenseReversalDialog(item)),
+        if (item.reversal case final reversal?
+            when reversal.status == _ExpenseReversalStatus.pending &&
+                _isCurrentUser(reversal.requesterUserId))
+          action(
+            'Cancel reversal',
+            () => _decideExpenseReversal(reversal, 'cancel'),
+          ),
+        if (item.reversal case final reversal?
+            when reversal.status == _ExpenseReversalStatus.pending &&
+                _isCurrentUser(reversal.approverUserId)) ...[
+          action(
+            'Decline reversal',
+            () => _decideExpenseReversal(reversal, 'decline'),
+          ),
+          action(
+            'Approve reversal',
+            () => _decideExpenseReversal(reversal, 'approve'),
+          ),
+        ],
+        if (_canApproveFinance &&
+            item.approvalStatus == _ExpenseApprovalStatus.pendingRatification)
+          action('Ratify emergency', () => _ratifyExpense(item)),
+        if (_canApproveFinance &&
+            item.varianceStatus == _VarianceStatus.pendingReview)
+          action('Review variance', () => _openVarianceReviewDialog(item)),
+      ],
+      child: const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Actions'),
+            SizedBox(width: 4),
+            Icon(Icons.expand_more, size: 18),
+          ],
+        ),
+      ),
     );
   }
 
-  void _downloadExpenseCopy(_ExpenseRecord item) {
-    _snack(
-      'Download copy for ${item.expenseId} is ready to connect to the document service.',
-    );
+  void _printExpenseRecord(_ExpenseRecord item) =>
+      unawaited(_exportExpenseRecord(item, forPrinting: true));
+
+  void _downloadExpenseCopy(_ExpenseRecord item) =>
+      unawaited(_exportExpenseRecord(item, forPrinting: false));
+
+  Future<void> _exportExpenseRecord(
+    _ExpenseRecord item, {
+    required bool forPrinting,
+  }) async {
+    final reference = item.expenseId;
+    final fileName =
+        '${reference.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-')}.pdf';
+    final requisition = _requisitionReference(item.requisitionId);
+    try {
+      final bytes = await buildExpenseRecordPdf(
+        schoolId: widget.customSchoolId,
+        reference: reference,
+        description: item.description,
+        sections: [
+          (
+            'Payment record',
+            [
+              ('Status', item.status.label),
+              ('Actual expense', _money(item.amount)),
+              if (item.momoFee > 0) ...[
+                ('MoMo fee', _money(item.momoFee)),
+                ('Total paid', _money(item.amount + item.momoFee)),
+              ],
+              if (item.refundedAmount > 0)
+                ('Refunded', _money(item.refundedAmount)),
+              if (item.refundedAmount > 0 ||
+                  item.status == _ExpenseStatus.reversed)
+                ('Net expense', _money(item.accountingAmount)),
+              ('Funding source', item.source.label),
+              (
+                'Payment method',
+                item.recordedPaymentMethod ?? item.channel.label,
+              ),
+              if (_hasUsableDate(item.transactionDate))
+                ('Payment date', _date(item.transactionDate)),
+              ('Payee', item.payee),
+              ('Recorded by', item.recordedBy),
+              if (item.receiptNumber.isNotEmpty)
+                ('Receipt', item.receiptNumber),
+              for (final line in item.purchase.items)
+                (line.itemLabel, _money(line.cents / 100)),
+              for (final receipt in item.purchase.receipts)
+                (receipt.receiptLabel, _money(receipt.cents / 100)),
+              if (item.purchase.reason.isNotEmpty)
+                ('Reason for changes', item.purchase.reason),
+              if (item.notes.isNotEmpty) ('Note', item.notes),
+            ],
+          ),
+          if (requisition != null || item.approvedAmount != null)
+            (
+              'Approval',
+              [
+                if (requisition != null) ('Requisition', requisition),
+                if (item.approvedAmount case final approved?)
+                  (
+                    item.isEmergency ? 'Verbal estimate' : 'Approved amount',
+                    _money(approved),
+                  ),
+              ],
+            ),
+          for (final refund in item.refunds)
+            (
+              'Refund received · ${refund.refundId}',
+              [
+                ('Amount', _money(refund.amount)),
+                ('Date received', _date(refund.receivedDate)),
+                ('Received into', refund.destination),
+                ('Payment method', refund.paymentMethod),
+                ('Recorded by', refund.recordedBy),
+                if (refund.reference.isNotEmpty) ('Receipt', refund.reference),
+                if (refund.reason.isNotEmpty) ('Reason', refund.reason),
+              ],
+            ),
+          for (final reversal in item.reversals)
+            (
+              'Reversal · ${reversal.reference}',
+              [
+                ('Status', reversal.status.label),
+                ('Amount', _money(reversal.amount)),
+                ('Requested on', _date(reversal.requestedAt)),
+                ('Recorded by', reversal.recordedBy),
+                if (reversal.decidedBy case final approver?)
+                  ('Decided by', approver),
+                if (reversal.decidedAt case final date?)
+                  ('Decided on', _date(date)),
+                ('Reason', reversal.reasonLabel),
+                if (reversal.notes.isNotEmpty) ('Note', reversal.notes),
+              ],
+            ),
+        ],
+      );
+      if (!mounted) return;
+      if (forPrinting) {
+        await Printing.layoutPdf(name: fileName, onLayout: (_) => bytes);
+      } else {
+        await _saveFinancePdf(fileName, bytes);
+      }
+    } catch (_) {
+      if (mounted) {
+        _snack(
+          forPrinting
+              ? 'The expense could not be opened for printing.'
+              : 'The expense copy could not be downloaded.',
+        );
+      }
+    }
   }
 
   void _openReconciliationRequestDialog() {
@@ -9716,7 +11234,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _showBlockingNotice(
           title: 'No eligible staff available',
           message:
-              'Add or activate an eligible finance staff member before requesting a reconciliation.',
+              'Choose another eligible finance staff member to count the balances.',
           icon: Icons.person_search_outlined,
         ),
       );
@@ -9736,7 +11254,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => _ExpenseDialogShell(
           title: 'Request reconciliation',
-          subtitle: 'Ask staff to count cash and confirm the MoMo wallet.',
+          subtitle:
+              'Choose a custodian to count cash and MoMo. You will confirm the count together.',
           primaryLabel: 'Send request',
           width: 560,
           onPrimary: () async {
@@ -9768,6 +11287,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     children: [
                       FormField<int>(
                         key: const ValueKey('reconciliation-assignee-field'),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (_) {
                           final assignee = selectedAssignee;
                           if (assignee == null) {
@@ -9831,6 +11351,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       TextFormField(
                         controller: reason,
                         maxLines: 2,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) =>
                             value == null || value.trim().isEmpty
                             ? 'Enter the reason for this reconciliation.'
@@ -9857,13 +11378,79 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  Future<void> _reviewReconciliation(_ReconciliationRecord item) async {
+    if (!_isAssignedReview(item) ||
+        item.serverId == null ||
+        item.actualCash == null ||
+        item.actualMomo == null ||
+        !item.hasSnapshot) {
+      return;
+    }
+    final matches =
+        item.actualCash == item.expectedCash &&
+        item.actualMomo == item.expectedMomo;
+    var saving = false;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => _ExpenseDialogShell(
+          title: 'Confirm count with ${item.assignedTo}',
+          subtitle: item.reference,
+          primaryLabel: 'Confirm together',
+          onPrimary: saving
+              ? null
+              : () async {
+                  setDialogState(() => saving = true);
+                  final saved = await _runFinanceMutation(
+                    request: () => _financeApi.post(
+                      '/api/schools/${widget.customSchoolId}/finance/reconciliations/${item.serverId}/review',
+                      body: {
+                        'actualCash': item.actualCash,
+                        'actualMomo': item.actualMomo,
+                      },
+                    ),
+                    successMessage: matches
+                        ? 'Both confirmations recorded. Reconciliation complete.'
+                        : 'Both confirmations recorded. The variance needs resolution.',
+                  );
+                  if (!context.mounted) return;
+                  if (saved) {
+                    Navigator.pop(context);
+                  } else {
+                    setDialogState(() => saving = false);
+                  }
+                },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _InfoRow('Cash counted', _money(item.actualCash!)),
+              _InfoRow('MoMo counted', _money(item.actualMomo!)),
+              const Divider(),
+              Text(
+                'I confirm that I verified these amounts with ${item.assignedTo}.',
+              ),
+              if (!matches) ...[
+                const SizedBox(height: 8),
+                const Text('The variance will remain open for resolution.'),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _startReconciliation(_ReconciliationRecord item) async {
+    if (_startingReconciliation || !_isCurrentUser(item.assignedToUserId)) {
+      return;
+    }
     if (item.serverId == null) {
       _snack(
         'This reconciliation is missing its server ID. Refresh and retry.',
       );
       return;
     }
+    setState(() => _startingReconciliation = true);
     final saved = await _runFinanceMutation(
       request: () => _financeApi.post(
         '/api/schools/${widget.customSchoolId}/finance/reconciliations/${item.serverId}/start',
@@ -9871,73 +11458,99 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       successMessage:
           'Count started. The current Cash and MoMo balances have been captured for ${item.reference}.',
     );
-    if (saved && mounted) {
-      final refreshed = _reconciliations.where(
-        (record) => record.serverId == item.serverId,
-      );
-      if (refreshed.isNotEmpty) {
-        setState(() => _selectedReconciliation = refreshed.first);
-      }
+    if (!mounted) return;
+    setState(() => _startingReconciliation = false);
+    // The workspace refresh replaces the selected record with the saved snapshot.
+    final started = _selectedReconciliation;
+    if (saved &&
+        _financeLedgerPage == _FinanceLedgerPage.reconciliationDetail &&
+        started != null &&
+        started.serverId == item.serverId &&
+        _isCurrentUser(started.assignedToUserId) &&
+        started.status == _ReconciliationStatus.inProgress &&
+        started.hasSnapshot) {
+      _openReconciliationConfirmationDialog(started);
     }
   }
 
   void _openReconciliationConfirmationDialog(_ReconciliationRecord item) {
+    if (!_isCurrentUser(item.assignedToUserId)) return;
     if (!item.hasSnapshot) {
       _snack('Start the reconciliation before recording the physical count.');
       return;
     }
-    final cash = TextEditingController(
-      text: item.expectedCash!.toStringAsFixed(2),
-    );
-    final momo = TextEditingController(
-      text: item.expectedMomo!.toStringAsFixed(2),
-    );
-    final notes = TextEditingController(text: item.notes);
-    final evidence = TextEditingController(text: item.evidenceReference);
+    var cashInput = '';
+    var momoInput = '';
+    var notes = item.notes;
+    var evidence = item.evidenceReference;
+    var saving = false;
     final formKey = GlobalKey<FormState>();
+
+    Widget countField(String label, ValueChanged<String> onChanged) =>
+        TextFormField(
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          onChanged: onChanged,
+          validator: (value) => _exactMoneyInput(value ?? '') == null
+              ? 'Enter the counted amount or 0.'
+              : null,
+          decoration: InputDecoration(
+            labelText: label,
+            prefixText: 'GH¢ ',
+            errorMaxLines: 2,
+          ),
+        );
+
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          final actualCash = _parseAmount(cash.text);
-          final actualMomo = _parseAmount(momo.text);
-          final variance = actualCash + actualMomo - item.expectedTotal;
+          final actualCash = _exactMoneyInput(cashInput);
+          final actualMomo = _exactMoneyInput(momoInput);
+          final entered = actualCash != null && actualMomo != null;
+          final cashDifference = entered
+              ? ((actualCash - item.expectedCash!) * 100).round()
+              : 0;
+          final momoDifference = entered
+              ? ((actualMomo - item.expectedMomo!) * 100).round()
+              : 0;
+          final matches = cashDifference == 0 && momoDifference == 0;
+          final variance = (cashDifference + momoDifference) / 100;
+          final offsetting = !matches && variance == 0;
           return _ExpenseDialogShell(
             title: 'Confirm reconciliation',
-            subtitle: '${item.reference} · requested by ${item.requestedBy}',
+            subtitle:
+                '${item.reference} · ${item.requestedBy} will confirm your count.',
             primaryLabel: 'Record confirmation',
             width: 560,
-            onPrimary: () async {
-              if (!(formKey.currentState?.validate() ?? false)) return;
-              if (item.serverId == null) {
-                return;
-              }
-              final evidenceText = evidence.text.trim();
-              final noteText = notes.text.trim();
-              final saved = await _runFinanceMutation(
-                request: () => _financeApi.post(
-                  '/api/schools/${widget.customSchoolId}/finance/reconciliations/${item.serverId}/confirm',
-                  body: {
-                    'actualCash': actualCash,
-                    'actualMomo': actualMomo,
-                    'evidenceReference': evidenceText,
-                    'note': noteText,
+            onPrimary: saving
+                ? null
+                : () async {
+                    if (saving ||
+                        !(formKey.currentState?.validate() ?? false)) {
+                      return;
+                    }
+                    if (!entered || item.serverId == null) return;
+                    setDialogState(() => saving = true);
+                    final saved = await _runFinanceMutation(
+                      request: () => _financeApi.post(
+                        '/api/schools/${widget.customSchoolId}/finance/reconciliations/${item.serverId}/confirm',
+                        body: {
+                          'actualCash': actualCash,
+                          'actualMomo': actualMomo,
+                          'evidenceReference': evidence.trim(),
+                          'note': notes.trim(),
+                        },
+                      ),
+                      successMessage:
+                          'Count submitted for administrator confirmation.',
+                    );
+                    if (saved && context.mounted) {
+                      Navigator.pop(context);
+                    } else if (context.mounted) {
+                      setDialogState(() => saving = false);
+                    }
                   },
-                ),
-                successMessage: variance == 0
-                    ? 'Reconciliation confirmed. The system and physical balances match.'
-                    : 'Reconciliation recorded with a ${variance > 0 ? 'surplus' : 'shortfall'} of ${_money(variance.abs())}.',
-              );
-              if (saved && context.mounted) {
-                final refreshed = _reconciliations.where(
-                  (record) => record.serverId == item.serverId,
-                );
-                if (refreshed.isNotEmpty && mounted) {
-                  setState(() => _selectedReconciliation = refreshed.first);
-                }
-                Navigator.pop(context);
-              }
-            },
             child: Form(
               key: formKey,
               child: Column(
@@ -9952,72 +11565,57 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   const SizedBox(height: 14),
                   _FormSection(
                     title: 'Counted balances',
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Expanded(
-                          child: TextFormField(
-                            controller: cash,
-                            keyboardType: TextInputType.number,
-                            onChanged: (_) => setDialogState(() {}),
-                            validator: (text) {
-                              final value = _strictAmount(text ?? '');
-                              return value == null || value < 0
-                                  ? 'Enter zero or a valid amount.'
-                                  : null;
-                            },
-                            decoration: const InputDecoration(
-                              labelText: 'Physical cash counted',
-                              prefixText: 'GH¢ ',
-                            ),
-                          ),
+                        const Text(
+                          'Enter both balances. Type 0 for an empty pocket.',
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextFormField(
-                            controller: momo,
-                            keyboardType: TextInputType.number,
-                            onChanged: (_) => setDialogState(() {}),
-                            validator: (text) {
-                              final value = _strictAmount(text ?? '');
-                              return value == null || value < 0
-                                  ? 'Enter zero or a valid amount.'
-                                  : null;
-                            },
-                            decoration: const InputDecoration(
-                              labelText: 'MoMo wallet balance',
-                              prefixText: 'GH¢ ',
-                            ),
-                          ),
+                        const SizedBox(height: 12),
+                        countField(
+                          'Physical cash counted',
+                          (value) => setDialogState(() => cashInput = value),
+                        ),
+                        const SizedBox(height: 12),
+                        countField(
+                          'MoMo wallet balance',
+                          (value) => setDialogState(() => momoInput = value),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  _DialogSummary(
-                    title: variance == 0
-                        ? 'Balances match'
-                        : 'Variance to review',
-                    value: _money(variance.abs()),
-                    subtitle: variance == 0
-                        ? 'No balance adjustment will be made.'
-                        : '${variance > 0 ? 'Surplus' : 'Shortfall'} recorded for review. Record any correction separately.',
-                    color: variance == 0 ? AppColors.green : AppColors.red,
-                  ),
+                  if (entered) ...[
+                    const SizedBox(height: 14),
+                    _DialogSummary(
+                      title: matches ? 'Balances match' : 'Variance to review',
+                      value: offsetting
+                          ? 'Cash and MoMo differ'
+                          : _money(variance.abs()),
+                      subtitle: matches
+                          ? 'The requesting administrator must also confirm the count.'
+                          : offsetting
+                          ? 'The total matches, but each pocket has a difference of ${_money(cashDifference.abs() / 100)}.'
+                          : '${variance > 0 ? 'Surplus' : 'Shortfall'} recorded for review. Record any correction separately.',
+                      color: matches ? AppColors.green : AppColors.red,
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   _FormSection(
                     title: 'Evidence and notes',
                     child: Column(
                       children: [
-                        TextField(
-                          controller: evidence,
+                        TextFormField(
+                          initialValue: item.evidenceReference,
+                          onChanged: (value) => evidence = value,
                           decoration: const InputDecoration(
                             labelText:
                                 'Cash count sheet or statement reference (optional)',
                           ),
                         ),
                         const SizedBox(height: 12),
-                        TextField(
-                          controller: notes,
+                        TextFormField(
+                          initialValue: item.notes,
+                          onChanged: (value) => notes = value,
                           maxLines: 3,
                           decoration: const InputDecoration(
                             labelText: 'Notes (optional)',
@@ -10194,6 +11792,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 TextFormField(
                   controller: resolution,
                   maxLines: 4,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? followUpType == _FollowUpType.otherFinancialIssue
                             ? 'Describe the financial issue.'
@@ -10217,202 +11816,221 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
   Future<void> _openFollowUpDetailDialog(_FinancialFollowUp item) async {
-    final relatedLabel = item.relatedReference.startsWith('EXP-')
-        ? 'Related expense'
-        : 'Related record';
-    _ExpenseRecord? linkedExpense;
-    for (final expense in _expenses) {
-      if (expense.serverId == item.relatedTransactionId ||
-          expense.expenseId == item.relatedReference ||
-          expense.serverId?.toString() == item.relatedReference) {
-        linkedExpense = expense;
-        break;
-      }
-    }
-    if (item.serverId != null) {
-      try {
-        final response = await _financeApi.get(
-          '/api/schools/${widget.customSchoolId}/finance/notes',
-          query: {'parentType': 'FOLLOW_UP', 'parentId': '${item.serverId}'},
-        );
-        item.notes
-          ..clear()
-          ..addAll(_financeNotes(response));
-      } on FinanceApiException catch (error) {
-        if (mounted) _snack(error.message);
-      }
-    }
-    if (!mounted) return;
-    final note = TextEditingController();
+    final linkedExpense = _expenses
+        .where(
+          (expense) =>
+              (item.relatedTransactionId != null &&
+                  expense.serverId == item.relatedTransactionId) ||
+              expense.expenseId == item.relatedReference ||
+              expense.serverId?.toString() == item.relatedReference,
+        )
+        .firstOrNull;
+    final resolution = item.resolution;
+    final canClose = !item.isClosed && _canApproveFinance;
     final noteFormKey = GlobalKey<FormState>();
-    showDialog<void>(
+    Future<List<_FollowUpNote>>? history;
+    var note = '';
+    var saving = false;
+
+    Future<List<_FollowUpNote>> loadHistory() async {
+      final response = await _financeApi.get(
+        '/api/schools/${widget.customSchoolId}/finance/notes',
+        query: {'parentType': 'FOLLOW_UP', 'parentId': '${item.serverId}'},
+      );
+      final entries = _financeNotes(response);
+      if (resolution != null &&
+          entries.isNotEmpty &&
+          entries.last.text == resolution.text) {
+        entries.removeLast();
+      }
+      return entries;
+    }
+
+    final selectedExpense = await showDialog<_ExpenseRecord>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => _ExpenseDialogShell(
-          title: item.reference,
-          subtitle: 'Financial follow-up · ${item.status.label}',
-          primaryLabel: item.isClosed || !_canApproveFinance
-              ? 'Done'
-              : 'Close follow-up',
-          showSecondaryAction: !item.isClosed && _canApproveFinance,
-          onPrimary: () {
-            if (item.isClosed || !_canApproveFinance) {
-              Navigator.pop(context);
-              return;
-            }
-            _openFollowUpClosureDialog(item, parentContext: context);
-          },
-          width: 640,
-          child: Form(
-            key: noteFormKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _DialogSummary(
-                  title: item.type.label,
-                  value: _money(item.amount),
-                  subtitle:
-                      '${item.status.label} · Due ${item.dueDate == null ? 'date not set' : _date(item.dueDate!)}',
-                  color: item.status.color,
+          title: item.type.label,
+          subtitle: '${item.reference} · ${item.status.label}',
+          actionsAtTop: true,
+          primaryLabel: canClose ? 'Close follow-up' : 'Done',
+          showSecondaryAction: canClose,
+          secondaryLabel: 'Cancel',
+          onPrimary: saving
+              ? null
+              : () {
+                  if (canClose) {
+                    _openFollowUpClosureDialog(item, parentContext: context);
+                  } else {
+                    Navigator.pop(context);
+                  }
+                },
+          width: 520,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _money(item.amount),
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
                 ),
-                const SizedBox(height: 14),
-                _FormSection(
-                  title: 'Case details',
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          SizedBox(
-                            width: 150,
-                            child: Text(
-                              relatedLabel,
-                              style: const TextStyle(
-                                color: AppColors.muted,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: linkedExpense == null
-                                ? Text(item.relatedReference)
-                                : Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: TextButton.icon(
-                                      onPressed: () async {
-                                        Navigator.pop(context);
-                                        await Future<void>.delayed(
-                                          const Duration(milliseconds: 250),
-                                        );
-                                        if (mounted) {
-                                          _openExpenseDetailDialog(
-                                            linkedExpense!,
-                                          );
-                                        }
-                                      },
-                                      icon: const Icon(
-                                        Icons.open_in_new_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(item.relatedReference),
-                                    ),
-                                  ),
-                          ),
-                        ],
-                      ),
-                      _InfoRow('Responsible party', item.owner),
-                      _InfoRow('Opened', _date(item.createdAt)),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                _InlineNotice(
-                  icon: Icons.priority_high_rounded,
-                  color: item.status.color,
-                  text: item.summary,
-                ),
-                const SizedBox(height: 18),
-                const _SectionLabel('ACTIVITY & EVIDENCE'),
-                const SizedBox(height: 10),
-                if (item.notes.isEmpty)
-                  const _InlineNotice(
-                    icon: Icons.history_outlined,
-                    color: AppColors.blue,
-                    text: 'No investigation notes or evidence added yet.',
-                  )
-                else
-                  for (final entry in item.notes) ...[
-                    _FollowUpNoteTile(note: entry),
-                    const SizedBox(height: 8),
-                  ],
-                if (!item.isClosed) ...[
-                  const SizedBox(height: 14),
-                  _FormSection(
-                    title: 'Add an update',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        TextFormField(
-                          controller: note,
-                          maxLines: 3,
-                          validator: (value) =>
-                              value == null || value.trim().isEmpty
-                              ? 'Add a note before saving.'
-                              : null,
-                          decoration: const InputDecoration(
-                            labelText: 'Note or evidence reference',
-                            hintText:
-                                'Record what was checked, found, or attached.',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final text = note.text.trim();
-                            if (!(noteFormKey.currentState?.validate() ??
-                                false)) {
-                              return;
-                            }
-                            if (item.serverId == null) return;
-                            final saved = await _runFinanceMutation(
-                              request: () => _financeApi.post(
-                                '/api/schools/${widget.customSchoolId}/finance/follow-ups/${item.serverId}/notes',
-                                body: {'note': text},
-                              ),
-                              successMessage: 'Follow-up note added.',
-                            );
-                            if (!saved || !context.mounted) return;
-                            try {
-                              final response = await _financeApi.get(
-                                '/api/schools/${widget.customSchoolId}/finance/notes',
-                                query: {
-                                  'parentType': 'FOLLOW_UP',
-                                  'parentId': '${item.serverId}',
-                                },
-                              );
-                              if (!context.mounted) return;
-                              setDialogState(() {
-                                item.notes
-                                  ..clear()
-                                  ..addAll(_financeNotes(response));
-                                note.clear();
-                              });
-                            } on FinanceApiException catch (error) {
-                              if (mounted) _snack(error.message);
-                            }
-                          },
-                          icon: const Icon(Icons.add_comment_outlined),
-                          label: const Text('Save update'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                [
+                  item.owner,
+                  if (!item.isClosed && item.dueDate != null)
+                    'Due ${_date(item.dueDate!)}',
+                ].join(' · '),
+                style: const TextStyle(color: _muted),
+              ),
+              if (item.summary.isNotEmpty && resolution == null) ...[
+                const SizedBox(height: 12),
+                Text(item.summary),
               ],
-            ),
+              if (resolution != null) ...[
+                const SizedBox(height: 14),
+                const Text(
+                  'Resolution',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(resolution.text),
+              ],
+              const SizedBox(height: 14),
+              ExpansionTile(
+                title: const Text('More details'),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 8),
+                expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                shape: const Border(top: BorderSide(color: _border)),
+                collapsedShape: const Border(top: BorderSide(color: _border)),
+                onExpansionChanged: (expanded) {
+                  if (expanded && history == null && item.serverId != null) {
+                    setDialogState(() {
+                      history = loadHistory();
+                    });
+                  }
+                },
+                children: [
+                  if (resolution != null && item.summary.isNotEmpty)
+                    _InfoRow('Description', item.summary),
+                  _InfoRow('Funding source', item.fundingLabel),
+                  if (_hasUsableDate(item.createdAt))
+                    _InfoRow('Opened', _date(item.createdAt)),
+                  if (item.isClosed && item.dueDate != null)
+                    _InfoRow('Due date', _date(item.dueDate!)),
+                  if (resolution != null)
+                    _InfoRow(
+                      'Closed by',
+                      '${resolution.author} · ${_date(resolution.createdAt)}',
+                    ),
+                  if (linkedExpense != null)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: () => Navigator.pop(context, linkedExpense),
+                        child: Text(
+                          'Related expense · ${linkedExpense.expenseId}',
+                        ),
+                      ),
+                    )
+                  else if (item.relatedReference != 'Not linked')
+                    _InfoRow('Related record', item.relatedReference),
+                  if (history != null)
+                    FutureBuilder<List<_FollowUpNote>>(
+                      future: history,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
+                            ConnectionState.waiting) {
+                          return const LinearProgressIndicator();
+                        }
+                        if (snapshot.hasError) {
+                          return TextButton(
+                            onPressed: () => setDialogState(() {
+                              history = loadHistory();
+                            }),
+                            child: const Text('Retry loading activity'),
+                          );
+                        }
+                        final entries = snapshot.data ?? const [];
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final entry in entries) ...[
+                              const Divider(),
+                              Text(
+                                '${entry.author} · ${_date(entry.createdAt)}',
+                                style: const TextStyle(color: _muted),
+                              ),
+                              Text(entry.text),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  if (!item.isClosed) ...[
+                    const SizedBox(height: 12),
+                    Form(
+                      key: noteFormKey,
+                      child: TextFormField(
+                        maxLines: 3,
+                        readOnly: saving,
+                        onChanged: (value) => note = value,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
+                        validator: (value) =>
+                            value == null || value.trim().isEmpty
+                            ? 'Add a note before saving.'
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Note or evidence reference',
+                        ),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                if (saving ||
+                                    !(noteFormKey.currentState?.validate() ??
+                                        false)) {
+                                  return;
+                                }
+                                if (item.serverId == null) return;
+                                setDialogState(() => saving = true);
+                                final saved = await _runFinanceMutation(
+                                  request: () => _financeApi.post(
+                                    '/api/schools/${widget.customSchoolId}/finance/follow-ups/${item.serverId}/notes',
+                                    body: {'note': note.trim()},
+                                  ),
+                                  successMessage: 'Follow-up note added.',
+                                );
+                                if (!context.mounted) return;
+                                setDialogState(() {
+                                  saving = false;
+                                  if (saved) {
+                                    noteFormKey.currentState?.reset();
+                                    note = '';
+                                    history = loadHistory();
+                                  }
+                                });
+                              },
+                        child: const Text('Save update'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
           ),
         ),
       ),
     );
+    if (mounted && selectedExpense != null) {
+      _openExpenseDetailDialog(selectedExpense);
+    }
   }
 
   void _openFollowUpClosureDialog(
@@ -10496,6 +12114,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     decimal: true,
                                   ),
                               onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) {
                                 final raw = value?.trim() ?? '';
                                 final amount = raw.isEmpty
@@ -10504,15 +12124,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 if (amount == null) {
                                   return 'Enter a valid Cash amount.';
                                 }
-                                if (amount > _cashBalance) {
-                                  return 'Only ${_money(_cashBalance)} is available.';
+                                if (amount > _cashAvailable) {
+                                  return 'Only ${_money(_cashAvailable)} is available.';
                                 }
                                 return null;
                               },
                               decoration: InputDecoration(
                                 labelText: 'Cash returned',
                                 hintText: '0.00',
-                                helperText: '${_money(_cashBalance)} available',
+                                helperText:
+                                    '${_money(_cashAvailable)} available',
                               ),
                             ),
                             right: TextFormField(
@@ -10523,6 +12144,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     decimal: true,
                                   ),
                               onChanged: (_) => setDialogState(() {}),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) {
                                 final raw = value?.trim() ?? '';
                                 final amount = raw.isEmpty
@@ -10531,8 +12154,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                 if (amount == null) {
                                   return 'Enter a valid MoMo amount.';
                                 }
-                                if (amount > _momoBalance) {
-                                  return 'Only ${_money(_momoBalance)} is available.';
+                                if (amount > _momoAvailable) {
+                                  return 'Only ${_money(_momoAvailable)} is available.';
                                 }
                                 if ((cash + momo - item.amount).abs() > .005) {
                                   return 'Cash and MoMo must total ${_money(item.amount)}.';
@@ -10542,7 +12165,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               decoration: InputDecoration(
                                 labelText: 'MoMo returned',
                                 hintText: '0.00',
-                                helperText: '${_money(_momoBalance)} available',
+                                helperText:
+                                    '${_money(_momoAvailable)} available',
                               ),
                             ),
                           ),
@@ -10550,6 +12174,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           TextFormField(
                             key: const ValueKey('overage-return-reference'),
                             controller: reference,
+                            autovalidateMode:
+                                AutovalidateMode.onUserInteraction,
                             validator: (value) =>
                                 value == null || value.trim().isEmpty
                                 ? 'Enter the bank deposit or transfer reference.'
@@ -10583,6 +12209,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   TextFormField(
                     controller: resolution,
                     maxLines: 4,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) => value == null || value.trim().isEmpty
                         ? 'Add a resolution note before closing this follow-up.'
                         : null,
@@ -10673,14 +12300,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           : _money(requestedAmount),
                     ),
                     _InfoRow('Amount spent', _money(item.amount)),
+                    ...item.purchase.rows,
                     _InfoRow('Paid to', item.payee),
                     _InfoRow('Payment method', item.channel.label),
-                    _InfoRow(
-                      'Receipt reference',
-                      item.receiptNumber.isEmpty
-                          ? 'Not provided'
-                          : item.receiptNumber,
-                    ),
+                    _InfoRow('Receipt reference', item.receiptSummary),
                     if (item.hasReceiptAttachment)
                       _InfoActionRow(
                         label: 'Receipt file',
@@ -10703,6 +12326,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               FormField<bool>(
                 key: const ValueKey('ratification-affirmation'),
                 initialValue: false,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == true
                     ? null
                     : 'Confirm the approval statement before ratifying.',
@@ -10737,6 +12361,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 controller: note,
                 minLines: 2,
                 maxLines: 4,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'Add a ratification note before continuing.'
                     : null,
@@ -10817,6 +12442,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     children: [
                       _InfoRow('Approved', _money(approved)),
                       _InfoRow('Actual', _money(item.amount)),
+                      ...item.purchase.rows,
                       _InfoRow('Difference', item.varianceLabel),
                       if (item.varianceExplanation.isNotEmpty)
                         _InfoRow(
@@ -10871,6 +12497,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   controller: reviewNotes,
                   minLines: 3,
                   maxLines: 5,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) => value == null || value.trim().isEmpty
                       ? 'Add a review note to keep the decision auditable.'
                       : null,
@@ -10885,44 +12512,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       ),
     );
-  }
-
-  String _varianceMessage(_RequisitionRecord requisition, double actual) {
-    if (actual <= 0) return 'Enter actual spend to see variance handling.';
-    final approvedAmount =
-        requisition.approvedAmount ??
-        (requisition.isEmergency ? requisition.requestedAmount : null);
-    if (approvedAmount == null) {
-      return 'Approve this requisition before recording actual spend.';
-    }
-    final difference = actual - approvedAmount;
-    if (difference.abs() <= 0.005) {
-      return 'Actual matches the approved amount. It will be recorded normally.';
-    }
-    final percentage = approvedAmount <= 0
-        ? 0.0
-        : difference.abs() * 100 / approvedAmount;
-    final tolerance = _settings.varianceTolerancePercent;
-    if (percentage <= tolerance) {
-      return 'Difference of ${_money(difference.abs())} (${percentage.toStringAsFixed(1)}%) is within the $tolerance% tolerance. It will be recorded normally.';
-    }
-    return 'Difference of ${_money(difference.abs())} (${percentage.toStringAsFixed(1)}%) exceeds the $tolerance% tolerance and will be sent for variance review.';
-  }
-
-  Color _varianceColor(_RequisitionRecord requisition, double actual) {
-    if (actual <= 0) return AppColors.blue;
-    final approvedAmount =
-        requisition.approvedAmount ??
-        (requisition.isEmergency ? requisition.requestedAmount : null);
-    if (approvedAmount == null) return AppColors.amber;
-    final difference = (actual - approvedAmount).abs();
-    if (difference <= 0.005) return AppColors.green;
-    final percentage = approvedAmount <= 0
-        ? 0.0
-        : difference * 100 / approvedAmount;
-    return percentage > _settings.varianceTolerancePercent
-        ? AppColors.red
-        : AppColors.amber;
   }
 
   double _parseAmount(String value) =>
@@ -10982,6 +12571,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 class _ExpenseTable extends StatelessWidget {
   const _ExpenseTable({
     required this.expenses,
+    required this.showSchoolTotals,
     required this.requisitionReference,
     required this.onRefund,
     required this.onReverse,
@@ -10996,6 +12586,7 @@ class _ExpenseTable extends StatelessWidget {
   });
 
   final List<_ExpenseRecord> expenses;
+  final bool showSchoolTotals;
   final String? Function(String?) requisitionReference;
   final ValueChanged<_ExpenseRecord> onRefund;
   final ValueChanged<_ExpenseRecord> onReverse;
@@ -11017,6 +12608,8 @@ class _ExpenseTable extends StatelessWidget {
         subtitle: 'Try changing the filter or record a new expense.',
       );
     }
+    if (showSchoolTotals) return _buildSchoolRegister();
+
     return _TableShell(
       columns: const [
         'Expense',
@@ -11069,71 +12662,373 @@ class _ExpenseTable extends StatelessWidget {
               _MainCell(title: item.source.label, subtitle: item.channel.label),
               Text(requisitionReference(item.requisitionId) ?? 'Not linked'),
               Text(
-                _money(item.netAmount),
+                _money(item.accountingAmount),
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
               _StatusPill(label: item.status.label, color: item.status.color),
-              Text(
-                item.receiptNumber.isEmpty
-                    ? 'Not provided'
-                    : item.receiptNumber,
-              ),
+              Text(item.receiptSummary),
               Text(_date(item.transactionDate)),
-              PopupMenuButton<_ExpenseAction>(
-                tooltip: 'Expense actions',
-                onSelected: (action) {
-                  switch (action) {
-                    case _ExpenseAction.print:
-                      onPrint(item);
-                    case _ExpenseAction.download:
-                      onDownload(item);
-                    case _ExpenseAction.refund:
-                      onRefund(item);
-                    case _ExpenseAction.reverse:
-                      onReverse(item);
-                  }
-                },
-                itemBuilder: (context) => [
-                  const PopupMenuItem(
-                    value: _ExpenseAction.print,
-                    child: ListTile(
-                      leading: Icon(Icons.print_outlined),
-                      title: Text('Print record'),
-                    ),
-                  ),
-                  const PopupMenuItem(
-                    value: _ExpenseAction.download,
-                    child: ListTile(
-                      leading: Icon(Icons.download_outlined),
-                      title: Text('Download copy'),
-                    ),
-                  ),
-                  if (allowFinancialActions &&
-                      item.amount > 0 &&
-                      item.refundableAmount > 0)
-                    const PopupMenuItem(
-                      value: _ExpenseAction.refund,
-                      child: ListTile(
-                        leading: Icon(Icons.undo_rounded),
-                        title: Text('Record refund'),
-                      ),
-                    ),
-                  if (allowFinancialActions && canReverse(item))
-                    const PopupMenuItem(
-                      value: _ExpenseAction.reverse,
-                      child: ListTile(
-                        leading: Icon(Icons.cancel_presentation_outlined),
-                        title: Text('Request reversal'),
-                      ),
-                    ),
-                ],
-                icon: const Icon(Icons.more_horiz),
-              ),
+              _expenseActions(item),
             ],
           )
           .toList(),
     );
   }
+
+  Widget _expenseActions(_ExpenseRecord item) =>
+      PopupMenuButton<_ExpenseAction>(
+        tooltip: 'Expense actions',
+        onSelected: (action) {
+          switch (action) {
+            case _ExpenseAction.print:
+              onPrint(item);
+            case _ExpenseAction.download:
+              onDownload(item);
+            case _ExpenseAction.refund:
+              onRefund(item);
+            case _ExpenseAction.reverse:
+              onReverse(item);
+          }
+        },
+        itemBuilder: (context) => [
+          const PopupMenuItem(
+            value: _ExpenseAction.print,
+            child: ListTile(
+              leading: Icon(Icons.print_outlined),
+              title: Text('Print record'),
+            ),
+          ),
+          const PopupMenuItem(
+            value: _ExpenseAction.download,
+            child: ListTile(
+              leading: Icon(Icons.download_outlined),
+              title: Text('Download copy'),
+            ),
+          ),
+          if (allowFinancialActions &&
+              item.amount > 0 &&
+              item.refundableAmount > 0)
+            const PopupMenuItem(
+              value: _ExpenseAction.refund,
+              child: ListTile(
+                leading: Icon(Icons.undo_rounded),
+                title: Text('Record refund'),
+              ),
+            ),
+          if (allowFinancialActions && canReverse(item))
+            const PopupMenuItem(
+              value: _ExpenseAction.reverse,
+              child: ListTile(
+                leading: Icon(Icons.cancel_presentation_outlined),
+                title: Text('Request reversal'),
+              ),
+            ),
+        ],
+        icon: const Icon(Icons.more_horiz),
+      );
+
+  Widget _buildSchoolRegister() => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 760;
+      Widget header(String label, [_ExpenseSortField? field]) => field == null
+          ? Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontWeight: FontWeight.w700,
+              ),
+            )
+          : _ExpenseSortHeader(
+              label: label,
+              field: field,
+              activeField: sortField,
+              ascending: sortAscending,
+              onSort: onSort,
+            );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!compact) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              child: _schoolExpenseColumns(
+                expense: header('Expense', _ExpenseSortField.expense),
+                amounts: [
+                  header('Paid'),
+                  header('Refunded'),
+                  header('Net', _ExpenseSortField.amount),
+                ],
+                status: header('Status', _ExpenseSortField.status),
+                date: header('Date', _ExpenseSortField.date),
+                actions: const SizedBox.shrink(),
+              ),
+            ),
+          ] else
+            Wrap(
+              spacing: 16,
+              runSpacing: 8,
+              children: [
+                header('Expense', _ExpenseSortField.expense),
+                header('Net', _ExpenseSortField.amount),
+                header('Status', _ExpenseSortField.status),
+                header('Date', _ExpenseSortField.date),
+              ],
+            ),
+          for (final item in expenses) ...[
+            const Divider(height: 1),
+            InkWell(
+              key: ValueKey('school-expense-row-${item.expenseId}'),
+              onTap: () => onView(item),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 10,
+                ),
+                child: _buildSchoolExpenseRow(item, compact: compact),
+              ),
+            ),
+          ],
+        ],
+      );
+    },
+  );
+
+  Widget _schoolExpenseColumns({
+    required Widget expense,
+    required List<Widget> amounts,
+    required Widget status,
+    required Widget date,
+    required Widget actions,
+  }) => Row(
+    children: [
+      Expanded(flex: 4, child: expense),
+      for (final amount in amounts) Expanded(flex: 2, child: amount),
+      Expanded(flex: 3, child: status),
+      Expanded(flex: 2, child: date),
+      SizedBox(width: 44, child: actions),
+    ],
+  );
+
+  Widget _buildSchoolExpenseRow(_ExpenseRecord item, {required bool compact}) {
+    final expense = _MainCell(
+      title: item.description,
+      subtitle: '${item.expenseId} · ${item.payee}',
+    );
+    final amounts = [
+      _money(item.amount + item.momoFee),
+      _money(item.refundedAmount),
+      _money(item.accountingAmount),
+    ];
+    final status = _StatusPill(
+      label: item.status.label,
+      color: item.status.color,
+    );
+    final date = Text(_date(item.transactionDate));
+    final actions = _expenseActions(item);
+
+    if (!compact) {
+      return _schoolExpenseColumns(
+        expense: expense,
+        amounts: [
+          Text(amounts[0]),
+          Text(amounts[1]),
+          Text(amounts[2], style: const TextStyle(fontWeight: FontWeight.w800)),
+        ],
+        status: Align(alignment: Alignment.centerLeft, child: status),
+        date: date,
+        actions: actions,
+      );
+    }
+    const labels = ['Paid', 'Refunded', 'Net'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: expense),
+            actions,
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 18,
+          runSpacing: 8,
+          children: [
+            for (final (index, amount) in amounts.indexed)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    labels[index],
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    amount,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [status, date],
+        ),
+      ],
+    );
+  }
+}
+
+class _ExpenseTransactionHistory extends StatelessWidget {
+  const _ExpenseTransactionHistory({
+    required this.item,
+    required this.requisition,
+  });
+
+  final _ExpenseRecord item;
+  final String? requisition;
+
+  @override
+  Widget build(BuildContext context) {
+    final method = item.recordedPaymentMethod ?? item.channel.label;
+    final funding = item.source.label;
+    final payee = item.payee == 'Not provided' ? null : item.payee;
+    final corrections = <(DateTime, Widget)>[
+      for (final refund in item.refunds)
+        (
+          refund.receivedDate,
+          _ExpenseHistoryLine(
+            title: 'Refund received',
+            date: refund.receivedDate,
+            amount: _money(refund.amount),
+            reason: refund.reason,
+            actor: refund.recordedBy,
+            location:
+                'Received into ${refund.destination} via ${refund.paymentMethod}',
+            reference: [
+              refund.refundId,
+              if (refund.reference.isNotEmpty) 'Receipt ${refund.reference}',
+            ].join(' · '),
+          ),
+        ),
+      for (final reversal in item.reversals)
+        (
+          reversal.decidedAt ?? reversal.requestedAt,
+          _ExpenseHistoryLine(
+            title: 'Reversal · ${reversal.status.label}',
+            date: reversal.requestedAt,
+            amount: reversal.status == _ExpenseReversalStatus.approved
+                ? _money(reversal.amount)
+                : 'Requested ${_money(reversal.amount)}',
+            reason: [
+              reversal.reasonLabel,
+              if (reversal.notes.trim().isNotEmpty) reversal.notes,
+            ].join(' · '),
+            actor: reversal.recordedBy,
+            location: item.source == _ExpenseSource.pettyCash
+                ? 'Accounting adjustment to petty cash'
+                : 'Accounting adjustment to School expenses',
+            reference: reversal.reference,
+            detail: reversal.decidedAt == null
+                ? 'Assigned approver · ${reversal.approver}'
+                : 'Decision on ${_date(reversal.decidedAt!)}'
+                      '${reversal.decidedBy == null ? '' : ' by ${reversal.decidedBy}'}',
+          ),
+        ),
+    ]..sort((left, right) => left.$1.compareTo(right.$1));
+
+    return Column(
+      key: ValueKey('expense-transactions-${item.expenseId}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _ExpenseHistoryLine(
+          title: 'Original payment',
+          date: item.transactionDate,
+          amount: _money(item.amount + item.momoFee),
+          reason: item.notes,
+          actor: item.recordedBy,
+          location: [
+            if (payee != null) 'Paid to $payee',
+            payee == null ? 'Paid from $funding' : 'from $funding',
+            'via $method',
+          ].join(' '),
+          reference: [
+            item.expenseId,
+            if (requisition != null) 'Requisition $requisition',
+            if (item.receiptNumber.isNotEmpty) 'Receipt ${item.receiptNumber}',
+            for (final receipt in item.purchase.receipts) receipt.receiptLabel,
+          ].join(' · '),
+          detail: item.momoFee > 0
+              ? 'Includes ${_money(item.momoFee)} in payment fees.'
+              : null,
+        ),
+        for (final (_, line) in corrections) ...[
+          const Divider(height: 1),
+          line,
+        ],
+      ],
+    );
+  }
+}
+
+class _ExpenseHistoryLine extends StatelessWidget {
+  const _ExpenseHistoryLine({
+    required this.title,
+    required this.date,
+    required this.amount,
+    required this.reason,
+    required this.actor,
+    required this.location,
+    required this.reference,
+    this.detail,
+  });
+
+  final String title;
+  final DateTime date;
+  final String amount;
+  final String reason;
+  final String actor;
+  final String location;
+  final String reference;
+  final String? detail;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(amount, style: const TextStyle(fontWeight: FontWeight.w800)),
+            ],
+          ),
+        ),
+        Text(
+          '${_hasUsableDate(date) ? _date(date) : 'Date not recorded'} · $reference',
+          style: const TextStyle(color: AppColors.muted),
+        ),
+        const SizedBox(height: 4),
+        Text(location),
+        Text('Recorded by $actor'),
+        if (detail != null) Text(detail!),
+        Text(
+          reason.trim().isEmpty ? 'Reason not recorded' : 'Reason · $reason',
+        ),
+      ],
+    ),
+  );
 }
 
 class _RefundTable extends StatelessWidget {
@@ -11235,13 +13130,17 @@ class _RequisitionTable extends StatelessWidget {
                 title: item.title,
                 subtitle: [
                   item.id,
-                  item.payee,
+                  if (item.payee != 'Not provided') item.payee,
                   if (item.isEmergency) 'Emergency verbal approval',
                   if (item.verbalApprover != null)
                     'Approved by ${item.verbalApprover}',
                 ].join(' · '),
               ),
-              Text(item.fundingSource.label),
+              Text(
+                item.fundingUnselected
+                    ? 'Choose funding'
+                    : item.fundingSource.label,
+              ),
               _MainCell(
                 title: _money(item.requestedAmount),
                 subtitle: item.approvedAmount == null
@@ -11270,11 +13169,15 @@ class _RequisitionTable extends StatelessWidget {
               Text(_date(item.requestedAt)),
               Text(_requisitionExpiryLabel(item.expiresAt)),
               SizedBox(
-                width: 104,
+                width: item.status == _RequisitionStatus.draft ? 168 : 104,
                 child: OutlinedButton.icon(
                   onPressed: () => onOpen(item),
                   icon: const Icon(Icons.open_in_new_outlined, size: 16),
-                  label: const Text('Open'),
+                  label: Text(
+                    item.status == _RequisitionStatus.draft
+                        ? 'Continue editing'
+                        : 'Open',
+                  ),
                 ),
               ),
             ],
@@ -11311,13 +13214,15 @@ class _ExpenseSortHeader extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label.toUpperCase(),
-              style: TextStyle(
-                color: active ? AppColors.green : AppColors.muted,
-                fontSize: 11,
-                fontWeight: FontWeight.w900,
-                letterSpacing: .7,
+            Flexible(
+              child: Text(
+                label.toUpperCase(),
+                style: TextStyle(
+                  color: active ? AppColors.green : AppColors.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: .7,
+                ),
               ),
             ),
             const SizedBox(width: 4),
@@ -11490,224 +13395,6 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
-class _TopUpWorkflowGuide extends StatelessWidget {
-  const _TopUpWorkflowGuide({required this.status});
-
-  final _TopUpStatus status;
-
-  int get _completedSteps {
-    if (status == _TopUpStatus.confirmed ||
-        status == _TopUpStatus.confirmedWithDiscrepancy) {
-      return 4;
-    }
-    if (status == _TopUpStatus.disbursed ||
-        status == _TopUpStatus.disputed ||
-        status == _TopUpStatus.corrected) {
-      return 3;
-    }
-    if (status == _TopUpStatus.approved) return 2;
-    return 1;
-  }
-
-  int? get _activeStep {
-    if (status == _TopUpStatus.pending || status == _TopUpStatus.queried) {
-      return 2;
-    }
-    if (status == _TopUpStatus.approved) return 3;
-    if (status == _TopUpStatus.disbursed ||
-        status == _TopUpStatus.disputed ||
-        status == _TopUpStatus.corrected) {
-      return 4;
-    }
-    return null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    const steps = [
-      ('Request submitted', 'The requester asks for the float top-up.'),
-      ('Approval', 'The approver reviews it and assigns a disburser.'),
-      ('Disbursement', 'The assigned person issues the approved funds.'),
-      ('Receipt confirmed', 'The requester confirms the amount received.'),
-    ];
-    return _SectionCard(
-      title: 'How this request moves',
-      subtitle: 'Review first, approve with a note, then disburse and confirm.',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth >= 980
-              ? (constraints.maxWidth - 36) / 4
-              : constraints.maxWidth >= 520
-              ? (constraints.maxWidth - 12) / 2
-              : constraints.maxWidth;
-          return Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              for (var index = 0; index < steps.length; index++)
-                _TopUpWorkflowStep(
-                  width: width,
-                  number: index + 1,
-                  title: steps[index].$1,
-                  description: steps[index].$2,
-                  isComplete: index + 1 <= _completedSteps,
-                  isActive: index + 1 == _activeStep,
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _TopUpWorkflowStep extends StatelessWidget {
-  const _TopUpWorkflowStep({
-    required this.width,
-    required this.number,
-    required this.title,
-    required this.description,
-    required this.isComplete,
-    required this.isActive,
-  });
-
-  final double width;
-  final int number;
-  final String title;
-  final String description;
-  final bool isComplete;
-  final bool isActive;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isActive
-        ? AppColors.blue
-        : isComplete
-        ? AppColors.green
-        : AppColors.muted;
-    return Container(
-      width: width,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: isActive ? .10 : .06),
-        border: Border.all(
-          color: color.withValues(alpha: isActive ? .45 : .18),
-        ),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-            child: isComplete && !isActive
-                ? const Icon(Icons.check, size: 18, color: Colors.white)
-                : Text(
-                    '$number',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: AppColors.text,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  description,
-                  style: const TextStyle(color: AppColors.muted, height: 1.3),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MetricCard extends StatelessWidget {
-  const _MetricCard({
-    required this.width,
-    required this.title,
-    required this.value,
-    required this.subtitle,
-    required this.icon,
-    required this.color,
-  });
-
-  final double width;
-  final String title;
-  final String value;
-  final String subtitle;
-  final IconData icon;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: width,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      title.toUpperCase(),
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: .8,
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: .12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(icon, color: color),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 32,
-                  fontWeight: FontWeight.w900,
-                  color: AppColors.text,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(subtitle, style: const TextStyle(color: AppColors.muted)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _CompactMetricCard extends StatelessWidget {
   const _CompactMetricCard({
     required this.width,
@@ -11789,17 +13476,19 @@ class _TabPill extends StatelessWidget {
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: active ? Colors.white : AppColors.muted,
-                fontWeight: FontWeight.w800,
+            Flexible(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: active ? Colors.white : AppColors.muted,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
             if (badgeCount > 0) ...[
-              const SizedBox(width: 5),
+              const SizedBox(width: 8),
               Tooltip(
                 key: ValueKey('expense-tab-badge-$label'),
                 message: badgeMessage ?? _defaultPendingMessage(badgeCount),
@@ -11808,27 +13497,23 @@ class _TabPill extends StatelessWidget {
                   excludeSemantics: true,
                   child: Container(
                     constraints: const BoxConstraints(
-                      minWidth: 18,
-                      minHeight: 18,
+                      minWidth: 22,
+                      minHeight: 22,
                     ),
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
-                      color: active
-                          ? Colors.white.withValues(alpha: .14)
-                          : const Color(0xFFF1F4F4),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: active
-                            ? Colors.white.withValues(alpha: .75)
-                            : AppColors.border,
-                      ),
+                      color: active ? Colors.white : const Color(0xFF006257),
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     alignment: Alignment.center,
                     child: Text(
                       badgeCount > 99 ? '99+' : '$badgeCount',
                       style: TextStyle(
-                        color: active ? Colors.white : AppColors.text,
-                        fontSize: 10,
+                        color: active ? const Color(0xFF006257) : Colors.white,
+                        fontSize: 13,
                         fontWeight: FontWeight.w900,
                         height: 1,
                       ),
@@ -11912,9 +13597,10 @@ class _ActionTile extends StatelessWidget {
         decoration: const BoxDecoration(
           border: Border(bottom: BorderSide(color: AppColors.border)),
         ),
-        child: Row(
-          children: [
-            Container(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 520;
+            final leading = Container(
               width: 46,
               height: 46,
               decoration: BoxDecoration(
@@ -11922,31 +13608,45 @@ class _ActionTile extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(icon, color: iconColor),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style:
-                        titleStyle ??
-                        const TextStyle(
-                          color: AppColors.text,
-                          fontWeight: FontWeight.w800,
-                        ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
+            );
+            final details = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style:
+                      titleStyle ??
+                      const TextStyle(
+                        color: AppColors.text,
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 4),
+                Text(subtitle, style: const TextStyle(color: AppColors.muted)),
+              ],
+            );
+            final content = Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                leading,
+                const SizedBox(width: 12),
+                Expanded(child: details),
+                if (!compact && trailing != null) ...[
+                  const SizedBox(width: 12),
+                  trailing!,
                 ],
-              ),
-            ),
-            if (trailing != null) trailing!,
-          ],
+              ],
+            );
+            if (!compact || trailing == null) return content;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                content,
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerRight, child: trailing!),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -11992,25 +13692,6 @@ class _MainCell extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: content,
-      ),
-    );
-  }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: AppColors.muted,
-        fontSize: 12,
-        fontWeight: FontWeight.w800,
-        letterSpacing: .4,
       ),
     );
   }
@@ -12068,29 +13749,40 @@ class _LedgerPagination extends StatelessWidget {
     final last = (page + 1) * pageSize > totalItems
         ? totalItems
         : (page + 1) * pageSize;
-    return Row(
-      children: [
-        Text(
-          totalItems == 0
-              ? 'No records'
-              : 'Showing $first-$last of $totalItems',
-          style: const TextStyle(color: AppColors.muted),
-        ),
-        const Spacer(),
-        OutlinedButton.icon(
-          key: keyPrefix == null ? null : ValueKey('$keyPrefix-previous'),
-          onPressed: onPrevious,
-          icon: const Icon(Icons.chevron_left),
-          label: const Text('Previous'),
-        ),
-        const SizedBox(width: 8),
-        OutlinedButton.icon(
-          key: keyPrefix == null ? null : ValueKey('$keyPrefix-next'),
-          onPressed: onNext,
-          icon: const Icon(Icons.chevron_right),
-          label: const Text('Next'),
-        ),
-      ],
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          Text(
+            totalItems == 0
+                ? 'No records'
+                : 'Showing $first-$last of $totalItems',
+            style: const TextStyle(color: AppColors.muted),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: keyPrefix == null ? null : ValueKey('$keyPrefix-previous'),
+                onPressed: onPrevious,
+                icon: const Icon(Icons.chevron_left),
+                label: const Text('Previous'),
+              ),
+              OutlinedButton.icon(
+                key: keyPrefix == null ? null : ValueKey('$keyPrefix-next'),
+                onPressed: onNext,
+                icon: const Icon(Icons.chevron_right),
+                label: const Text('Next'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -12192,245 +13884,6 @@ class _InfoActionRow extends StatelessWidget {
             onPressed: onPressed,
             icon: Icon(icon, size: 16),
             label: Text(actionLabel),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PettyCashControlCard extends StatelessWidget {
-  const _PettyCashControlCard({
-    required this.icon,
-    required this.title,
-    this.pendingCount = 0,
-    this.pendingMessage,
-    required this.status,
-    required this.detail,
-    required this.color,
-    required this.actionLabel,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final int pendingCount;
-  final String? pendingMessage;
-  final String status;
-  final String detail;
-  final Color color;
-  final String actionLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .05),
-        border: Border.all(color: color.withValues(alpha: .20)),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: .12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: color, size: 20),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-              if (pendingCount > 0)
-                Tooltip(
-                  key: ValueKey('petty-cash-control-count-$title'),
-                  message:
-                      pendingMessage ?? '$pendingCount pending finance items',
-                  child: Semantics(
-                    label:
-                        pendingMessage ?? '$pendingCount pending finance items',
-                    excludeSemantics: true,
-                    child: Container(
-                      constraints: const BoxConstraints(
-                        minWidth: 22,
-                        minHeight: 22,
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        border: Border.all(color: AppColors.border),
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                      child: Text(
-                        pendingCount > 99 ? '99+' : '$pendingCount',
-                        style: const TextStyle(
-                          color: AppColors.text,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          height: 1,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            status,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: color, fontWeight: FontWeight.w900),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            detail,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: AppColors.muted, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              onPressed: onTap,
-              icon: const Icon(Icons.arrow_forward_rounded, size: 17),
-              label: Text(actionLabel),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FloatPocketCard extends StatelessWidget {
-  const _FloatPocketCard({
-    required this.title,
-    required this.amount,
-    required this.subtitle,
-    required this.icon,
-    required this.accent,
-    required this.background,
-    required this.borderColor,
-  });
-
-  final String title;
-  final double amount;
-  final String subtitle;
-  final IconData icon;
-  final Color accent;
-  final Color background;
-  final Color borderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: .12),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, color: accent),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 11,
-                    letterSpacing: .4,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.muted, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            _money(amount),
-            style: TextStyle(
-              color: accent,
-              fontSize: 20,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FloatLimit {
-  const _FloatLimit({required this.label, required this.value});
-
-  final String label;
-  final String value;
-}
-
-class _FloatLimitView extends StatelessWidget {
-  const _FloatLimitView({required this.limit});
-
-  final _FloatLimit limit;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            limit.label,
-            style: const TextStyle(
-              color: AppColors.muted,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            limit.value,
-            style: const TextStyle(
-              color: AppColors.green,
-              fontWeight: FontWeight.w900,
-            ),
           ),
         ],
       ),
@@ -12647,59 +14100,117 @@ class _DateFilterButton extends StatelessWidget {
   }
 }
 
-class _ReportCard extends StatelessWidget {
-  const _ReportCard({required this.data});
+class _FinanceReportTable extends StatelessWidget {
+  const _FinanceReportTable({
+    super.key,
+    required this.headers,
+    required this.rows,
+  });
 
-  final _ReportCardData data;
+  final List<String> headers;
+  final List<List<String>> rows;
 
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFA),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.greenSoft,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(data.icon, color: AppColors.green),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  data.title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    fontSize: 16,
-                  ),
+  static const _moneyColumns = {
+    'Amount',
+    'Fee',
+    'Refunded',
+    'Net spend',
+    'Unit price',
+    'Item total',
+    'Qty',
+    'Money in',
+    'Money out',
+    'Records',
+  };
+
+  DataCell _cell(
+    BuildContext context,
+    String heading,
+    String value,
+    String record,
+  ) {
+    const maxWidth = 220.0;
+    return DataCell(
+      ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: maxWidth),
+        child: Builder(
+          builder: (context) {
+            final preview = Text(
+              value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            );
+            final painter = TextPainter(
+              text: TextSpan(
+                text: value,
+                style: DefaultTextStyle.of(context).style,
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+              maxLines: 2,
+              ellipsis: '…',
+            )..layout(maxWidth: maxWidth);
+            final truncated = painter.didExceedMaxLines;
+            painter.dispose();
+            if (!truncated) return preview;
+            return InkWell(
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (dialogContext) => _ExpenseDialogShell(
+                  title: heading,
+                  subtitle: record,
+                  primaryLabel: 'Close',
+                  showSecondaryAction: false,
+                  onPrimary: () => Navigator.pop(dialogContext),
+                  child: SelectableText(value),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  data.subtitle,
-                  style: const TextStyle(color: AppColors.muted),
-                ),
-              ],
-            ),
-          ),
-          TextButton(
-            key: data.actionKey,
-            onPressed: data.onPressed,
-            child: Text(data.action),
-          ),
-        ],
+              ),
+              child: preview,
+            );
+          },
+        ),
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: constraints.maxWidth),
+        child: DataTable(
+          horizontalMargin: 12,
+          columnSpacing: 18,
+          dataRowMinHeight: 44,
+          dataRowMaxHeight: 60,
+          headingRowHeight: 42,
+          headingRowColor: const WidgetStatePropertyAll(Color(0xFFF1F5F4)),
+          columns: [
+            for (final heading in headers)
+              DataColumn(
+                label: Text(heading),
+                numeric: _moneyColumns.contains(heading),
+              ),
+          ],
+          rows: [
+            for (final row in rows)
+              DataRow(
+                cells: [
+                  for (final (index, value) in row.indexed)
+                    _cell(
+                      context,
+                      headers[index],
+                      value,
+                      headers.first == 'Report' ? row.first : row[1],
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _InlineNotice extends StatelessWidget {
@@ -12707,19 +14218,21 @@ class _InlineNotice extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.text,
+    this.subdued = false,
   });
 
   final IconData icon;
   final Color color;
   final String text;
+  final bool subdued;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: .10),
-        border: Border.all(color: color.withValues(alpha: .25)),
+        color: color.withValues(alpha: subdued ? .04 : .10),
+        border: Border.all(color: color.withValues(alpha: subdued ? .14 : .25)),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
@@ -12730,7 +14243,10 @@ class _InlineNotice extends StatelessWidget {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(color: color, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                color: color,
+                fontWeight: subdued ? FontWeight.w400 : FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -12747,36 +14263,127 @@ class _ExpenseDialogShell extends StatelessWidget {
     required this.primaryLabel,
     required this.onPrimary,
     this.width = 560,
+    this.primaryKey,
     this.secondaryLabel = 'Cancel',
+    this.onDismiss,
     this.showSecondaryAction = true,
     this.persistentActions = const [],
+    this.actionsAtTop = false,
+    this.purchaseStyle = false,
   });
 
+  final bool purchaseStyle;
   final String title;
   final String subtitle;
   final Widget child;
-  final String primaryLabel;
-  final VoidCallback onPrimary;
+  final String? primaryLabel;
+  final Key? primaryKey;
+  final VoidCallback? onPrimary;
   final String secondaryLabel;
+  final VoidCallback? onDismiss;
   final bool showSecondaryAction;
   final List<Widget> persistentActions;
+  final bool actionsAtTop;
   final double width;
 
   @override
   Widget build(BuildContext context) {
+    final primaryButton = primaryLabel == null
+        ? null
+        : FilledButton(
+            key: primaryKey,
+            onPressed: onPrimary,
+            style: FilledButton.styleFrom(
+              backgroundColor: purchaseStyle
+                  ? const Color(0xFF16776A)
+                  : AppColors.green,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(purchaseStyle ? 24 : 12),
+              ),
+            ),
+            child: Text(primaryLabel!),
+          );
+    final hasActions =
+        primaryButton != null ||
+        showSecondaryAction ||
+        persistentActions.isNotEmpty;
+    final actions = Container(
+      color: purchaseStyle ? Colors.white : null,
+      padding: purchaseStyle
+          ? const EdgeInsets.all(14)
+          : const EdgeInsets.fromLTRB(24, 14, 24, 16),
+      child: Wrap(
+        alignment: purchaseStyle
+            ? WrapAlignment.spaceBetween
+            : actionsAtTop
+            ? WrapAlignment.start
+            : WrapAlignment.end,
+        spacing: 10,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (actionsAtTop && primaryButton != null) primaryButton,
+          ...persistentActions,
+          if (showSecondaryAction)
+            OutlinedButton(
+              onPressed: onDismiss ?? () => Navigator.pop(context),
+              child: Text(secondaryLabel),
+            ),
+          if (!actionsAtTop && primaryButton != null) primaryButton,
+        ],
+      ),
+    );
+    final mobile = purchaseStyle && MediaQuery.sizeOf(context).width < 600;
+    final theme = Theme.of(context);
+    final content = purchaseStyle
+        ? Theme(
+            data: theme.copyWith(
+              inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+                fillColor: Colors.white,
+                filled: true,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+                hintStyle: const TextStyle(
+                  color: Color(0xFF62716E),
+                  fontSize: 14,
+                ),
+              ),
+            ),
+            child: child,
+          )
+        : child;
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      clipBehavior: purchaseStyle ? Clip.antiAlias : Clip.none,
+      backgroundColor: purchaseStyle ? const Color(0xFFF4F7F6) : null,
+      insetPadding: mobile
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(mobile ? 0 : 18),
+      ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: width, maxHeight: 760),
+        constraints: BoxConstraints(
+          maxWidth: width,
+          maxHeight: mobile ? double.infinity : 760,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 14, 16),
+            Container(
+              color: purchaseStyle ? Colors.white : null,
+              padding: purchaseStyle
+                  ? const EdgeInsets.fromLTRB(16, 12, 8, 12)
+                  : const EdgeInsets.fromLTRB(24, 20, 14, 16),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: purchaseStyle
+                    ? CrossAxisAlignment.center
+                    : CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: Column(
@@ -12784,73 +14391,50 @@ class _ExpenseDialogShell extends StatelessWidget {
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: AppColors.text,
                             fontSize: 20,
-                            fontWeight: FontWeight.w900,
+                            fontWeight: purchaseStyle
+                                ? FontWeight.w600
+                                : FontWeight.w900,
                           ),
                         ),
                         const SizedBox(height: 3),
                         Text(
                           subtitle,
-                          style: const TextStyle(color: AppColors.muted),
+                          style: TextStyle(
+                            color: AppColors.muted,
+                            fontSize: purchaseStyle ? 13 : null,
+                          ),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    onPressed: () => Navigator.pop(context),
+                    tooltip: 'Close',
+                    onPressed: onDismiss ?? () => Navigator.pop(context),
                     icon: const Icon(Icons.close_rounded),
                   ),
                 ],
               ),
             ),
             const Divider(height: 1),
+            if (actionsAtTop && hasActions) ...[
+              actions,
+              const Divider(height: 1),
+            ],
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 18, 24, 18),
-                child: child,
+                padding: purchaseStyle
+                    ? const EdgeInsets.all(16)
+                    : const EdgeInsets.fromLTRB(24, 18, 24, 18),
+                child: content,
               ),
             ),
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 14, 24, 16),
-              child: Row(
-                children: [
-                  for (
-                    var index = 0;
-                    index < persistentActions.length;
-                    index++
-                  ) ...[
-                    if (index > 0) const SizedBox(width: 8),
-                    persistentActions[index],
-                  ],
-                  const Spacer(),
-                  if (showSecondaryAction) ...[
-                    OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: Text(secondaryLabel),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  FilledButton(
-                    onPressed: onPrimary,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.green,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 22,
-                        vertical: 16,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(primaryLabel),
-                  ),
-                ],
-              ),
-            ),
+            if (!actionsAtTop && hasActions) ...[
+              const Divider(height: 1),
+              actions,
+            ],
           ],
         ),
       ),
@@ -12859,13 +14443,25 @@ class _ExpenseDialogShell extends StatelessWidget {
 }
 
 class _FormSection extends StatelessWidget {
-  const _FormSection({required this.title, required this.child});
+  const _FormSection({
+    required this.title,
+    required this.child,
+    this.flat = false,
+  });
+
+  final bool flat;
 
   final String title;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    if (flat) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [_PurchaseHeading(title), child],
+      );
+    }
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -12893,16 +14489,21 @@ class _FormSection extends StatelessWidget {
 }
 
 class _TwoFields extends StatelessWidget {
-  const _TwoFields({required this.left, required this.right});
+  const _TwoFields({
+    required this.left,
+    required this.right,
+    this.minimumWidth = 520,
+  });
 
   final Widget left;
   final Widget right;
+  final double minimumWidth;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 520) {
+        if (constraints.maxWidth < minimumWidth) {
           return Column(children: [left, const SizedBox(height: 12), right]);
         }
         return Row(
@@ -12956,6 +14557,35 @@ class _SegmentedChoice<T> extends StatelessWidget {
   }
 }
 
+class _ExactReceiptConfirmation extends StatelessWidget {
+  const _ExactReceiptConfirmation({
+    super.key,
+    required this.amount,
+    required this.sender,
+    this.requirePossession = false,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final num amount;
+  final String sender;
+  final bool requirePossession;
+  final bool value;
+  final ValueChanged<bool?>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => CheckboxListTile(
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    value: value,
+    onChanged: onChanged,
+    title: Text(
+      'I confirm that I received exactly ${_money(amount)} from $sender'
+      '${requirePossession ? ' and that the money is now in my possession' : ''}.',
+    ),
+  );
+}
+
 class _DialogSummary extends StatelessWidget {
   const _DialogSummary({
     required this.title,
@@ -13007,58 +14637,6 @@ class _DialogSummary extends StatelessWidget {
               color: color,
               fontWeight: FontWeight.w900,
               fontSize: 20,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FollowUpNoteTile extends StatelessWidget {
-  const _FollowUpNoteTile({required this.note});
-
-  final _FollowUpNote note;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = note.isResolution ? AppColors.green : AppColors.blue;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .06),
-        border: Border.all(color: color.withValues(alpha: .22)),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            note.isResolution
-                ? Icons.task_alt_outlined
-                : Icons.chat_bubble_outline_rounded,
-            color: color,
-            size: 20,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  note.isResolution ? 'Administrator resolution' : note.author,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${_date(note.createdAt)} · ${note.text}',
-                  style: const TextStyle(color: AppColors.muted, height: 1.35),
-                ),
-              ],
             ),
           ),
         ],
@@ -13131,7 +14709,7 @@ class _SchoolExpenseSettings {
   final double autoApprovalLimit;
   final bool captureTransactionFees;
   final bool selfDisburse;
-  final int varianceTolerancePercent;
+  final double varianceTolerancePercent;
   final int requisitionExpiryDays;
   final String momoWalletNumber;
 
@@ -13155,10 +14733,18 @@ class _PettyCashFloat {
     required this.cashBalance,
     required this.momoBalance,
     required this.status,
+    this.cashAvailable,
+    this.momoAvailable,
+    this.cashReserved,
+    this.momoReserved,
   });
 
   double cashBalance;
   double momoBalance;
+  final double? cashAvailable;
+  final double? momoAvailable;
+  final double? cashReserved;
+  final double? momoReserved;
   _FloatStatus status;
 
   factory _PettyCashFloat.empty() => _PettyCashFloat(
@@ -13170,11 +14756,14 @@ class _PettyCashFloat {
 
 class _ExpenseRecord {
   _ExpenseRecord({
+    this.purchase = const _PurchaseDetails(),
     this.serverId,
     required this.expenseId,
     required this.description,
     required this.category,
     required this.payee,
+    required this.recordedBy,
+    required this.recordedPaymentMethod,
     required this.amount,
     required this.transactionDate,
     required this.source,
@@ -13189,7 +14778,6 @@ class _ExpenseRecord {
     this.requestedAmount,
     this.approvedAmount,
     this.momoFee = 0,
-    this.refundedAmount = 0,
     this.isEmergency = false,
     _ExpenseApprovalStatus? approvalStatus,
     _VarianceStatus? varianceStatus,
@@ -13211,9 +14799,17 @@ class _ExpenseRecord {
 
   final int? serverId;
   final String expenseId;
+  final _PurchaseDetails purchase;
   final String description;
+  String get receiptSummary => purchase.receipts.isNotEmpty
+      ? '${purchase.receipts.length} supplier receipts'
+      : receiptNumber.isEmpty
+      ? 'Not provided'
+      : receiptNumber;
   final String category;
   final String payee;
+  final String recordedBy;
+  final String? recordedPaymentMethod;
   final double amount;
   final DateTime transactionDate;
   final _ExpenseSource source;
@@ -13228,7 +14824,14 @@ class _ExpenseRecord {
   final double? requestedAmount;
   final double? approvedAmount;
   final double momoFee;
-  double refundedAmount;
+  final List<_RefundRecord> refunds = [];
+  final List<_ExpenseReversal> reversals = [];
+  double get refundedAmount =>
+      refunds.fold<int>(
+        0,
+        (cents, refund) => cents + (refund.amount * 100).round(),
+      ) /
+      100;
   final bool isEmergency;
   _ExpenseApprovalStatus approvalStatus;
   _VarianceStatus varianceStatus;
@@ -13238,9 +14841,9 @@ class _ExpenseRecord {
   DateTime? varianceReviewedAt;
   _ExpenseReversal? reversal;
 
-  double get netAmount => (amount - refundedAmount).clamp(0, amount) + momoFee;
-  double get accountingAmount =>
-      status == _ExpenseStatus.reversed ? 0 : netAmount;
+  double get accountingAmount => status == _ExpenseStatus.reversed
+      ? 0
+      : (amount - refundedAmount).clamp(0, amount) + momoFee;
   double get varianceAmount =>
       (approvedAmount == null ? 0 : amount - approvedAmount!);
   String get varianceLabel {
@@ -13296,9 +14899,11 @@ class _ExpenseReversal {
     required this.serverId,
     required this.reference,
     required this.parentTransactionId,
+    required this.academicTermId,
     required this.amount,
     required this.reasonCode,
     required this.notes,
+    required this.recordedBy,
     required this.status,
     required this.requester,
     required this.requesterUserId,
@@ -13312,9 +14917,11 @@ class _ExpenseReversal {
   final int? serverId;
   final String reference;
   final int parentTransactionId;
+  final int? academicTermId;
   final double amount;
   final String reasonCode;
   final String notes;
+  final String recordedBy;
   final _ExpenseReversalStatus status;
   final String requester;
   final int? requesterUserId;
@@ -13335,7 +14942,18 @@ class _ExpenseReversal {
 
 class _RequisitionRecord {
   _RequisitionRecord({
+    this.purchase = const _PurchaseDetails(),
     this.serverId,
+    this.shopRefundId,
+    this.advanceToRequester = false,
+    this.pettyCashPocket,
+    this.advanceDisburserId,
+    this.advanceDisburserName,
+    this.advanceChannel,
+    this.advanceAmount,
+    this.advanceReference,
+    this.advanceReportedAmount,
+    this.advanceChangeAmount,
     required this.id,
     required this.title,
     required this.category,
@@ -13352,12 +14970,26 @@ class _RequisitionRecord {
     required this.expiresAt,
     required this.status,
     required this.fundingSource,
+    this.fundingUnselected = false,
     this.notes = '',
     this.isEmergency = false,
     this.verbalApprover,
   });
 
   final int? serverId;
+  final int? shopRefundId;
+  final _PurchaseDetails purchase;
+  final bool advanceToRequester;
+  final _PaymentChannel? pettyCashPocket;
+  bool get isSchoolFundsAdvance =>
+      advanceToRequester && fundingSource == _FundingSource.schoolFunds;
+  final int? advanceDisburserId;
+  final String? advanceDisburserName;
+  final String? advanceChannel;
+  final double? advanceAmount;
+  final String? advanceReference;
+  final double? advanceReportedAmount;
+  final double? advanceChangeAmount;
   final String id;
   final String title;
   final String category;
@@ -13374,11 +15006,13 @@ class _RequisitionRecord {
   final DateTime expiresAt;
   _RequisitionStatus status;
   final _FundingSource fundingSource;
+  final bool fundingUnselected;
   final String notes;
   final bool isEmergency;
   final String? verbalApprover;
 
-  DateTime get decisionDate => approvedAt ?? updatedAt;
+  DateTime get decisionDate =>
+      approvedAt ?? (_hasUsableDate(updatedAt) ? updatedAt : requestedAt);
   String get approvalDecisionLabel =>
       status == _RequisitionStatus.rejected ? 'Declined' : 'Approved';
 }
@@ -13436,7 +15070,8 @@ class _TopUpRequest {
   final double? momoAmount;
   final String? momoWalletNumber;
 
-  DateTime get decisionDate => approvedAt ?? updatedAt;
+  DateTime get decisionDate =>
+      approvedAt ?? (_hasUsableDate(updatedAt) ? updatedAt : requestedAt);
   String get approvalDecisionLabel =>
       status == _TopUpStatus.declined ? 'Declined' : 'Approved';
 }
@@ -13469,7 +15104,32 @@ class _FinanceHistoryEntry {
   final double? amount;
   final DateTime createdAt;
 
+  String requisitionSubtitle(_RequisitionRecord requisition) {
+    switch (eventType.toUpperCase()) {
+      case 'ADVANCE_CHANGE_REPORTED':
+        return _changeDetails(requisition.requestedBy);
+      case 'ADVANCE_CHANGE_RETURNED':
+      case 'ADVANCE_CHANGE_DISCREPANCY':
+        return _changeDetails(requisition.advanceDisburserName);
+      default:
+        return '$author · ${_dateTime(createdAt)}${amount == null ? '' : ' · ${_money(amount!)}'}${note.isEmpty ? '' : '\n$note'}';
+    }
+  }
+
+  String _changeDetails(String? name) {
+    final person = name == null || name == 'Not provided' ? author : name;
+    return [
+      person,
+      if (amount != null) _money(amount!),
+      if (_hasUsableDate(createdAt)) _dateTime(createdAt, includeSeconds: true),
+    ].join(' · ');
+  }
+
   String get label => switch (eventType.toUpperCase()) {
+    'ADVANCE_CHANGE_DUE' => 'Change due',
+    'ADVANCE_CHANGE_REPORTED' => 'Requester confirmed handover',
+    'ADVANCE_CHANGE_DISCREPANCY' => 'Disburser reported a discrepancy',
+    'ADVANCE_CHANGE_RETURNED' => 'Disburser confirmed receipt',
     'CREATED' => 'Request created',
     'SETTINGS_CREATED' => 'Settings created',
     'SETTINGS_UPDATED' => 'Settings updated',
@@ -13489,6 +15149,9 @@ class _FinanceHistoryEntry {
   };
 
   IconData get icon => switch (eventType.toUpperCase()) {
+    'ADVANCE_CHANGE_REPORTED' => Icons.outbox_outlined,
+    'ADVANCE_CHANGE_DISCREPANCY' => Icons.warning_amber_outlined,
+    'ADVANCE_CHANGE_RETURNED' => Icons.check_circle_outline,
     'APPROVED' || 'AUTO_APPROVED' => Icons.check_circle_outline,
     'SETTINGS_CREATED' || 'SETTINGS_UPDATED' => Icons.settings_outlined,
     'VARIANCE_ACCEPTED' => Icons.check_circle_outline,
@@ -13503,6 +15166,8 @@ class _FinanceHistoryEntry {
   };
 
   Color get color => switch (eventType.toUpperCase()) {
+    'ADVANCE_CHANGE_RETURNED' => AppColors.green,
+    'ADVANCE_CHANGE_DISCREPANCY' => AppColors.red,
     'APPROVED' || 'AUTO_APPROVED' || 'VARIANCE_ACCEPTED' => AppColors.green,
     'VARIANCE_CORRECTION_REQUESTED' => AppColors.amber,
     'VARIANCE_ESCALATED' => AppColors.red,
@@ -13577,7 +15242,11 @@ class _ReconciliationRecord {
     required this.reference,
     required this.requestedAt,
     required this.requestedBy,
+    this.requestedByUserId,
+    this.reviewedAt,
+    this.reviewedBy,
     required this.assignedTo,
+    required this.assignedToUserId,
     required this.reason,
     required this.status,
     this.expectedCash,
@@ -13599,7 +15268,11 @@ class _ReconciliationRecord {
   final String reference;
   final DateTime requestedAt;
   final String requestedBy;
+  final int? requestedByUserId;
+  final DateTime? reviewedAt;
+  final String? reviewedBy;
   final String assignedTo;
+  final int? assignedToUserId;
   double? expectedCash;
   double? expectedMomo;
   final String reason;
@@ -13641,6 +15314,7 @@ class _FinancialFollowUp {
     required this.reference,
     required this.type,
     required this.relatedReference,
+    required this.funding,
     this.relatedTransactionId,
     required this.owner,
     required this.amount,
@@ -13648,13 +15322,15 @@ class _FinancialFollowUp {
     required this.summary,
     required this.status,
     this.dueDate,
-    List<_FollowUpNote>? notes,
-  }) : notes = notes ?? [];
+    this.resolution,
+  });
 
   final int? serverId;
   final String reference;
   final _FollowUpType type;
   final String relatedReference;
+  final _FundingSource? funding;
+  String get fundingLabel => funding?.label ?? 'Unconfirmed';
   final int? relatedTransactionId;
   final String owner;
   final double amount;
@@ -13662,7 +15338,7 @@ class _FinancialFollowUp {
   final String summary;
   DateTime? dueDate;
   _FollowUpStatus status;
-  final List<_FollowUpNote> notes;
+  final _FollowUpNote? resolution;
 
   bool get isClosed => status == _FollowUpStatus.closed;
 
@@ -13675,47 +15351,11 @@ class _FollowUpNote {
     required this.author,
     required this.createdAt,
     required this.text,
-    this.isResolution = false,
   });
 
   final String author;
   final DateTime createdAt;
   final String text;
-  final bool isResolution;
-}
-
-class _AttentionItem {
-  const _AttentionItem({
-    required this.icon,
-    required this.color,
-    required this.title,
-    required this.description,
-    required this.targetTab,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String description;
-  final _ExpenseTab targetTab;
-}
-
-class _ReportCardData {
-  const _ReportCardData({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.action,
-    this.actionKey,
-    this.onPressed,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final String action;
-  final Key? actionKey;
-  final VoidCallback? onPressed;
 }
 
 class _FinanceReportData {
@@ -13727,6 +15367,7 @@ class _FinanceReportData {
     required this.rows,
     required this.totalLabel,
     required this.totalValue,
+    this.itemCents = const {},
   });
 
   factory _FinanceReportData.auditPack() => const _FinanceReportData(
@@ -13746,6 +15387,7 @@ class _FinanceReportData {
   final List<List<String>> rows;
   final String totalLabel;
   final double totalValue;
+  final Map<List<String>, int> itemCents;
 
   _FinanceReportData copyWithRows(List<List<String>> filteredRows) {
     return _FinanceReportData(
@@ -13755,7 +15397,11 @@ class _FinanceReportData {
       headers: headers,
       rows: filteredRows,
       totalLabel: totalLabel,
-      totalValue: totalValue,
+      totalValue: type == _FinanceReportType.items
+          ? filteredRows.fold<int>(0, (total, row) => total + itemCents[row]!) /
+                100
+          : totalValue,
+      itemCents: itemCents,
     );
   }
 }
@@ -13768,13 +15414,15 @@ class _FinanceReportLine {
 }
 
 enum _FinanceReportType {
-  expenses('expense-register'),
-  pettyCash('petty-cash-ledger'),
-  controls('approvals-and-exceptions'),
-  corrections('refunds-and-reversals'),
-  auditPack('finance-audit-pack');
+  expenses('Expense register', 'expense-register'),
+  items('Purchase items', 'purchase-items'),
+  pettyCash('Petty cash ledger', 'petty-cash-ledger'),
+  controls('Approvals & exceptions', 'approvals-and-exceptions'),
+  corrections('Refunds & reversals', 'refunds-and-reversals'),
+  auditPack('Audit pack', 'finance-audit-pack');
 
-  const _FinanceReportType(this.fileStem);
+  const _FinanceReportType(this.label, this.fileStem);
+  final String label;
   final String fileStem;
 }
 
@@ -13784,7 +15432,9 @@ enum _ExpenseTab {
   myExpenses('My Expenses'),
   schoolExpenses('School Expenses'),
   pettyCash('Petty Cash'),
+  followUps('Financial follow-ups'),
   approvals('Approvals'),
+  shopRefunds('Shop refunds'),
   reports('Reports');
 
   const _ExpenseTab(this.label);
@@ -13793,8 +15443,7 @@ enum _ExpenseTab {
 
 enum _PettyCashSection {
   workspace('Float & expenses'),
-  reconciliations('Reconciliations'),
-  followUps('Financial follow-ups');
+  reconciliations('Reconciliations');
 
   const _PettyCashSection(this.label);
   final String label;
@@ -13841,15 +15490,16 @@ enum _FundingSource {
 }
 
 enum _PaymentChannel {
-  floatCash('Float - Cash'),
-  floatMomo('Float - MoMo'),
-  schoolCash('Cash'),
-  directMomo('Direct MoMo'),
-  cheque('Cheque'),
-  bankTransfer('Bank transfer');
+  floatCash('Float - Cash', 'CASH'),
+  floatMomo('Float - MoMo', 'MOMO'),
+  schoolCash('Cash', 'SCHOOL_CASH'),
+  directMomo('Direct MoMo', 'DIRECT_MOMO'),
+  cheque('Cheque', 'CHEQUE'),
+  bankTransfer('Bank transfer', 'BANK_TRANSFER');
 
-  const _PaymentChannel(this.label);
+  const _PaymentChannel(this.label, this.apiValue);
   final String label;
+  final String apiValue;
 
   bool get isFloatPocket =>
       this == _PaymentChannel.floatCash || this == _PaymentChannel.floatMomo;
@@ -13944,10 +15594,29 @@ enum _ExpenseAction { print, download, refund, reverse }
 
 enum _TransferAction { view, print, download }
 
+enum _AdvanceAction {
+  approve('Approve and disburse'),
+  release('Record disbursement'),
+  receive('Confirm receipt'),
+  correct('Resolve discrepancy'),
+  reportChange('Report change returned'),
+  confirmChange('Confirm change received');
+
+  const _AdvanceAction(this.label);
+  final String label;
+}
+
 enum _RequisitionStatus {
   draft('Draft', AppColors.blue),
   pending('Pending', AppColors.amber),
-  approved('Approved', AppColors.green),
+  awaitingRelease('Awaiting disbursement', Color(0xFF8A5100)),
+  awaitingReceipt('Awaiting receipt confirmation', Color(0xFF8A5100)),
+  disputed('Disbursement discrepancy', AppColors.red),
+  awaitingSpend('Awaiting spend record', Color(0xFF8A5100)),
+  changeDue('Change to return', Color(0xFF8A5100)),
+  changeDisputed('Change discrepancy', AppColors.red),
+  awaitingChangeConfirmation('Awaiting change confirmation', Color(0xFF8A5100)),
+  approved('Awaiting payment', Color(0xFF8A5100)),
   rejected('Rejected', AppColors.red),
   cancelled('Cancelled', AppColors.muted),
   revised('Revised', AppColors.blue),
@@ -13987,6 +15656,7 @@ enum _TopUpStatus {
 enum _ReconciliationStatus {
   requested('Requested', AppColors.amber),
   inProgress('In progress', AppColors.blue),
+  awaitingReview('Awaiting administrator confirmation', AppColors.amber),
   confirmed('Confirmed', AppColors.green),
   varianceOpen('Variance needs review', AppColors.red),
   varianceClosed('Variance closed', AppColors.green);
@@ -14065,15 +15735,18 @@ String _date(DateTime date) {
   return '${date.day} ${months[date.month - 1]} ${date.year}';
 }
 
-String _dateTime(DateTime date) {
+String _dateTime(DateTime date, {bool includeSeconds = false}) {
   final hour = date.hour == 0
       ? 12
       : date.hour > 12
       ? date.hour - 12
       : date.hour;
   final minute = date.minute.toString().padLeft(2, '0');
+  final seconds = includeSeconds
+      ? ':${date.second.toString().padLeft(2, '0')}'
+      : '';
   final period = date.hour >= 12 ? 'pm' : 'am';
-  return '${_date(date)} · $hour:$minute $period';
+  return '${_date(date)} · $hour:$minute$seconds $period';
 }
 
 bool _hasUsableDate(DateTime date) => date.millisecondsSinceEpoch > 0;
@@ -14248,7 +15921,7 @@ _ExpenseStatus _expenseStatus(dynamic value) {
 
 _ExpenseReversalStatus _expenseReversalStatus(dynamic value) {
   final status = _asText(value).toUpperCase();
-  if (status == 'COMPLETE' || status == 'APPROVED') {
+  if (status == 'COMPLETE' || status == 'COMPLETED' || status == 'APPROVED') {
     return _ExpenseReversalStatus.approved;
   }
   if (status == 'DECLINED' || status == 'REJECTED') {
@@ -14280,6 +15953,18 @@ _FundingSource _fundingSource(dynamic value) {
 
 _RequisitionStatus _requisitionStatus(dynamic value) {
   final status = _asText(value).toUpperCase();
+  if (status == 'AWAITING_DISBURSEMENT') {
+    return _RequisitionStatus.awaitingRelease;
+  }
+  if (status == 'AWAITING_ADVANCE_RECEIPT') {
+    return _RequisitionStatus.awaitingReceipt;
+  }
+  if (status == 'DISBURSEMENT_DISPUTED') return _RequisitionStatus.disputed;
+  if (status == 'CHANGE_DUE') return _RequisitionStatus.changeDue;
+  if (status == 'CHANGE_DISPUTED') return _RequisitionStatus.changeDisputed;
+  if (status == 'AWAITING_CHANGE_CONFIRMATION') {
+    return _RequisitionStatus.awaitingChangeConfirmation;
+  }
   if (status.contains('DRAFT')) return _RequisitionStatus.draft;
   if (status.contains('REJECT')) return _RequisitionStatus.rejected;
   if (status.contains('CANCEL') || status.contains('REVOK')) {
@@ -14313,6 +15998,7 @@ _TopUpStatus _topUpStatus(dynamic value) {
 
 _ReconciliationStatus _reconciliationStatus(dynamic value) {
   final status = _asText(value).toUpperCase();
+  if (status == 'AWAITING_REVIEW') return _ReconciliationStatus.awaitingReview;
   if (status.contains('VARIANCE') && status.contains('CLOSED')) {
     return _ReconciliationStatus.varianceClosed;
   }

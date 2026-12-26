@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/leave/data/leave_api_client.dart';
+import 'package:school_management_app/src/leave/presentation/leave_date_format.dart';
 import 'package:school_management_app/src/leave/presentation/leave_management_screen.dart';
 import 'package:school_management_app/src/staff_attendance/data/staff_attendance_api_client.dart';
 import 'package:school_management_app/src/staff_attendance/domain/staff_attendance_models.dart';
@@ -59,6 +60,7 @@ class _LeaveApi extends LeaveApiClient {
   Future<LeaveJson> list({
     int? staffId,
     String? status,
+    String? periodStatus,
     String? from,
     String? to,
     int page = 0,
@@ -126,7 +128,11 @@ class _LeaveApi extends LeaveApiClient {
         'changeStatus': action == 'APPROVE' ? 'APPROVED' : 'REJECTED',
       if (changePending && action == 'APPROVE')
         'actualEndDate': row['proposedActualEndDate'],
-      if (changePending && action == 'APPROVE') 'days': 5,
+      if (changePending && action == 'APPROVE')
+        'days': countLeaveDays(
+          parseLeaveDate(row['startDate'])!,
+          parseLeaveDate(row['proposedActualEndDate'])!,
+        ),
       'canReview': false,
       if (!changePending && action == 'APPROVE') 'canRevoke': true,
       'version': 4,
@@ -169,9 +175,15 @@ class _LeaveApi extends LeaveApiClient {
       'PENDING_APPROVAL',
       'APPROVED',
     }.contains(row['status']);
+    final days = countLeaveDays(
+      parseLeaveDate(body['startDate'])!,
+      parseLeaveDate(body['endDate'])!,
+    );
     row = {
       ...row,
       ...body,
+      'days': days,
+      'requestedDays': days,
       if (reopening) 'status': 'DRAFT',
       'id': id ?? 10,
       'version': 4,
@@ -203,6 +215,40 @@ Future<void> _open(WidgetTester tester) async {
 }
 
 void main() {
+  for (final (period, label) in [
+    ('UPCOMING', 'Upcoming'),
+    ('ONGOING', 'Ongoing'),
+    ('PAST', 'Past'),
+  ]) {
+    testWidgets('approved leave displays $label on the list and detail', (
+      tester,
+    ) async {
+      final api = _LeaveApi();
+      api.row = {
+        ...api.row,
+        'status': 'APPROVED',
+        'periodStatus': period,
+        'canReview': false,
+      };
+      await _screen(tester, api);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('leave-requests-table')),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+      await _open(tester);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+
   testWidgets('dashboard shows real empty state and unconfigured balances', (
     tester,
   ) async {
@@ -222,6 +268,70 @@ void main() {
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(find.text('Ama Teacher'), findsOneWidget);
+  });
+
+  testWidgets('staff leave history recovers from a browser connection error', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var contextRequests = 0;
+    final api = LeaveApiClient(
+      schoolId: 'SCH',
+      accessToken: 'token',
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/leave/context')) {
+          if (++contextRequests == 1) {
+            throw http.ClientException('Failed to fetch', request.url);
+          }
+          return http.Response(
+            '{"currentUserId":1,"canReview":true,"staff":[],"types":[]}',
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/leave')) {
+          expect(request.url.queryParameters['staffUserId'], '7');
+          return http.Response('{"items":[],"counts":{},"total":0}', 200);
+        }
+        if (request.url.path.endsWith('/leave/staff/7/balances')) {
+          return http.Response('[]', 200);
+        }
+        throw StateError('Unexpected leave request');
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: LeaveManagementScreen(
+              api: api,
+              staffUserId: 7,
+              embedded: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Leave history'), findsOneWidget);
+    expect(
+      find.text('Unable to connect to the leave service right now.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('ClientException'), findsNothing);
+    expect(find.textContaining('http://'), findsNothing);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(contextRequests, 2);
+    expect(
+      find.text('Unable to connect to the leave service right now.'),
+      findsNothing,
+    );
+    expect(find.textContaining('No leave requests found'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
   testWidgets('reviewer approves without entering a comment', (tester) async {
     final api = _LeaveApi();
@@ -282,8 +392,8 @@ void main() {
       'status': 'APPROVED',
       'startDate': '2026-08-27',
       'endDate': '2026-09-04',
-      'days': 9,
-      'requestedDays': 9,
+      'days': 7,
+      'requestedDays': 7,
       'canReview': false,
       'canCancel': false,
       'canRequestEarlyReturn': true,
@@ -388,8 +498,8 @@ void main() {
       'status': 'APPROVED',
       'startDate': '2026-08-27',
       'endDate': '2026-09-04',
-      'requestedDays': 9,
-      'days': 9,
+      'requestedDays': 7,
+      'days': 7,
       'changeType': 'EARLY_RETURN',
       'changeStatus': 'PENDING_APPROVAL',
       'proposedActualEndDate': '2026-08-31',
@@ -409,7 +519,7 @@ void main() {
 
     expect(api.actions, ['APPROVE']);
     expect(
-      find.text('Actual leave: 27 Aug 2026 – 31 Aug 2026 · 5 days taken'),
+      find.text('Actual leave: 27 Aug 2026 – 31 Aug 2026 · 3 leave days taken'),
       findsOneWidget,
     );
   });
@@ -460,6 +570,32 @@ void main() {
       expect(find.text('Enter notes'), findsOneWidget);
     },
   );
+  testWidgets('leave form excludes weekends when editing the selected dates', (
+    tester,
+  ) async {
+    final api = _LeaveApi(reviewer: false, editable: true);
+    api.row = {
+      ...api.row,
+      'startDate': '2026-12-24',
+      'endDate': '2026-12-28',
+      'days': 5,
+      'requestedDays': 5,
+    };
+    await _screen(tester, api);
+    await _open(tester);
+    await tester.tap(find.text('Edit request'));
+    await tester.pumpAndSettle();
+    expect(find.text('24 Dec 2026'), findsWidgets);
+    expect(find.text('28 Dec 2026'), findsWidgets);
+    expect(find.text('3 leave days'), findsOneWidget);
+    expect(find.textContaining('Leave days exclude weekends'), findsOneWidget);
+
+    await tester.tap(find.text('Submit request'));
+    await tester.pumpAndSettle();
+    expect(api.row['days'], 3);
+    expect(api.row['requestedDays'], 3);
+    expect(api.actions, ['SUBMIT']);
+  });
   test(
     'API sends scoped actions with version and refreshes expired authentication',
     () async {

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../config/api_config.dart';
+import '../domain/attendance_change_history.dart';
 import '../domain/attendance_models.dart';
 
 class AttendanceApiClient
@@ -236,6 +237,7 @@ class AttendanceApiClient
         _withQuery('/api/schools/$customSchoolId/attendance/students', {
           'gradeLevelId': '$gradeLevelId',
           'streamId': '$streamId',
+          'date': _date(date),
         }),
       ),
       _send(
@@ -308,6 +310,7 @@ class AttendanceApiClient
       currentDate: _dateTime(json['currentDate']) ?? DateTime.now(),
       futureDate: json['futureDate'] == true,
       schoolDay: json['schoolDay'] == true,
+      classOnlyNonSchoolDay: json['classOnlyNonSchoolDay'] == true,
       assignedClassTeacher: json['assignedClassTeacher'] == true,
       permissionAffirmationRequired:
           json['permissionAffirmationRequired'] == true,
@@ -325,6 +328,25 @@ class AttendanceApiClient
       acknowledgedBy: _string(json['acknowledgedBy']),
       acknowledgmentNote: _string(json['acknowledgmentNote']),
     );
+  }
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  }) async {
+    final response = await _send(
+      'GET',
+      _withQuery(
+        '/api/schools/$customSchoolId/attendance/streams/$streamId/change-history',
+        {'date': _date(date)},
+      ),
+    );
+    return _list(_decode(response))
+        .whereType<Map<String, dynamic>>()
+        .map(AttendanceChangeHistoryEntry.fromJson)
+        .toList();
   }
 
   @override
@@ -407,6 +429,9 @@ class AttendanceApiClient
         late: _integer(item['late']),
         eventName: _string(item['eventName']),
         eventDescription: _string(item['eventDescription']),
+        classOnlyNonSchoolDay: item['classOnlyNonSchoolDay'] == true,
+        recordedBy: _string(item['recordedBy']),
+        recordedAt: _dateTime(item['recordedAt']),
       );
     }).toList();
     return AttendanceTermHistory(
@@ -533,6 +558,27 @@ class AttendanceApiClient
         'type': type,
         if (description?.trim().isNotEmpty == true)
           'description': description!.trim(),
+      },
+    );
+  }
+
+  @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
+  }) async {
+    await _send(
+      'POST',
+      '/api/schools/$customSchoolId/attendance/streams/$streamId/non-school-day',
+      body: {
+        'termId': termId,
+        'date': _date(date),
+        'name': name.trim(),
+        'reason': reason.trim(),
       },
     );
   }

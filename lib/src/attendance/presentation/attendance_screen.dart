@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../data/attendance_api_client.dart';
 import '../domain/attendance_models.dart';
+import 'attendance_change_history_dialog.dart';
+import 'attendance_reason_dialog.dart';
+import 'late_minutes_dialog.dart';
 
 enum _AttendanceFilter { all, present, absent, late, unmarked }
 
@@ -538,6 +541,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
   Widget _nonSchoolDayBanner() {
     final message = _entryContext?.calendarMessage.trim();
+    final classOnly = _entryContext?.classOnlyNonSchoolDay == true;
     return Container(
       key: const ValueKey('non-school-day-banner'),
       width: double.infinity,
@@ -556,18 +560,21 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 850),
             child: Text(
-              message?.isNotEmpty == true
+              classOnly
+                  ? 'Class-only non-school day. Attendance is excused for this class.${message?.isNotEmpty == true ? ' $message' : ''}'
+                  : message?.isNotEmpty == true
                   ? message!
                   : 'This date is not an official school day per the school calendar.',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
           ),
-          TextButton.icon(
-            key: const ValueKey('view-non-school-days'),
-            onPressed: widget.onOpenCalendar,
-            icon: const Icon(Icons.calendar_month_outlined, size: 18),
-            label: const Text('View non-school days'),
-          ),
+          if (!classOnly)
+            TextButton.icon(
+              key: const ValueKey('view-non-school-days'),
+              onPressed: widget.onOpenCalendar,
+              icon: const Icon(Icons.calendar_month_outlined, size: 18),
+              label: const Text('View non-school days'),
+            ),
         ],
       ),
     );
@@ -698,27 +705,44 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      const Text(
                         'Class register',
                         style: TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                    ),
-                    Text(
-                      '${_unmarkedCount()} unmarked',
-                      style: TextStyle(
-                        color: _unmarkedCount() == 0
-                            ? AppColors.green
-                            : AppColors.amber,
-                        fontWeight: FontWeight.w700,
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        children: [
+                          Text(
+                            '${_unmarkedCount()} unmarked',
+                            style: TextStyle(
+                              color: _unmarkedCount() == 0
+                                  ? AppColors.green
+                                  : AppColors.amber,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (_hasExistingAttendance)
+                            TextButton.icon(
+                              onPressed: _saving ? null : _openChangeHistory,
+                              icon: const Icon(Icons.history, size: 18),
+                              label: const Text('Change history'),
+                            ),
+                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 if (_hasExistingAttendance) ...[
                   const SizedBox(height: 12),
@@ -1167,7 +1191,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         gradeLevelId: grade.id,
         streamId: stream.id,
         date: _selectedDate,
-        entries: _entries,
+        entries: _hasExistingAttendance ? _changedEntries : _entries,
         updateExisting: _hasExistingAttendance,
         vacationOverrideReason: vacationOverrideReason,
         permissionAffirmed: permissionAffirmed,
@@ -1255,7 +1279,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   Future<String?> _requestPastAttendanceReason() {
     return showDialog<String>(
       context: context,
-      builder: (_) => const _AttendanceReasonDialog(
+      builder: (_) => const AttendanceReasonDialog(
         icon: Icons.history_rounded,
         iconColor: AppColors.amber,
         title: 'Reason for past attendance',
@@ -1271,7 +1295,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   Future<String?> _requestCorrectionReason() {
     return showDialog<String>(
       context: context,
-      builder: (_) => const _AttendanceReasonDialog(
+      builder: (_) => const AttendanceReasonDialog(
         icon: Icons.edit_note_rounded,
         iconColor: AppColors.amber,
         title: 'Reason for attendance change',
@@ -1288,7 +1312,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   Future<String?> _requestVacationOverrideReason(String warning) {
     return showDialog<String>(
       context: context,
-      builder: (_) => _AttendanceReasonDialog(
+      builder: (_) => AttendanceReasonDialog(
         icon: Icons.warning_amber_rounded,
         iconColor: Colors.orange,
         title: 'Teaching has not started',
@@ -1467,7 +1491,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   Future<void> _escalateLateness(AttendanceLateConcern concern) async {
     final note = await showDialog<String>(
       context: context,
-      builder: (_) => const _AttendanceReasonDialog(
+      builder: (_) => const AttendanceReasonDialog(
         icon: Icons.arrow_upward_rounded,
         iconColor: AppColors.amber,
         title: 'Escalate to headmaster',
@@ -1539,9 +1563,12 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     final current = _entries[index].minutesLate;
     final minutes = await showDialog<int>(
       context: context,
-      builder: (context) => _LateMinutesDialog(initialMinutes: current),
+      builder: (context) => LateMinutesDialog(
+        title: 'How late was the student?',
+        initialMinutes: current,
+      ),
     );
-    if (minutes != null) {
+    if (minutes != null && mounted) {
       _setMark(index, AttendanceMark.late, minutesLate: minutes);
     }
   }
@@ -1586,19 +1613,36 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         !_saving;
   }
 
-  bool get _hasAttendanceChanges {
-    if (_entries.length != _originalEntries.length) return true;
-    for (var index = 0; index < _entries.length; index++) {
-      final current = _entries[index];
-      final original = _originalEntries[index];
-      if (current.student.customStudentId != original.student.customStudentId ||
+  List<AttendanceEntry> get _changedEntries {
+    final originals = {
+      for (final entry in _originalEntries)
+        entry.student.customStudentId: entry,
+    };
+    return _entries.where((current) {
+      final original = originals[current.student.customStudentId];
+      return original == null ||
           current.mark != original.mark ||
           current.minutesLate != original.minutesLate ||
-          current.remarks != original.remarks) {
-        return true;
-      }
-    }
-    return false;
+          current.remarks.trim() != original.remarks.trim();
+    }).toList();
+  }
+
+  bool get _hasAttendanceChanges => _changedEntries.isNotEmpty;
+
+  void _openChangeHistory() {
+    final stream = _selectedStream;
+    if (stream == null) return;
+    final date = _selectedDate;
+    showAttendanceChangeHistory(
+      context: context,
+      registerName: '${_selectedGrade?.name ?? ''} · ${stream.name}',
+      date: date,
+      loadHistory: () => _repository.getChangeHistory(
+        customSchoolId: widget.customSchoolId,
+        streamId: stream.id,
+        date: date,
+      ),
+    );
   }
 
   String get _registerStatusLabel => switch (_entryContext?.registerStatus) {
@@ -1842,173 +1886,6 @@ class _StatusPill extends StatelessWidget {
         label,
         style: TextStyle(color: color, fontWeight: FontWeight.w700),
       ),
-    );
-  }
-}
-
-class _AttendanceReasonDialog extends StatefulWidget {
-  const _AttendanceReasonDialog({
-    required this.icon,
-    required this.iconColor,
-    required this.title,
-    required this.label,
-    required this.actionLabel,
-    this.warning,
-    this.helper,
-    this.fieldKey,
-    this.confirmKey,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String title;
-  final String label;
-  final String actionLabel;
-  final String? warning;
-  final String? helper;
-  final Key? fieldKey;
-  final Key? confirmKey;
-
-  @override
-  State<_AttendanceReasonDialog> createState() =>
-      _AttendanceReasonDialogState();
-}
-
-class _AttendanceReasonDialogState extends State<_AttendanceReasonDialog> {
-  final _controller = TextEditingController();
-  String? _validation;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      icon: Icon(widget.icon, color: widget.iconColor),
-      title: Text(widget.title),
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.warning?.isNotEmpty == true) ...[
-              Text(widget.warning!),
-              const SizedBox(height: 16),
-            ],
-            TextField(
-              key: widget.fieldKey,
-              controller: _controller,
-              autofocus: true,
-              maxLength: 1000,
-              maxLines: 3,
-              decoration: InputDecoration(
-                labelText: widget.label,
-                helperText: widget.helper,
-                errorText: _validation,
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          key: widget.confirmKey,
-          onPressed: () {
-            final value = _controller.text.trim();
-            if (value.length < 5) {
-              setState(() => _validation = 'Enter a clear reason.');
-              return;
-            }
-            Navigator.pop(context, value);
-          },
-          child: Text(widget.actionLabel),
-        ),
-      ],
-    );
-  }
-}
-
-class _LateMinutesDialog extends StatefulWidget {
-  const _LateMinutesDialog({required this.initialMinutes});
-
-  final int initialMinutes;
-
-  @override
-  State<_LateMinutesDialog> createState() => _LateMinutesDialogState();
-}
-
-class _LateMinutesDialogState extends State<_LateMinutesDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(
-      text: widget.initialMinutes > 0 ? '${widget.initialMinutes}' : '5',
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final minutes = int.tryParse(_controller.text) ?? 0;
-    return AlertDialog(
-      title: const Text('How late was the student?'),
-      content: SizedBox(
-        width: 390,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              key: const ValueKey('late-minutes'),
-              controller: _controller,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Minutes late',
-                suffixText: 'minutes',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              children: [5, 10, 15, 30]
-                  .map(
-                    (value) => ActionChip(
-                      label: Text('$value min'),
-                      onPressed: () =>
-                          setState(() => _controller.text = '$value'),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: minutes > 0 ? () => Navigator.pop(context, minutes) : null,
-          child: const Text('Mark late'),
-        ),
-      ],
     );
   }
 }

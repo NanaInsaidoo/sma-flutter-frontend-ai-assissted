@@ -22,11 +22,13 @@ class AuthScreen extends StatefulWidget {
     required this.onAuthenticated,
     this.onForgotUsername,
     this.onForgotPassword,
+    this.onActivateAccount,
   });
 
   final ValueChanged<AuthSession> onAuthenticated;
   final VoidCallback? onForgotUsername;
   final VoidCallback? onForgotPassword;
+  final VoidCallback? onActivateAccount;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -369,6 +371,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 hintText: 'e.g. ama.mensah27',
                 prefixIcon: Icon(Icons.person_outline_rounded),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required('Enter your global username'),
             ),
           ),
@@ -393,6 +396,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                 ),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required('Enter your password'),
             ),
           ),
@@ -413,6 +417,11 @@ class _AuthScreenState extends State<AuthScreen> {
                     : (widget.onForgotPassword ?? _startForgotPassword),
                 child: const Text('Forgot password?'),
               ),
+              if (widget.onActivateAccount != null)
+                TextButton(
+                  onPressed: _loading ? null : widget.onActivateAccount,
+                  child: const Text('Activate account'),
+                ),
             ],
           ),
         ];
@@ -426,6 +435,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 hintText: 'Username, phone, or email',
                 prefixIcon: Icon(Icons.alternate_email_rounded),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required(
                 'Enter the account username, phone, or email',
               ),
@@ -445,6 +455,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 prefixIcon: Icon(Icons.cake_outlined),
                 suffixIcon: Icon(Icons.calendar_month_outlined),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required('Select date of birth'),
             ),
           ),
@@ -462,6 +473,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 prefixIcon: Icon(Icons.pin_outlined),
                 counterText: '',
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) {
                 final code = value?.trim() ?? '';
                 if (code.length < 4) return 'Enter the verification code';
@@ -492,6 +504,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                 ),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _passwordValidator,
             ),
           ),
@@ -507,6 +520,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 hintText: 'Repeat new password',
                 prefixIcon: Icon(Icons.verified_user_outlined),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) {
                 if (value != _newPassword.text) return 'Passwords do not match';
                 return null;
@@ -529,6 +543,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 prefixIcon: Icon(Icons.cake_outlined),
                 suffixIcon: Icon(Icons.calendar_month_outlined),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _required('Select date of birth'),
             ),
           ),
@@ -555,6 +570,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                 ),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: _passwordValidator,
             ),
           ),
@@ -570,6 +586,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 hintText: 'Repeat new password',
                 prefixIcon: Icon(Icons.verified_user_outlined),
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) {
                 if (value != _newPassword.text) return 'Passwords do not match';
                 return null;

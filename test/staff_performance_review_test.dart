@@ -37,6 +37,7 @@ void main() {
 
     await tester.tap(find.text('Start review'));
     await tester.pumpAndSettle();
+    expect(repository.reviewLoads, 0);
 
     expect(find.text('Teaching quality'), findsOneWidget);
     expect(find.text('Classroom management'), findsOneWidget);
@@ -326,6 +327,7 @@ class _FakeStaffReviewRepository implements StaffReviewRepository {
   StaffReviewInput? lastDraft;
   String? reopenReason;
   final StaffReview review;
+  int reviewLoads = 0;
 
   @override
   Future<StaffReviewDashboardData> getDashboard(String schoolId) async =>
@@ -340,8 +342,10 @@ class _FakeStaffReviewRepository implements StaffReviewRepository {
       );
 
   @override
-  Future<StaffReview> getReview(String schoolId, String staffId) async =>
-      review;
+  Future<StaffReview> getReview(String schoolId, String staffId) async {
+    reviewLoads++;
+    return review;
+  }
 
   @override
   Future<StaffReview> saveDraft(

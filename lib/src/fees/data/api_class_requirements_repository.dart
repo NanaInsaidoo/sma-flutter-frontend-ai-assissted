@@ -104,10 +104,7 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
     _errorMessage = null;
     notifyListeners();
     try {
-      _groups = await _api.getClassRequirements(
-        customSchoolId: customSchoolId,
-        academicTermId: academicTermId,
-      );
+      await _refreshGroups();
       _priorTermRequirements = await _api.getPriorTermRequirements(
         customSchoolId: customSchoolId,
       );
@@ -129,6 +126,13 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _refreshGroups() async {
+    _groups = await _api.getClassRequirements(
+      customSchoolId: customSchoolId,
+      academicTermId: academicTermId,
+    );
   }
 
   @override
@@ -160,10 +164,41 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
         academicTermId: academicTermId,
         gradeLevelId: group.gradeLevelId,
       );
-      _replaceGroup(saved);
+      await _refreshGroups();
       return saved;
     });
   }
+
+  @override
+  Future<ClassRequirementGroup> startRevision(String officialId) =>
+      _workflowMutation(
+        officialId,
+        (id) => _api.startClassRequirementRevision(
+          customSchoolId: customSchoolId,
+          requirementId: id,
+        ),
+      );
+
+  @override
+  Future<ClassRequirementGroup> rebaseDraft(String draftId) =>
+      _workflowMutation(
+        draftId,
+        (id) => _api.rebaseClassRequirementDraft(
+          customSchoolId: customSchoolId,
+          requirementId: id,
+        ),
+      );
+
+  @override
+  Future<void> deleteDraft(String draftId) => _runMutation(() async {
+    await _api.deleteClassRequirement(
+      customSchoolId: customSchoolId,
+      requirementId: int.parse(draftId),
+    );
+    _groups = _groups.where((entry) => entry.id != draftId).toList();
+    _studentsByClass.remove(draftId);
+    await _refreshGroups();
+  });
 
   @override
   Future<ClassRequirementGroup> addRequirement(
@@ -224,7 +259,7 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
         requirementId: requirementId,
       );
       _lastNotificationPlan = notificationPlan;
-      _replaceGroup(published, previousId: group.id);
+      await _refreshGroups();
       if (published.id != group.id) {
         final currentStudents = _studentsByClass[group.id];
         final updated = Map<String, List<StudentRequirementProgress>>.from(
@@ -303,7 +338,10 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
     }
     return _runMutation(() async {
       final saved = await action(requirementId);
-      _replaceGroup(saved, previousId: group.id);
+      if (saved.status == RequirementStatus.draft && !saved.creatorOwned) {
+        _groups = _groups.where((entry) => entry.id != group.id).toList();
+      }
+      await _refreshGroups();
       return saved;
     });
   }
@@ -324,43 +362,21 @@ class ApiClassRequirementsRepository extends ClassRequirementsRepository {
         items: items,
         revisionReason: revisionReason,
       );
-      _replaceGroup(saved, previousId: group.id);
+      await _refreshGroups();
       return saved;
     });
   }
 
-  Future<ClassRequirementGroup> _runMutation(
-    Future<ClassRequirementGroup> Function() action,
-  ) async {
+  Future<T> _runMutation<T>(Future<T> Function() action) async {
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
     try {
       return await action();
-    } catch (error) {
-      _errorMessage = '$error';
-      rethrow;
     } finally {
       _isLoading = false;
       notifyListeners();
     }
-  }
-
-  void _replaceGroup(ClassRequirementGroup replacement, {String? previousId}) {
-    final matchId = previousId ?? replacement.id;
-    final index = _groups.indexWhere(
-      (group) =>
-          group.id == matchId ||
-          (replacement.gradeLevelId > 0 &&
-              group.gradeLevelId == replacement.gradeLevelId),
-    );
-    if (index < 0) {
-      _groups = [..._groups, replacement];
-      return;
-    }
-    final updated = [..._groups];
-    updated[index] = replacement;
-    _groups = updated;
   }
 
   ClassRequirementGroup _findGroup(String id) {

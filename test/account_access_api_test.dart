@@ -10,6 +10,84 @@ import 'package:school_management_app/src/account_access/presentation/account_re
 import 'package:school_management_app/src/auth/data/auth_api_client.dart';
 
 void main() {
+  for (final contact in ['ama@example.test', '+233245550001']) {
+    testWidgets(
+      'staff activation with $contact uses only the contact, code and date of birth',
+      (tester) async {
+        final requests = <http.Request>[];
+        final api = AccountAccessApiClient(
+          client: MockClient((request) async {
+            requests.add(request);
+            if (request.url.path.endsWith('/invitations/staff/verify-code')) {
+              expect(jsonDecode(request.body), {
+                'contact': contact,
+                'code': '123456',
+                'dateOfBirth': '1990-04-03',
+              });
+              return http.Response(
+                jsonEncode({
+                  'invitationToken': 'internal-invitation-token',
+                  'verification': {
+                    'activationSession': 'activation-session',
+                    'accountType': 'STAFF',
+                    'schoolName': 'Example School',
+                    'assignedUsername': 'ama.mensah@example',
+                  },
+                }),
+                200,
+              );
+            }
+            expect(
+              request.url.path,
+              endsWith('/internal-invitation-token/activate'),
+            );
+            expect(
+              jsonDecode(request.body)['activationSession'],
+              'activation-session',
+            );
+            expect(jsonDecode(request.body)['decision'], 'ACTIVATE_RESERVED');
+            return http.Response(
+              '{"username":"ama.mensah@example","message":"Your staff account is ready."}',
+              200,
+            );
+          }),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AccountActivationScreen(
+              token: '',
+              onGoToLogin: () {},
+              api: api,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Activate account'), findsOneWidget);
+        expect(find.text('First name'), findsNothing);
+        expect(find.text('Last name'), findsNothing);
+        Finder field(String label) => find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.labelText == label,
+        );
+
+        await tester.enterText(field('Phone number or email'), contact);
+        await tester.enterText(field('6-digit verification code'), '123456');
+        await tester.enterText(field('Date of birth'), '1990-04-03');
+        await tester.tap(find.text('Verify and continue'));
+        await tester.pumpAndSettle();
+        expect(find.text('Create your password'), findsOneWidget);
+        expect(find.text('ama.mensah@example'), findsOneWidget);
+        await tester.enterText(field('Create password'), 'ExamplePass10');
+        await tester.enterText(field('Confirm password'), 'ExamplePass10');
+        await tester.tap(find.text('Activate staff account'));
+        await tester.pumpAndSettle();
+        expect(find.text('Account setup complete'), findsOneWidget);
+        expect(requests, hasLength(2));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('invitation confirmation does not ask for the email again', (
     tester,
   ) async {

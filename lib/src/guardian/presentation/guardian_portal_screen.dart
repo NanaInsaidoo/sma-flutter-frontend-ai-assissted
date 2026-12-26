@@ -1,12 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../platform/presentation/document_opener.dart';
+import '../../admissions/domain/guardian_birth_date.dart';
 import '../../auth/data/auth_api_client.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../data/guardian_portal_api_client.dart';
 import '../domain/guardian_portal_models.dart';
-
-const _previewUnreadMessageCount = 0;
 
 class GuardianPortalScreen extends StatefulWidget {
   const GuardianPortalScreen({
@@ -26,12 +27,15 @@ class GuardianPortalScreen extends StatefulWidget {
   State<GuardianPortalScreen> createState() => _GuardianPortalScreenState();
 }
 
-class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
+class _GuardianPortalScreenState extends State<GuardianPortalScreen>
+    with WidgetsBindingObserver {
   int _page = 0;
   String? _selectedFeeChildId;
   String? _selectedChildId;
   bool _showCalendar = false;
   late Future<GuardianPortalSnapshot> _snapshot;
+  Timer? _feeUpdatesTimer;
+  bool _checkingFeeUpdates = false;
 
   @override
   void initState() {
@@ -44,6 +48,56 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
       widget.api.schoolId = guardianMemberships.first.schoolId;
     }
     _snapshot = widget.api.dashboard();
+    WidgetsBinding.instance.addObserver(this);
+    _startFeeUpdatesTimer();
+  }
+
+  @override
+  void dispose() {
+    _feeUpdatesTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_checkFeeUpdates());
+      _startFeeUpdatesTimer();
+    } else {
+      _feeUpdatesTimer?.cancel();
+    }
+  }
+
+  void _startFeeUpdatesTimer() {
+    _feeUpdatesTimer?.cancel();
+    _feeUpdatesTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => unawaited(_checkFeeUpdates()),
+    );
+  }
+
+  Future<void> _checkFeeUpdates() async {
+    if (!mounted || _checkingFeeUpdates) return;
+    final displayed = _snapshot;
+    final school = widget.api.schoolId;
+    _checkingFeeUpdates = true;
+    try {
+      final previous = (await displayed).feeNotifications;
+      final current = await widget.api.feeNotifications();
+      if (!mounted || widget.api.schoolId != school || _snapshot != displayed) {
+        return;
+      }
+      final known = {for (final notice in previous) notice.id: notice.readAt};
+      if (current.length != previous.length ||
+          current.any((notice) => known[notice.id] != notice.readAt)) {
+        _refresh();
+      }
+    } catch (_) {
+      // The next refresh or poll can retry without interrupting the portal.
+    } finally {
+      _checkingFeeUpdates = false;
+    }
   }
 
   void _selectSchool(String schoolId) {
@@ -57,7 +111,12 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
     });
   }
 
-  void _refresh() => setState(() => _snapshot = widget.api.dashboard());
+  void _refresh() {
+    if (!mounted) return;
+    setState(() {
+      _snapshot = widget.api.dashboard();
+    });
+  }
 
   void _openPage(int page) {
     setState(() {
@@ -65,12 +124,40 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
       _selectedChildId = null;
       _showCalendar = false;
       if (page == 1) _selectedFeeChildId = null;
+      _snapshot = widget.api.dashboard();
     });
+  }
+
+  Future<void> _markFeeNoticeRead(
+    GuardianFeeNotification notice, [
+    String? studentId,
+  ]) async {
+    final school = widget.api.schoolId;
+    try {
+      if (notice.unread) await widget.api.markFeeNotificationRead(notice.id);
+      if (!mounted || widget.api.schoolId != school) return;
+      setState(() {
+        if (studentId != null) {
+          _selectedFeeChildId = studentId;
+          _selectedChildId = null;
+          _showCalendar = false;
+          _page = 1;
+        }
+        _snapshot = widget.api.dashboard();
+      });
+    } catch (error) {
+      if (mounted && widget.api.schoolId == school) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(_errorText(error))));
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<GuardianPortalSnapshot>(
+      key: ValueKey(widget.api.schoolId),
       future: _snapshot,
       builder: (context, result) {
         final data = result.data;
@@ -108,6 +195,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                       children: [
                         _ParentDesktopNavigation(
                           selectedIndex: _page,
+                          unreadCount: data.unreadFeeNotifications,
                           onSelected: _openPage,
                           onLogout: widget.onLogout,
                         ),
@@ -120,7 +208,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
               ? NavigationBar(
                   selectedIndex: _page,
                   onDestinationSelected: _openPage,
-                  destinations: const [
+                  destinations: [
                     NavigationDestination(
                       icon: Icon(Icons.home_outlined),
                       selectedIcon: Icon(Icons.home),
@@ -132,8 +220,14 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                       label: 'Fees',
                     ),
                     NavigationDestination(
-                      icon: _MessageNavIcon(selected: false),
-                      selectedIcon: _MessageNavIcon(selected: true),
+                      icon: _MessageNavIcon(
+                        selected: false,
+                        unreadCount: data?.unreadFeeNotifications ?? 0,
+                      ),
+                      selectedIcon: _MessageNavIcon(
+                        selected: true,
+                        unreadCount: data?.unreadFeeNotifications ?? 0,
+                      ),
                       label: 'Messages',
                     ),
                     NavigationDestination(
@@ -184,8 +278,14 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
         data: data,
         api: widget.api,
         initialChildId: _selectedFeeChildId,
+        onReadNotice: (notice) => _markFeeNoticeRead(notice),
       ),
-      2 => const _ParentMessages(),
+      2 => _ParentMessages(
+        notices: data.feeNotifications,
+        onRead: (notice) => _markFeeNoticeRead(notice),
+        onOpenFees: (notice, studentId) =>
+            _markFeeNoticeRead(notice, studentId),
+      ),
       _ => _ParentMore(
         data: data,
         api: widget.api,
@@ -378,10 +478,12 @@ class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
 class _ParentDesktopNavigation extends StatelessWidget {
   const _ParentDesktopNavigation({
     required this.selectedIndex,
+    required this.unreadCount,
     required this.onSelected,
     required this.onLogout,
   });
   final int selectedIndex;
+  final int unreadCount;
   final ValueChanged<int> onSelected;
   final VoidCallback onLogout;
   @override
@@ -419,7 +521,7 @@ class _ParentDesktopNavigation extends StatelessWidget {
                     key: const Key('guardian-nav-messages'),
                     icon: Icons.forum_outlined,
                     label: 'Messages',
-                    badgeCount: _previewUnreadMessageCount,
+                    badgeCount: unreadCount,
                     selected: selectedIndex == 2,
                     onTap: () => onSelected(2),
                   ),
@@ -511,27 +613,29 @@ class _DesktopNavItem extends StatelessWidget {
 }
 
 class _MessageNavIcon extends StatelessWidget {
-  const _MessageNavIcon({required this.selected});
+  const _MessageNavIcon({required this.selected, required this.unreadCount});
 
   final bool selected;
+  final int unreadCount;
 
   @override
   Widget build(BuildContext context) => Stack(
     clipBehavior: Clip.none,
     children: [
       Icon(selected ? Icons.forum : Icons.forum_outlined),
-      Positioned(
-        top: -7,
-        right: -10,
-        child: _UnreadBadge(
-          key: Key(
-            selected
-                ? 'guardian-message-count-mobile-selected'
-                : 'guardian-message-count-mobile',
+      if (unreadCount > 0)
+        Positioned(
+          top: -7,
+          right: -10,
+          child: _UnreadBadge(
+            key: Key(
+              selected
+                  ? 'guardian-message-count-mobile-selected'
+                  : 'guardian-message-count-mobile',
+            ),
+            count: unreadCount,
           ),
-          count: _previewUnreadMessageCount,
         ),
-      ),
     ],
   );
 }
@@ -591,6 +695,27 @@ class _ParentHome extends StatelessWidget {
           ? 'Your children will appear here after the school links them.'
           : 'Here is what needs your attention across the family.',
       children: [
+        if (data.unreadFeeNotifications > 0)
+          _Card(
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.notifications_active_outlined,
+                color: Color(0xFF087F72),
+              ),
+              title: Text(
+                '${data.unreadFeeNotifications} new fee ${data.unreadFeeNotifications == 1 ? 'update' : 'updates'}',
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              subtitle: Text(
+                data.feeNotifications
+                    .firstWhere((notice) => notice.unread)
+                    .title,
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: onOpenMessages,
+            ),
+          ),
         if (children.isEmpty)
           const _EmptyCard(
             icon: Icons.family_restroom_rounded,
@@ -4999,7 +5124,14 @@ class _InlineLoadError extends StatelessWidget {
 }
 
 class _ParentMessages extends StatefulWidget {
-  const _ParentMessages();
+  const _ParentMessages({
+    required this.notices,
+    required this.onRead,
+    required this.onOpenFees,
+  });
+  final List<GuardianFeeNotification> notices;
+  final ValueChanged<GuardianFeeNotification> onRead;
+  final void Function(GuardianFeeNotification, String) onOpenFees;
 
   @override
   State<_ParentMessages> createState() => _ParentMessagesState();
@@ -5014,6 +5146,12 @@ class _ParentMessagesState extends State<_ParentMessages> {
     subtitle:
         'Read school announcements and contact the right office without searching for a staff member.',
     children: [
+      if (widget.notices.isNotEmpty)
+        _FeeUpdateHistory(
+          notices: widget.notices,
+          onRead: widget.onRead,
+          onOpenFees: widget.onOpenFees,
+        ),
       LayoutBuilder(
         builder: (context, constraints) {
           final filters = Wrap(
@@ -5101,6 +5239,118 @@ class _ParentMessagesState extends State<_ParentMessages> {
         ),
     ],
   );
+}
+
+class _FeeUpdateHistory extends StatelessWidget {
+  const _FeeUpdateHistory({
+    required this.notices,
+    required this.onRead,
+    this.studentId,
+    this.onOpenFees,
+  });
+  final List<GuardianFeeNotification> notices;
+  final String? studentId;
+  final ValueChanged<GuardianFeeNotification> onRead;
+  final void Function(GuardianFeeNotification, String)? onOpenFees;
+
+  @override
+  Widget build(BuildContext context) {
+    final relevant = notices.where(
+      (notice) =>
+          studentId == null ||
+          notice.changes.any((change) => change.studentId == studentId),
+    );
+    return _Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            studentId == null ? 'Fee updates' : 'Fee change history',
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          for (final notice in relevant)
+            ExpansionTile(
+              key: ValueKey('guardian-fee-notice-${notice.id}-$studentId'),
+              tilePadding: EdgeInsets.zero,
+              leading: Icon(
+                notice.unread
+                    ? Icons.mark_email_unread_outlined
+                    : Icons.receipt_long_outlined,
+                color: const Color(0xFF087F72),
+              ),
+              title: Text(
+                notice.title,
+                style: TextStyle(
+                  fontWeight: notice.unread ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                '${notice.createdAt}${notice.unread ? ' · New' : ''}',
+              ),
+              childrenPadding: const EdgeInsets.only(bottom: 12),
+              onExpansionChanged: (expanded) {
+                if (expanded && notice.unread) onRead(notice);
+              },
+              children: [
+                for (final change in notice.changes.where(
+                  (change) =>
+                      studentId == null || change.studentId == studentId,
+                ))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          change.studentName,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          [
+                            change.discountName,
+                            if (change.termLabel.isNotEmpty) change.termLabel,
+                          ].join(' · '),
+                          style: const TextStyle(color: Color(0xFF59697A)),
+                        ),
+                        const SizedBox(height: 8),
+                        _SimpleLine(
+                          label: change.adjustmentLabel,
+                          value:
+                              '${_money(change.previousDiscount)} → ${_money(change.currentDiscount)}',
+                        ),
+                        _SimpleLine(
+                          label: 'Total payable',
+                          value:
+                              '${_money(change.previousPayable)} → ${_money(change.currentPayable)}',
+                        ),
+                        _SimpleLine(
+                          label: 'Paid at the time',
+                          value: _money(change.paid),
+                        ),
+                        _SimpleLine(
+                          label: 'Balance change',
+                          value:
+                              '${change.previousBalance < 0 ? 'Credit ${_money(change.previousBalance.abs())}' : _money(change.previousBalance)} → ${change.currentBalance < 0 ? 'Credit ${_money(change.currentBalance.abs())}' : _money(change.currentBalance)}',
+                        ),
+                        if (onOpenFees != null)
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: () =>
+                                  onOpenFees!(notice, change.studentId),
+                              child: const Text('View fees'),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _PreviewMessageRow extends StatelessWidget {
@@ -5229,10 +5479,12 @@ class _ParentFees extends StatefulWidget {
     required this.data,
     required this.api,
     this.initialChildId,
+    required this.onReadNotice,
   });
   final GuardianPortalSnapshot data;
   final GuardianPortalApiClient api;
   final String? initialChildId;
+  final ValueChanged<GuardianFeeNotification> onReadNotice;
   @override
   State<_ParentFees> createState() => _ParentFeesState();
 }
@@ -5254,6 +5506,12 @@ class _ParentFeesState extends State<_ParentFees> {
     if (oldWidget.initialChildId != widget.initialChildId &&
         widget.initialChildId != null) {
       _select(widget.initialChildId!);
+    } else if (oldWidget.data != widget.data && selected != null) {
+      if (widget.data.children.any((child) => child.studentId == selected)) {
+        _select(selected!);
+      } else if (widget.data.children.isNotEmpty) {
+        _select(widget.data.children.first.studentId);
+      }
     }
   }
 
@@ -5334,13 +5592,22 @@ class _ParentFeesState extends State<_ParentFees> {
                                 color: const Color(0xFFD97706),
                               ),
                             _MoneySummary(
+                              label: 'Total payable',
+                              value:
+                                  fees.totalFees -
+                                  fees.totalDiscounts +
+                                  fees.totalPenalties,
+                            ),
+                            _MoneySummary(
                               label: 'Paid',
                               value: fees.totalPaid,
                               color: const Color(0xFF087F72),
                             ),
                             _MoneySummary(
-                              label: 'Balance',
-                              value: fees.balance,
+                              label: fees.balance < 0
+                                  ? 'Credit'
+                                  : 'Balance due',
+                              value: fees.balance.abs(),
                               color: fees.balance > 0
                                   ? const Color(0xFFD97706)
                                   : const Color(0xFF087F72),
@@ -5373,6 +5640,18 @@ class _ParentFeesState extends State<_ParentFees> {
                       ],
                     ),
                   ),
+                  if (widget.data.feeNotifications.any(
+                    (notice) => notice.changes.any(
+                      (change) => change.studentId == selected,
+                    ),
+                  )) ...[
+                    const SizedBox(height: 16),
+                    _FeeUpdateHistory(
+                      notices: widget.data.feeNotifications,
+                      studentId: selected,
+                      onRead: widget.onReadNotice,
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   _Card(
                     child: Column(
@@ -6330,6 +6609,7 @@ Future<void> _showGuardianMergeDialog(
                       decoration: const InputDecoration(
                         labelText: 'Other guardian username',
                       ),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _requiredDialogValue,
                     ),
                     const SizedBox(height: 12),
@@ -6339,6 +6619,7 @@ Future<void> _showGuardianMergeDialog(
                       decoration: const InputDecoration(
                         labelText: 'Other account password',
                       ),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _requiredDialogValue,
                     ),
                     const SizedBox(height: 18),
@@ -6347,6 +6628,7 @@ Future<void> _showGuardianMergeDialog(
                       decoration: const InputDecoration(
                         labelText: 'Username to keep',
                       ),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _requiredDialogValue,
                     ),
                     const SizedBox(height: 12),
@@ -6356,6 +6638,7 @@ Future<void> _showGuardianMergeDialog(
                       decoration: const InputDecoration(
                         labelText: 'Password for username to keep',
                       ),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _requiredDialogValue,
                     ),
                   ],
@@ -6480,7 +6763,10 @@ class _GuardianStoredDetailsCard extends StatelessWidget {
                   lines: [
                     if (profile.title.isNotEmpty) ('Title', profile.title),
                     if (profile.dateOfBirth.isNotEmpty)
-                      ('Date of birth', _friendlyDate(profile.dateOfBirth)),
+                      (
+                        'Date of birth',
+                        guardianBirthDateLabel(profile.dateOfBirth),
+                      ),
                     if (profile.nationalities.isNotEmpty)
                       ('Nationality', profile.nationalities.join(', ')),
                     if (profile.languages.isNotEmpty)

@@ -1,12 +1,26 @@
 import 'package:flutter/material.dart';
 
-import '../../common/display_formatters.dart';
+import '../../common/approver_picker.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../../theme/app_theme.dart';
 import '../data/class_requirements_repository.dart';
 import '../domain/class_requirement_models.dart';
 import '../domain/fee_models.dart';
 import 'prior_term_requirements_screen.dart';
+import 'student_requirement_dialogs.dart';
+
+String _classKey(ClassRequirementGroup group) =>
+    group.gradeLevelId > 0 ? '${group.gradeLevelId}' : group.className;
+
+ClassRequirementGroup? _officialChecklist(
+  Iterable<ClassRequirementGroup> versions,
+) =>
+    versions
+        .where((group) => group.status == RequirementStatus.approved)
+        .firstOrNull ??
+    versions
+        .where((group) => group.status == RequirementStatus.published)
+        .firstOrNull;
 
 class ClassRequirementsScreen extends StatefulWidget {
   const ClassRequirementsScreen({
@@ -68,18 +82,27 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
                   .where((group) => group.id == _selectedGroupId)
                   .firstOrNull;
         if (selected != null) {
+          final versions = widget.repository.groups
+              .where((group) => _classKey(group) == _classKey(selected))
+              .toList();
           return _ClassTracker(
             repository: widget.repository,
             group: selected,
+            versions: versions,
+            onOpenVersion: _openClass,
+            canPublish: widget.canPublish,
             currentUserId: widget.currentUserId,
             onBack: () => setState(() => _selectedGroupId = null),
+            onRefresh: () => _refreshClass(selected),
+            onStartDraft: () => _startRevision(selected),
+            onDeleteDraft: () => _deleteDraft(selected),
+            onRebaseDraft: () => _rebaseDraft(selected),
             onAddRequirement: () => _showRequirementForm(selected.id),
             onEditRequirement: (item) =>
                 _showRequirementForm(selected.id, initialItem: item),
             onDeleteRequirement: (item) =>
                 _confirmDeleteRequirement(selected, item),
             onPublish: () => _handleWorkflow(selected),
-            onOpenStudent: (student) => _showStudentDetails(selected, student),
           );
         }
         return _RequirementsOverview(
@@ -121,6 +144,89 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
     }
   }
 
+  Future<void> _refreshClass(ClassRequirementGroup selected) async {
+    try {
+      await widget.repository.load();
+      if (!mounted || _selectedGroupId != selected.id) return;
+      final versions = widget.repository.groups.where(
+        (version) => _classKey(version) == _classKey(selected),
+      );
+      final current = versions
+          .where((version) => version.id == selected.id)
+          .firstOrNull;
+      final official = _officialChecklist(versions);
+      if (current != null) {
+        await _openClass(current);
+      } else if (official != null) {
+        await _openClass(official);
+      } else {
+        setState(() => _selectedGroupId = null);
+      }
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<void> _startRevision(ClassRequirementGroup official) async {
+    try {
+      final draft = await widget.repository.startRevision(official.id);
+      if (mounted) await _openClass(draft);
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<void> _rebaseDraft(ClassRequirementGroup draft) async {
+    try {
+      await widget.repository.rebaseDraft(draft.id);
+      _showMessage(
+        'Draft updated from the official checklist. Review your items before submitting.',
+      );
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<void> _deleteDraft(ClassRequirementGroup draft) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete your draft?'),
+        content: const Text(
+          'This permanently removes the items and edits saved in your private draft.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep draft'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete draft'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.repository.deleteDraft(draft.id);
+      if (!mounted) return;
+      final official = _officialChecklist(
+        widget.repository.groups.where(
+          (group) => _classKey(group) == _classKey(draft),
+        ),
+      );
+      if (official == null) {
+        setState(() => _selectedGroupId = null);
+      } else {
+        await _openClass(official);
+      }
+      _showMessage('Draft deleted.');
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
   Future<void> _showRequirementForm(
     String initialGroupId, {
     ClassRequirementItem? initialItem,
@@ -138,8 +244,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
       (group) => group.id == result.groupId,
     );
     final revisionReason = await _revisionReasonFor(targetGroup);
-    if (targetGroup.status == RequirementStatus.published &&
-        revisionReason == null) {
+    if (targetGroup.isOfficial && revisionReason == null) {
       return;
     }
     if (initialItem == null) {
@@ -206,7 +311,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
     );
     if (confirmed != true) return;
     final revisionReason = await _revisionReasonFor(group);
-    if (group.status == RequirementStatus.published && revisionReason == null) {
+    if (group.isOfficial && revisionReason == null) {
       return;
     }
     try {
@@ -227,48 +332,56 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
   }
 
   Future<void> _showClassForm() async {
-    final existingNames = widget.repository.groups
-        .map((group) => group.className)
+    try {
+      await widget.repository.load();
+    } catch (error) {
+      _showError(error);
+      return;
+    }
+    if (!mounted) return;
+    final existingGradeIds = widget.repository.groups
+        .map((group) => group.gradeLevelId)
+        .where((id) => id > 0)
         .toSet();
     final group = await showDialog<ClassRequirementGroup>(
       context: context,
       builder: (context) => _AddClassDialog(
-        existingNames: existingNames,
+        existingGradeIds: existingGradeIds,
         gradeLevels: widget.gradeLevels,
       ),
     );
     if (group == null) return;
     try {
       final saved = await widget.repository.addClass(group);
-      setState(() => _selectedGroupId = saved.id);
+      if (mounted) setState(() => _selectedGroupId = saved.id);
     } catch (error) {
       _showError(error);
     }
   }
 
   Future<String?> _revisionReasonFor(ClassRequirementGroup group) async {
-    if (group.status != RequirementStatus.published) return null;
+    if (!group.isOfficial) return null;
     final controller = TextEditingController();
     String? errorText;
     final reason = await showDialog<String>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Revise published items'),
+          title: const Text('Start a private revision'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'The current published list will remain active. This change creates a new draft that must be approved and published.',
+                'Your edits will be saved in a private draft for fresh approval.',
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: controller,
                 autofocus: true,
                 maxLines: 3,
-                onChanged: (_) {
-                  if (errorText != null) {
+                onChanged: (value) {
+                  if (errorText != null && value.trim().isNotEmpty) {
                     setDialogState(() => errorText = null);
                   }
                 },
@@ -375,6 +488,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
                   size: 32,
                 ),
                 title: const Text('Submit for approval'),
+                scrollable: true,
                 content: SizedBox(
                   width: 460,
                   child: Column(
@@ -386,22 +500,20 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
                         style: const TextStyle(color: AppColors.muted),
                       ),
                       const SizedBox(height: 18),
-                      DropdownButtonFormField<int>(
+                      ApproverFormField<int>(
                         value: selectedApproverId > 0
                             ? selectedApproverId
                             : null,
-                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Approver',
                           prefixIcon: Icon(Icons.person_outline_rounded),
                         ),
-                        items: approvers
+                        options: approvers
                             .map(
-                              (approver) => DropdownMenuItem(
+                              (approver) => ApproverOption(
                                 value: approver.id,
-                                child: Text(
-                                  '${approver.name} · ${displayRoleName(approver.role)}',
-                                ),
+                                name: approver.name,
+                                role: approver.role,
                               ),
                             )
                             .toList(),
@@ -469,7 +581,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
                 'Required items approved. They are ready to publish.',
               );
             } else if (action == 'reject') {
-              final reason = await _askReason();
+              final reason = await showRequirementRejectionReason(context);
               if (reason == null) return;
               final saved = await widget.repository.rejectClass(
                 group.id,
@@ -490,61 +602,14 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
             );
           }
         case RequirementStatus.approved:
-          await _showPublishDialog(group);
+          if (group.canPublish ?? widget.canPublish)
+            await _showPublishDialog(group);
         case RequirementStatus.published:
           return;
       }
     } catch (error) {
       _showError(error);
     }
-  }
-
-  Future<String?> _askReason() async {
-    final controller = TextEditingController();
-    String? errorText;
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Why are these items being rejected?'),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            maxLines: 3,
-            onChanged: (_) {
-              if (errorText != null) {
-                setDialogState(() => errorText = null);
-              }
-            },
-            decoration: InputDecoration(
-              labelText: 'Reason',
-              errorText: errorText,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final reason = controller.text.trim();
-                if (reason.isEmpty) {
-                  setDialogState(
-                    () => errorText = 'Enter a reason before rejecting.',
-                  );
-                  return;
-                }
-                Navigator.pop(context, reason);
-              },
-              child: const Text('Reject'),
-            ),
-          ],
-        ),
-      ),
-    );
-    controller.dispose();
-    return result;
   }
 
   void _showMessage(String message) {
@@ -554,63 +619,12 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
     );
   }
 
-  Future<void> _showStudentDetails(
-    ClassRequirementGroup group,
-    StudentRequirementProgress student,
-  ) async {
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AnimatedBuilder(
-        animation: widget.repository,
-        builder: (context, _) {
-          final updated = widget.repository
-              .studentsForClass(group.id)
-              .where((item) => item.id == student.id)
-              .firstOrNull;
-          if (updated == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          return _StudentRequirementDialog(
-            group: group,
-            student: updated,
-            onAddCustom: () => _addCustomRequirement(updated),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _addCustomRequirement(StudentRequirementProgress student) async {
-    final result = await showDialog<_StudentRequirementFormResult>(
-      context: context,
-      builder: (context) => _StudentCustomRequirementDialog(
-        lockedStudentId: student.id,
-        lockedStudentName: student.name,
-        lockedClassName: widget.repository.groups
-            .where((group) => group.id == student.classGroupId)
-            .map((group) => group.className)
-            .firstOrNull,
-      ),
-    );
-    if (result == null) return;
-    try {
-      await widget.repository.addStudentRequirement(
-        studentId: student.id,
-        requirement: result.requirement,
-      );
-      widget.onWorkflowChanged?.call();
-      _showMessage('Student-specific requirement saved as Draft.');
-    } catch (error) {
-      _showError(error);
-    }
-  }
-
   Future<void> _showStudentRequirementForm({
     StudentCustomRequirement? initial,
   }) async {
-    final result = await showDialog<_StudentRequirementFormResult>(
+    final result = await showDialog<StudentRequirementFormResult>(
       context: context,
-      builder: (context) => _StudentCustomRequirementDialog(
+      builder: (context) => StudentCustomRequirementDialog(
         candidates: widget.repository.studentCandidates,
         initialRequirement: initial,
       ),
@@ -639,27 +653,11 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
   Future<void> _deleteStudentRequirement(
     StudentCustomRequirement requirement,
   ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove student-specific requirement?'),
-        content: Text(
-          'Remove ${requirement.name} from ${requirement.studentName}? This cannot be undone.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppColors.red),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final confirmed = await confirmRemoveStudentRequirement(
+      context,
+      requirement,
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
     try {
       await widget.repository.deleteStudentRequirement(requirement.id);
       widget.onWorkflowChanged?.call();
@@ -681,10 +679,10 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
           'Add another active Administrator or Headmaster before submitting.',
         );
       }
-      final submission = await showDialog<_RequirementSubmission>(
+      final submission = await showDialog<StudentRequirementSubmission>(
         context: context,
         barrierDismissible: false,
-        builder: (context) => _StudentRequirementSubmissionDialog(
+        builder: (context) => StudentRequirementSubmissionDialog(
           requirement: requirement,
           approvers: approvers,
         ),
@@ -720,7 +718,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
     final action = await showDialog<String>(
       context: context,
       builder: (context) =>
-          _StudentRequirementReviewDialog(requirement: requirement),
+          StudentRequirementReviewDialog(requirement: requirement),
     );
     if (action == null) return;
     try {
@@ -731,7 +729,7 @@ class _ClassRequirementsScreenState extends State<ClassRequirementsScreen> {
           'Requirement approved and made visible on the student record.',
         );
       } else if (action == 'reject') {
-        final reason = await _askReason();
+        final reason = await showRequirementRejectionReason(context);
         if (reason == null) return;
         await widget.repository.rejectStudentRequirement(
           requirement.id,
@@ -835,7 +833,14 @@ class _RequirementsOverview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final groups = repository.groups;
+    final byClass = <String, List<ClassRequirementGroup>>{};
+    for (final group in repository.groups) {
+      byClass.putIfAbsent(_classKey(group), () => []).add(group);
+    }
+    final groups = [
+      for (final versions in byClass.values)
+        _officialChecklist(versions) ?? versions.first,
+    ];
     final totalStudents = groups.fold<int>(0, (sum, g) => sum + g.studentCount);
     final totalItems = groups.fold<int>(0, (sum, g) => sum + g.items.length);
     final completionSummary = repository.completionSummary;
@@ -948,6 +953,8 @@ class _RequirementsOverview extends StatelessWidget {
         const SizedBox(height: 24),
         _RequirementViewTabs(
           selected: selectedView,
+          classCount: groups.length,
+          studentCount: repository.studentSpecificRequirements.length,
           classActionCount: repository.unpublishedClassRequirementCount,
           studentActionCount: repository.unpublishedStudentRequirementCount,
           onChanged: onViewChanged,
@@ -973,6 +980,11 @@ class _RequirementsOverview extends StatelessWidget {
                         child: _ClassRequirementCard(
                           repository: repository,
                           group: group,
+                          hasMyDraft: byClass[_classKey(group)]!.any(
+                            (version) =>
+                                version.creatorOwned &&
+                                version.status == RequirementStatus.draft,
+                          ),
                           onTap: () => onOpenClass(group),
                         ),
                       ),
@@ -999,12 +1011,16 @@ class _RequirementsOverview extends StatelessWidget {
 class _RequirementViewTabs extends StatelessWidget {
   const _RequirementViewTabs({
     required this.selected,
+    required this.classCount,
+    required this.studentCount,
     required this.classActionCount,
     required this.studentActionCount,
     required this.onChanged,
   });
 
   final _RequirementsView selected;
+  final int classCount;
+  final int studentCount;
   final int classActionCount;
   final int studentActionCount;
   final ValueChanged<_RequirementsView> onChanged;
@@ -1015,14 +1031,16 @@ class _RequirementViewTabs extends StatelessWidget {
       _RequirementTabButton(
         label: 'Class requirements',
         icon: Icons.groups_2_outlined,
-        count: classActionCount,
+        totalCount: classCount,
+        unpublishedCount: classActionCount,
         selected: selected == _RequirementsView.classes,
         onTap: () => onChanged(_RequirementsView.classes),
       ),
       _RequirementTabButton(
         label: 'Student-specific requirements',
         icon: Icons.person_outline_rounded,
-        count: studentActionCount,
+        totalCount: studentCount,
+        unpublishedCount: studentActionCount,
         selected: selected == _RequirementsView.students,
         onTap: () => onChanged(_RequirementsView.students),
       ),
@@ -1035,15 +1053,15 @@ class _RequirementViewTabs extends StatelessWidget {
         ResponsiveSectionNavigationItem(
           value: _RequirementsView.classes,
           label: classActionCount == 0
-              ? 'Class requirements'
-              : 'Class requirements ($classActionCount unpublished)',
+              ? 'Class requirements ($classCount)'
+              : 'Class requirements ($classCount) · $classActionCount unpublished',
           icon: Icons.groups_2_outlined,
         ),
         ResponsiveSectionNavigationItem(
           value: _RequirementsView.students,
           label: studentActionCount == 0
-              ? 'Student-specific requirements'
-              : 'Student-specific ($studentActionCount unpublished)',
+              ? 'Student-specific ($studentCount)'
+              : 'Student-specific ($studentCount) · $studentActionCount unpublished',
           icon: Icons.person_outline_rounded,
         ),
       ],
@@ -1065,14 +1083,16 @@ class _RequirementTabButton extends StatelessWidget {
   const _RequirementTabButton({
     required this.label,
     required this.icon,
-    required this.count,
+    required this.totalCount,
+    required this.unpublishedCount,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
   final IconData icon;
-  final int count;
+  final int totalCount;
+  final int unpublishedCount;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1100,7 +1120,7 @@ class _RequirementTabButton extends StatelessWidget {
                 const SizedBox(width: 9),
                 Flexible(
                   child: Text(
-                    label,
+                    '$label ($totalCount)',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
@@ -1108,10 +1128,10 @@ class _RequirementTabButton extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (count > 0) ...[
+                if (unpublishedCount > 0) ...[
                   const SizedBox(width: 9),
                   Tooltip(
-                    message: '$count not published',
+                    message: '$unpublishedCount not published',
                     child: Container(
                       key: Key('requirements-unpublished-$label'),
                       constraints: const BoxConstraints(minWidth: 25),
@@ -1124,7 +1144,7 @@ class _RequirementTabButton extends StatelessWidget {
                         borderRadius: BorderRadius.circular(99),
                       ),
                       child: Text(
-                        '$count',
+                        '$unpublishedCount',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: AppColors.amber,
@@ -1484,7 +1504,7 @@ class _StudentRequirementTableRow extends StatelessWidget {
                     ),
                   ),
           ),
-          cell(header ? 'DUE DATE' : _date(item!.dueDate), 15),
+          cell(header ? 'DUE DATE' : formatRequirementDate(item!.dueDate), 15),
           cell(
             header ? 'STATUS' : '',
             17,
@@ -1576,45 +1596,10 @@ class _StudentRequirementActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final actions = <PopupMenuEntry<String>>[];
-    final editable =
-        requirement.creatorOwned &&
-        (requirement.status == StudentSpecificRequirementStatus.draft ||
-            requirement.status ==
-                StudentSpecificRequirementStatus.changesRequested);
-    if (editable) {
-      actions.addAll(const [
-        PopupMenuItem(value: 'edit', child: Text('Edit')),
-        PopupMenuItem(value: 'submit', child: Text('Submit for approval')),
-        PopupMenuItem(value: 'delete', child: Text('Remove')),
-      ]);
-    } else if (requirement.canApprove &&
-        requirement.status ==
-            StudentSpecificRequirementStatus.pendingApproval) {
-      actions.add(
-        const PopupMenuItem(value: 'review', child: Text('Review request')),
-      );
-    } else if (requirement.canWithdraw) {
-      actions.add(
-        const PopupMenuItem(
-          value: 'withdraw',
-          child: Text('Withdraw approval request'),
-        ),
-      );
-    } else if (requirement.status == StudentSpecificRequirementStatus.active &&
-        requirement.receivedQuantity < requirement.quantity) {
-      actions.add(
-        const PopupMenuItem(value: 'view', child: Text('View details')),
-      );
-    } else {
-      actions.add(
-        const PopupMenuItem(value: 'view', child: Text('View details')),
-      );
-    }
     return PopupMenuButton<String>(
       tooltip: 'Actions',
       onSelected: onAction,
-      itemBuilder: (context) => actions,
+      itemBuilder: (_) => studentRequirementMenuEntries(requirement),
       icon: const Icon(Icons.more_horiz_rounded),
     );
   }
@@ -1731,7 +1716,7 @@ class _PriorTermBanner extends StatelessWidget {
               Text(
                 clear
                     ? 'There are no unresolved physical items from completed terms.'
-                    : '$studentCount students · $itemCount item types · $unitCount units outstanding · ${_money(estimatedValue)} estimated value',
+                    : '$studentCount students · $itemCount item types · $unitCount units outstanding · ${formatRequirementMoney(estimatedValue)} estimated value',
                 style: const TextStyle(color: AppColors.muted, height: 1.4),
               ),
             ],
@@ -1896,7 +1881,7 @@ class _RequirementApprovalDialog extends StatelessWidget {
                               ),
                               const SizedBox(height: 5),
                               Text(
-                                '${item.category} · Due ${_date(item.dueDate)}',
+                                '${item.category} · Due ${formatRequirementDate(item.dueDate)}',
                                 style: const TextStyle(
                                   color: AppColors.muted,
                                   fontSize: 12,
@@ -1911,7 +1896,7 @@ class _RequirementApprovalDialog extends StatelessWidget {
                               ],
                               const SizedBox(height: 8),
                               Text(
-                                'Estimated price: ${_money(item.estimatedUnitPrice)} per ${_singularUnit(item.unit)}',
+                                'Estimated price: ${formatRequirementMoney(item.estimatedUnitPrice)} per ${singularRequirementUnit(item.unit)}',
                                 style: const TextStyle(
                                   color: AppColors.muted,
                                   fontSize: 11,
@@ -1955,9 +1940,13 @@ class _RequirementApprovalDialog extends StatelessWidget {
 }
 
 class _ApprovedRequirementsBanner extends StatelessWidget {
-  const _ApprovedRequirementsBanner({required this.canPublish});
+  const _ApprovedRequirementsBanner({
+    required this.canPublish,
+    required this.ownerName,
+  });
 
   final bool canPublish;
+  final String ownerName;
 
   @override
   Widget build(BuildContext context) {
@@ -1992,17 +1981,25 @@ class _ApprovedRequirementsBanner extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Approved — publication required',
+                      'Approved and unpublished',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                     const SizedBox(height: 4),
+                    if (ownerName.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          'Checklist owner · $ownerName',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
                     Text(
                       canPublish
-                          ? 'Next step: publish these items so they appear in student records, reports and guardian portals.'
-                          : 'These items are approved but still hidden. The creator must publish them before they appear in student records, reports and guardian portals.',
+                          ? 'Select Publish items to make this checklist visible in student records, reports and guardian portals.'
+                          : 'A staff member with publication permission can publish this checklist.',
                       style: const TextStyle(
                         color: AppColors.muted,
                         height: 1.4,
@@ -2097,76 +2094,247 @@ class _UnpublishedRequirementChangesBanner extends StatelessWidget {
   }
 }
 
+class _ChecklistVersions extends StatelessWidget {
+  const _ChecklistVersions({
+    required this.selected,
+    required this.officialVersions,
+    required this.workingVersions,
+    required this.onOpen,
+    required this.onStartDraft,
+  });
+
+  final ClassRequirementGroup selected;
+  final List<ClassRequirementGroup> officialVersions;
+  final List<ClassRequirementGroup> workingVersions;
+  final ValueChanged<ClassRequirementGroup> onOpen;
+  final VoidCallback? onStartDraft;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasMyWork = workingVersions.any((version) => version.creatorOwned);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth < 680
+            ? constraints.maxWidth
+            : (constraints.maxWidth - 12) / 2;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            SizedBox(
+              width: width,
+              child: _panel(
+                title: 'Official checklist',
+                icon: Icons.verified_outlined,
+                children: [
+                  if (officialVersions.isEmpty)
+                    const Text(
+                      'No checklist has been approved for this class and term.',
+                    ),
+                  for (final version in officialVersions)
+                    _version(
+                      version,
+                      version.status == RequirementStatus.published
+                          ? 'Published · Live now'
+                          : 'Approved · Ready to publish',
+                      version.status == RequirementStatus.published
+                          ? 'View published list'
+                          : 'View approved list',
+                    ),
+                ],
+              ),
+            ),
+            SizedBox(
+              width: width,
+              child: _panel(
+                title: 'My draft',
+                icon: Icons.edit_note_outlined,
+                children: [
+                  if (!hasMyWork && onStartDraft == null)
+                    const Text('You have no draft for this class.'),
+                  if (onStartDraft != null)
+                    OutlinedButton.icon(
+                      onPressed: onStartDraft,
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Start a draft'),
+                    ),
+                  for (final version in workingVersions.where(
+                    (entry) => entry.creatorOwned,
+                  ))
+                    _version(
+                      version,
+                      version.status == RequirementStatus.draft
+                          ? 'Private draft · The official checklist is shown separately'
+                          : 'Submitted for approval',
+                      version.status == RequirementStatus.draft
+                          ? 'Continue editing'
+                          : 'View my request',
+                    ),
+                ],
+              ),
+            ),
+            for (final version in workingVersions.where(
+              (entry) => !entry.creatorOwned,
+            ))
+              SizedBox(
+                width: width,
+                child: _panel(
+                  title: 'Assigned to me',
+                  icon: Icons.approval_outlined,
+                  children: [
+                    _version(
+                      version,
+                      version.ownerName,
+                      'Open approval request',
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _panel({
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) => Card(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: AppColors.green, size: 20),
+              const SizedBox(width: 8),
+              Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    ),
+  );
+
+  Widget _version(ClassRequirementGroup version, String label, String action) {
+    final isOpen = selected.id == version.id;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(label),
+          isOpen
+              ? const _SmallPill(label: 'Open', color: AppColors.green)
+              : TextButton(
+                  onPressed: () => onOpen(version),
+                  child: Text(action),
+                ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ClassTracker extends StatelessWidget {
   const _ClassTracker({
     required this.repository,
     required this.group,
+    required this.versions,
+    required this.onOpenVersion,
+    required this.canPublish,
     required this.currentUserId,
     required this.onBack,
+    required this.onRefresh,
+    required this.onStartDraft,
+    required this.onDeleteDraft,
+    required this.onRebaseDraft,
     required this.onAddRequirement,
     required this.onEditRequirement,
     required this.onDeleteRequirement,
     required this.onPublish,
-    required this.onOpenStudent,
   });
 
   final ClassRequirementsRepository repository;
   final ClassRequirementGroup group;
+  final List<ClassRequirementGroup> versions;
+  final ValueChanged<ClassRequirementGroup> onOpenVersion;
+  final bool canPublish;
   final int currentUserId;
   final VoidCallback onBack;
+  final VoidCallback onRefresh;
+  final VoidCallback onStartDraft;
+  final VoidCallback onDeleteDraft;
+  final VoidCallback onRebaseDraft;
   final VoidCallback onAddRequirement;
   final ValueChanged<ClassRequirementItem> onEditRequirement;
   final ValueChanged<ClassRequirementItem> onDeleteRequirement;
   final VoidCallback? onPublish;
-  final ValueChanged<StudentRequirementProgress> onOpenStudent;
 
   @override
   Widget build(BuildContext context) {
-    final students = repository.studentsForClass(group.id);
     final hasItems = group.items.isNotEmpty;
-    final publishedItems = _publishedRequirementItems(group);
+    final publishedItems = group.publishedChecklistItems;
+    final completionLabel =
+        publishedItems.isEmpty && group.status != RequirementStatus.published
+        ? 'Awaiting publication'
+        : '${(100 * _groupCompletion(repository, group)).round()}% complete';
+    final showEmptySetup =
+        !hasItems &&
+        publishedItems.isEmpty &&
+        !group.hasPublishedVersion &&
+        group.status == RequirementStatus.draft;
     final changes = _requirementChanges(group);
+    final removedItems = changes.where(
+      (item) => item.changeType == RequirementItemChange.removed,
+    );
     final visibleDraftChanges = group.draftChangeCount > 0
         ? group.draftChangeCount
         : group.items.where((item) => item.updatedSincePublished).length;
-    final canEdit =
-        group.status == RequirementStatus.published ||
-        (group.status == RequirementStatus.approved && group.creatorOwned) ||
-        (group.status == RequirementStatus.draft && group.creatorOwned);
+    final official = _officialChecklist(versions);
+    final working = versions.where((version) => !version.isOfficial).toList();
+    final hasMyWork = working.any((version) => version.creatorOwned);
+    final myDraft =
+        group.status == RequirementStatus.draft && group.creatorOwned;
+    final isLatestOfficial = group.id == official?.id;
+    final canEdit = myDraft || (isLatestOfficial && !hasMyWork);
     final canUseWorkflow = switch (group.status) {
-      RequirementStatus.draft => group.creatorOwned,
+      RequirementStatus.draft => myDraft && !group.outdatedDraft,
       RequirementStatus.pendingApproval =>
         group.creatorOwned || group.assignedApproverId == currentUserId,
-      RequirementStatus.approved => group.creatorOwned,
+      RequirementStatus.approved => group.canPublish ?? canPublish,
       RequirementStatus.published => false,
     };
-    final workflowAction = group.status == RequirementStatus.published
+    final workflowAction =
+        showEmptySetup || group.status == RequirementStatus.published
         ? null
         : FilledButton.icon(
             key: group.status == RequirementStatus.approved
                 ? const Key('publish-approved-requirements')
                 : const Key('requirements-workflow-action'),
-            onPressed: !hasItems || !canUseWorkflow ? null : onPublish,
+            onPressed: hasItems && canUseWorkflow ? onPublish : null,
             icon: Icon(
               group.status == RequirementStatus.approved
                   ? Icons.publish_rounded
                   : Icons.campaign_outlined,
             ),
-            label: Text(
-              !hasItems
-                  ? 'Add items first'
-                  : switch (group.status) {
-                      RequirementStatus.draft => 'Submit for approval',
-                      RequirementStatus.pendingApproval =>
-                        group.creatorOwned
-                            ? 'Withdraw approval request'
-                            : group.assignedApproverId == currentUserId
-                            ? 'Review approval'
-                            : 'Pending · ${group.assignedApproverName}',
-                      RequirementStatus.approved => 'Publish items',
-                      RequirementStatus.published => 'Published',
-                    },
-            ),
+            label: Text(switch (group.status) {
+              RequirementStatus.draft => 'Submit for approval',
+              RequirementStatus.pendingApproval =>
+                group.creatorOwned
+                    ? 'Withdraw approval request'
+                    : group.assignedApproverId == currentUserId
+                    ? 'Review approval'
+                    : 'Pending · ${group.assignedApproverName}',
+              RequirementStatus.approved => 'Publish items',
+              RequirementStatus.published => 'Published',
+            }),
           );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2180,9 +2348,21 @@ class _ClassTracker extends StatelessWidget {
         _PageHeading(
           title: '${group.className} requirements',
           subtitle:
-              '${group.items.length} items · ${group.studentCount} students · ${(100 * _groupCompletion(repository, group)).round()}% complete',
+              '${group.items.length} items · ${group.studentCount} students · $completionLabel',
           actions: [
-            if (canEdit)
+            IconButton(
+              onPressed: repository.isLoading ? null : onRefresh,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh checklist',
+            ),
+            if (myDraft)
+              TextButton.icon(
+                onPressed: onDeleteDraft,
+                style: TextButton.styleFrom(foregroundColor: AppColors.red),
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: const Text('Delete draft'),
+              ),
+            if (canEdit && !showEmptySetup)
               OutlinedButton.icon(
                 onPressed: onAddRequirement,
                 icon: const Icon(Icons.add_rounded),
@@ -2198,6 +2378,39 @@ class _ClassTracker extends StatelessWidget {
               ),
           ],
         ),
+        const SizedBox(height: 14),
+        _ChecklistVersions(
+          selected: group,
+          officialVersions: versions
+              .where((version) => version.isOfficial)
+              .toList(),
+          workingVersions: working,
+          onOpen: onOpenVersion,
+          onStartDraft: isLatestOfficial && !hasMyWork ? onStartDraft : null,
+        ),
+        if (group.outdatedDraft) ...[
+          const SizedBox(height: 12),
+          Card(
+            color: AppColors.amber.withValues(alpha: .10),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Wrap(
+                spacing: 16,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    'The official checklist changed. Update and review your draft before submitting.',
+                  ),
+                  OutlinedButton(
+                    onPressed: onRebaseDraft,
+                    child: const Text('Update from official checklist'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (group.hasPublishedVersion &&
             visibleDraftChanges > 0 &&
             (group.status == RequirementStatus.draft ||
@@ -2210,7 +2423,10 @@ class _ClassTracker extends StatelessWidget {
         ],
         if (group.status == RequirementStatus.approved) ...[
           const SizedBox(height: 14),
-          _ApprovedRequirementsBanner(canPublish: canUseWorkflow),
+          _ApprovedRequirementsBanner(
+            canPublish: canUseWorkflow,
+            ownerName: group.ownerName,
+          ),
         ],
         if (group.status == RequirementStatus.draft &&
             group.rejectionReason.trim().isNotEmpty) ...[
@@ -2234,7 +2450,7 @@ class _ClassTracker extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Returned for changes: ${group.rejectionReason}',
+                    group.rejectionReason,
                     style: const TextStyle(
                       color: AppColors.red,
                       fontWeight: FontWeight.w800,
@@ -2246,7 +2462,7 @@ class _ClassTracker extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 20),
-        if (!hasItems) ...[
+        if (showEmptySetup) ...[
           _EmptyClassSetup(onAddRequirement: canEdit ? onAddRequirement : null),
           const SizedBox(height: 20),
         ],
@@ -2269,112 +2485,35 @@ class _ClassTracker extends StatelessWidget {
           if (group.status != RequirementStatus.published)
             const SizedBox(height: 16),
         ],
-        if (group.status != RequirementStatus.published ||
-            publishedItems.isEmpty)
+        if (!showEmptySetup &&
+            (group.status != RequirementStatus.published ||
+                publishedItems.isEmpty))
           _ClassChecklistTable(
             key: const Key('working-requirements-section'),
-            title: group.hasPublishedVersion
-                ? 'Changes in progress'
-                : group.status == RequirementStatus.draft
+            title: group.status == RequirementStatus.draft
                 ? 'Draft items'
+                : group.status == RequirementStatus.approved
+                ? 'Approved items'
                 : 'Items in this request',
-            subtitle: group.hasPublishedVersion
-                ? 'Only these proposed changes are awaiting completion of the workflow.'
-                : 'These items are not visible to parents until they are approved and published.',
-            items: group.hasPublishedVersion ? changes : group.items,
+            subtitle: group.status == RequirementStatus.approved
+                ? 'Publish this checklist to make these items visible to families.'
+                : 'The approved and published checklist determines what families see.',
+            items: [...group.items, ...removedItems],
             isRevision: group.hasPublishedVersion,
             status: group.status,
             onEdit: canEdit ? onEditRequirement : null,
             onDelete: canEdit ? onDeleteRequirement : null,
             headerAction: workflowAction,
-            emptyMessage: group.hasPublishedVersion
-                ? 'No differences from the currently published list.'
-                : 'No class items have been added yet.',
+            emptyMessage: 'No class items have been added yet.',
           ),
-        const SizedBox(height: 20),
-        const Text(
-          'Student progress',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          margin: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              if (repository.isLoading && students.isEmpty)
-                const SizedBox(
-                  width: double.infinity,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 42),
-                    child: Center(child: CircularProgressIndicator()),
-                  ),
-                )
-              else if (students.isEmpty)
-                SizedBox(
-                  width: double.infinity,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 34,
-                    ),
-                    child: Column(
-                      children: [
-                        const Icon(
-                          Icons.groups_outlined,
-                          size: 32,
-                          color: AppColors.muted,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          group.status == RequirementStatus.draft && hasItems
-                              ? 'Student tracking begins after this checklist is published.'
-                              : hasItems
-                              ? 'No students are enrolled in this class yet.'
-                              : 'Student tracking will appear here after class items are configured.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        const SizedBox(height: 5),
-                        const Text(
-                          'Enrolled students will be linked automatically from the class register.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: AppColors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else
-                ...students.map(
-                  (student) => _StudentProgressRow(
-                    group: group,
-                    student: student,
-                    onTap: () => onOpenStudent(student),
-                  ),
-                ),
-            ],
-          ),
-        ),
       ],
     );
   }
 }
 
-List<ClassRequirementItem> _publishedRequirementItems(
-  ClassRequirementGroup group,
-) {
-  if (!group.hasPublishedVersion) return const [];
-  if (group.publishedItems.isNotEmpty) return group.publishedItems;
-  if (group.status == RequirementStatus.published) return group.items;
-  return group.items
-      .where((item) => !item.updatedSincePublished)
-      .toList(growable: false);
-}
-
 List<ClassRequirementItem> _requirementChanges(ClassRequirementGroup group) {
-  if (!group.hasPublishedVersion) return group.items;
-  final published = _publishedRequirementItems(group);
+  if (!group.hasPublishedVersion) return const [];
+  final published = group.publishedChecklistItems;
   final publishedByKey = {for (final item in published) item.identityKey: item};
   final workingKeys = group.items.map((item) => item.identityKey).toSet();
   final changes = <ClassRequirementItem>[
@@ -2405,7 +2544,8 @@ bool _sameRequirementItem(
     current.quantity == previous.quantity &&
     current.unit == previous.unit &&
     current.estimatedUnitPrice == previous.estimatedUnitPrice &&
-    _date(current.dueDate) == _date(previous.dueDate) &&
+    formatRequirementDate(current.dueDate) ==
+        formatRequirementDate(previous.dueDate) &&
     current.instructions == previous.instructions &&
     current.isOptional == previous.isOptional;
 
@@ -2426,7 +2566,7 @@ class _RequirementPublicationItem {
 List<_RequirementPublicationItem> _publicationReviewItems(
   ClassRequirementGroup group,
 ) {
-  final published = _publishedRequirementItems(group);
+  final published = group.publishedChecklistItems;
   final publishedByKey = {for (final item in published) item.identityKey: item};
   final workingKeys = group.items.map((item) => item.identityKey).toSet();
 
@@ -2737,9 +2877,9 @@ class _ChecklistRow extends StatelessWidget {
             ),
           ),
           _TableValue(item.category, flex: 16),
-          _TableValue(_date(item.dueDate), flex: 16),
+          _TableValue(formatRequirementDate(item.dueDate), flex: 16),
           _TableValue(
-            '${_money(item.estimatedUnitPrice)} / ${_singularUnit(item.unit)}',
+            '${formatRequirementMoney(item.estimatedUnitPrice)} / ${singularRequirementUnit(item.unit)}',
             flex: 14,
             color: AppColors.muted,
           ),
@@ -2764,24 +2904,26 @@ class _ChecklistRow extends StatelessWidget {
                   ),
                 if (item.isOptional)
                   const _SmallPill(label: 'Optional', color: AppColors.blue),
-                if (!item.updatedSincePublished || !isRevision)
+                if (status == RequirementStatus.approved ||
+                    !item.updatedSincePublished ||
+                    !isRevision)
                   _SmallPill(
-                    label: isRevision
+                    label: isRevision && status != RequirementStatus.approved
                         ? 'Current'
                         : switch (status) {
                             RequirementStatus.draft => 'Draft',
                             RequirementStatus.pendingApproval =>
                               'Pending approval',
-                            RequirementStatus.approved => 'Approved',
+                            RequirementStatus.approved => 'Unpublished',
                             RequirementStatus.published => 'Published',
                           },
-                    color: isRevision
+                    color: isRevision && status != RequirementStatus.approved
                         ? AppColors.green
                         : switch (status) {
                             RequirementStatus.draft => AppColors.muted,
                             RequirementStatus.pendingApproval =>
                               AppColors.amber,
-                            RequirementStatus.approved => AppColors.blue,
+                            RequirementStatus.approved => AppColors.amber,
                             RequirementStatus.published => AppColors.green,
                           },
                   ),
@@ -2869,16 +3011,19 @@ class _ClassRequirementCard extends StatelessWidget {
   const _ClassRequirementCard({
     required this.repository,
     required this.group,
+    required this.hasMyDraft,
     required this.onTap,
   });
 
   final ClassRequirementsRepository repository;
   final ClassRequirementGroup group;
+  final bool hasMyDraft;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final completion = _groupCompletion(repository, group);
+    final hasPublishedItems = group.publishedChecklistItems.isNotEmpty;
     final estimatedTotal = group.items.fold<double>(
       0,
       (sum, item) => sum + (item.quantity * item.estimatedUnitPrice),
@@ -2906,14 +3051,14 @@ class _ClassRequirementCard extends StatelessWidget {
                   _SmallPill(
                     label: switch (group.status) {
                       RequirementStatus.published => 'Published',
-                      RequirementStatus.approved => 'Approved',
+                      RequirementStatus.approved => 'Unpublished',
                       RequirementStatus.pendingApproval => 'Pending approval',
                       RequirementStatus.draft =>
                         group.hasPublishedVersion ? 'Modified draft' : 'Draft',
                     },
                     color: switch (group.status) {
                       RequirementStatus.published => AppColors.green,
-                      RequirementStatus.approved => AppColors.blue,
+                      RequirementStatus.approved => AppColors.amber,
                       RequirementStatus.pendingApproval => AppColors.amber,
                       RequirementStatus.draft => AppColors.muted,
                     },
@@ -2925,6 +3070,13 @@ class _ClassRequirementCard extends StatelessWidget {
                 '${group.studentCount} students · ${group.items.length} items',
                 style: const TextStyle(color: AppColors.muted),
               ),
+              if (hasMyDraft && group.isOfficial)
+                const Text('My draft available'),
+              if (group.status == RequirementStatus.approved &&
+                  group.ownerName.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text('Checklist owner · ${group.ownerName}'),
+              ],
               const SizedBox(height: 18),
               ...group.items
                   .take(3)
@@ -2954,7 +3106,7 @@ class _ClassRequirementCard extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'Est. ${_money(item.estimatedUnitPrice)} / ${_singularUnit(item.unit)}',
+                                  'Est. ${formatRequirementMoney(item.estimatedUnitPrice)} / ${singularRequirementUnit(item.unit)}',
                                   textAlign: TextAlign.right,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -3004,7 +3156,7 @@ class _ClassRequirementCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      _money(estimatedTotal),
+                      formatRequirementMoney(estimatedTotal),
                       style: const TextStyle(fontWeight: FontWeight.w900),
                     ),
                   ],
@@ -3013,24 +3165,32 @@ class _ClassRequirementCard extends StatelessWidget {
               const SizedBox(height: 10),
               Row(
                 children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: completion,
-                        minHeight: 7,
-                        backgroundColor: AppColors.border,
-                        valueColor: const AlwaysStoppedAnimation(
-                          AppColors.green,
+                  if (hasPublishedItems) ...[
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: completion,
+                          minHeight: 7,
+                          backgroundColor: AppColors.border,
+                          valueColor: const AlwaysStoppedAnimation(
+                            AppColors.green,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    '${(completion * 100).round()}%',
-                    style: const TextStyle(fontWeight: FontWeight.w900),
-                  ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '${(completion * 100).round()}%',
+                      style: const TextStyle(fontWeight: FontWeight.w900),
+                    ),
+                  ] else
+                    const Expanded(
+                      child: Text(
+                        'No published class items',
+                        style: TextStyle(color: AppColors.muted),
+                      ),
+                    ),
                   const SizedBox(width: 4),
                   const Icon(Icons.chevron_right_rounded),
                 ],
@@ -3073,298 +3233,33 @@ class _EmptyClassSetup extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 16),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Class created. Add its first requirement.',
+                const Text(
+                  'No class items yet',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
                 ),
-                SizedBox(height: 5),
-                Text(
-                  'Add all required items, review the estimated cash values, then publish this class checklist.',
-                  style: TextStyle(color: AppColors.muted),
-                ),
+                if (onAddRequirement != null) ...[
+                  const SizedBox(height: 5),
+                  const Text(
+                    'Add the items students need, then submit the checklist for approval.',
+                    style: TextStyle(color: AppColors.muted),
+                  ),
+                ],
               ],
             ),
           ),
-          const SizedBox(width: 18),
-          FilledButton.icon(
-            onPressed: onAddRequirement,
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Add first item'),
-          ),
+          if (onAddRequirement != null) ...[
+            const SizedBox(width: 18),
+            FilledButton.icon(
+              onPressed: onAddRequirement,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add first item'),
+            ),
+          ],
         ],
-      ),
-    );
-  }
-}
-
-class _StudentProgressRow extends StatelessWidget {
-  const _StudentProgressRow({
-    required this.group,
-    required this.student,
-    required this.onTap,
-  });
-
-  final ClassRequirementGroup group;
-  final StudentRequirementProgress student;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final completed = group.items
-        .where((item) => _isComplete(student, item))
-        .length;
-    final total = group.items.length + student.customRequirements.length;
-    final rate = total == 0 ? 0.0 : completed / total;
-    final color = rate >= 1
-        ? AppColors.green
-        : rate > 0
-        ? AppColors.amber
-        : AppColors.red;
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: AppColors.border)),
-        ),
-        child: Row(
-          children: [
-            CircleAvatar(
-              backgroundColor: AppColors.greenSoft,
-              foregroundColor: AppColors.green,
-              child: Text(_initials(student.name)),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    student.name,
-                    style: const TextStyle(fontWeight: FontWeight.w900),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '$completed of $total requirements complete',
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
-                ],
-              ),
-            ),
-            _SmallPill(
-              label: rate >= 1
-                  ? 'Complete'
-                  : rate > 0
-                  ? 'In progress'
-                  : 'Not started',
-              color: color,
-            ),
-            const SizedBox(width: 8),
-            const Icon(Icons.chevron_right_rounded, color: AppColors.muted),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StudentRequirementDialog extends StatelessWidget {
-  const _StudentRequirementDialog({
-    required this.group,
-    required this.student,
-    required this.onAddCustom,
-  });
-
-  final ClassRequirementGroup group;
-  final StudentRequirementProgress student;
-  final VoidCallback onAddCustom;
-
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 760),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 14),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    backgroundColor: AppColors.greenSoft,
-                    foregroundColor: AppColors.green,
-                    child: Text(_initials(student.name)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          student.name,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        Text(
-                          '${group.className} · Requirement tracker',
-                          style: const TextStyle(color: AppColors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Class requirements',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: onAddCustom,
-                        icon: const Icon(Icons.person_add_alt_1_outlined),
-                        label: const Text('Add student-only item'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  ...group.items.map(
-                    (item) => _StudentRequirementItemCard(
-                      item: item,
-                      student: student,
-                    ),
-                  ),
-                  if (student.customRequirements.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    const Text(
-                      'Individual requirements',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    ...student.customRequirements.map(
-                      (item) => Card(
-                        color: AppColors.blue.withValues(alpha: .08),
-                        child: ListTile(
-                          leading: const Icon(
-                            Icons.person_outline_rounded,
-                            color: AppColors.blue,
-                          ),
-                          title: Text(
-                            item.name,
-                            style: const TextStyle(fontWeight: FontWeight.w900),
-                          ),
-                          subtitle: Text(
-                            '${item.quantity} ${item.unit} · Due ${_date(item.dueDate)}\n${item.notes}',
-                          ),
-                          isThreeLine: item.notes.isNotEmpty,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StudentRequirementItemCard extends StatelessWidget {
-  const _StudentRequirementItemCard({
-    required this.item,
-    required this.student,
-  });
-
-  final ClassRequirementItem item;
-  final StudentRequirementProgress student;
-
-  @override
-  Widget build(BuildContext context) {
-    final received = student.receivedQuantities[item.id] ?? 0;
-    final target = _targetQuantity(student, item);
-    final adjustment = student.adjustments[item.id];
-    final complete = received >= target;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _RequirementIcon(category: item.category),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.name,
-                        style: const TextStyle(fontWeight: FontWeight.w900),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '$received of $target ${item.unit} received',
-                        style: const TextStyle(color: AppColors.muted),
-                      ),
-                      if (adjustment != null) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          '${_adjustmentLabel(adjustment.type)} · ${adjustment.reason}',
-                          style: const TextStyle(
-                            color: AppColors.amber,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                _SmallPill(
-                  label: complete ? 'Complete' : 'Outstanding',
-                  color: complete ? AppColors.green : AppColors.amber,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            const Align(
-              alignment: Alignment.centerRight,
-              child: Text(
-                'Manage delivery and exemptions from the student profile.',
-                style: TextStyle(color: AppColors.muted, fontSize: 12),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3372,11 +3267,11 @@ class _StudentRequirementItemCard extends StatelessWidget {
 
 class _AddClassDialog extends StatefulWidget {
   const _AddClassDialog({
-    required this.existingNames,
+    required this.existingGradeIds,
     required this.gradeLevels,
   });
 
-  final Set<String> existingNames;
+  final Set<int> existingGradeIds;
   final List<FeeGradeLevel> gradeLevels;
 
   @override
@@ -3389,7 +3284,7 @@ class _AddClassDialogState extends State<_AddClassDialog> {
   @override
   Widget build(BuildContext context) {
     final available = widget.gradeLevels
-        .where((grade) => !widget.existingNames.contains(grade.name))
+        .where((grade) => !widget.existingGradeIds.contains(grade.id))
         .toList();
     return AlertDialog(
       title: const Text('Set up items & supplies'),
@@ -3622,7 +3517,8 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                     labelText: 'Item name *',
                     hintText: 'e.g. Toilet rolls',
                   ),
-                  validator: _required,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: requiredRequirementField,
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
@@ -3656,6 +3552,7 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                         decoration: const InputDecoration(
                           labelText: 'Quantity *',
                         ),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) {
                           final number = int.tryParse(value ?? '');
                           return number == null || number < 1
@@ -3673,7 +3570,8 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                           labelText: 'Unit *',
                           hintText: 'rolls, boxes, pieces',
                         ),
-                        validator: _required,
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
+                        validator: requiredRequirementField,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -3688,6 +3586,7 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                           labelText: 'Estimated price / unit *',
                           prefixText: 'GH₵ ',
                         ),
+                        autovalidateMode: AutovalidateMode.onUserInteraction,
                         validator: (value) {
                           final number = double.tryParse(value ?? '');
                           return number == null || number <= 0
@@ -3715,7 +3614,7 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                         child: Text('Estimated cash equivalent per student'),
                       ),
                       Text(
-                        _money(quantity * unitPrice),
+                        formatRequirementMoney(quantity * unitPrice),
                         style: const TextStyle(
                           color: AppColors.green,
                           fontSize: 17,
@@ -3726,7 +3625,7 @@ class _AddRequirementDialogState extends State<_AddRequirementDialog> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                _DateField(
+                RequirementDateField(
                   label: 'Due date',
                   date: _dueDate,
                   onChanged: (date) => setState(() => _dueDate = date),
@@ -3945,6 +3844,7 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                       labelText: 'New required quantity *',
                       suffixText: widget.item.unit,
                     ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) {
                       final number = int.tryParse(value ?? '');
                       if (_type ==
@@ -3965,7 +3865,7 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                 ],
                 if (_type == RequirementAdjustmentType.dueDateExtension) ...[
                   const SizedBox(height: 14),
-                  _DateField(
+                  RequirementDateField(
                     label: 'Extended due date',
                     date: _extendedDate,
                     onChanged: (date) => setState(() => _extendedDate = date),
@@ -4007,7 +3907,7 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                           child: Text('Suggested cash equivalent'),
                         ),
                         Text(
-                          _money(
+                          formatRequirementMoney(
                             widget.item.quantity *
                                 widget.item.estimatedUnitPrice,
                           ),
@@ -4030,7 +3930,8 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                     decoration: const InputDecoration(
                       labelText: 'Payment or receipt reference *',
                     ),
-                    validator: _required,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    validator: requiredRequirementField,
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -4038,7 +3939,8 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
                   controller: _notes,
                   maxLines: 3,
                   decoration: const InputDecoration(labelText: 'Notes *'),
-                  validator: _required,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: requiredRequirementField,
                 ),
               ],
             ),
@@ -4076,491 +3978,6 @@ class _AdjustmentDialogState extends State<_AdjustmentDialog> {
             ? null
             : _paymentReference.text.trim(),
       ),
-    );
-  }
-}
-
-class _StudentRequirementFormResult {
-  const _StudentRequirementFormResult({
-    required this.studentId,
-    required this.requirement,
-  });
-
-  final String studentId;
-  final StudentCustomRequirement requirement;
-}
-
-class _StudentCustomRequirementDialog extends StatefulWidget {
-  const _StudentCustomRequirementDialog({
-    this.candidates = const [],
-    this.initialRequirement,
-    this.lockedStudentId = '',
-    this.lockedStudentName,
-    this.lockedClassName,
-  });
-
-  final List<StudentRequirementCandidate> candidates;
-  final StudentCustomRequirement? initialRequirement;
-  final String lockedStudentId;
-  final String? lockedStudentName;
-  final String? lockedClassName;
-
-  @override
-  State<_StudentCustomRequirementDialog> createState() =>
-      _StudentCustomRequirementDialogState();
-}
-
-class _StudentCustomRequirementDialogState
-    extends State<_StudentCustomRequirementDialog> {
-  final _formKey = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _quantity = TextEditingController(text: '1');
-  final _unit = TextEditingController(text: 'piece');
-  final _unitPrice = TextEditingController();
-  final _notes = TextEditingController();
-  late DateTime _dueDate;
-  String? _studentId;
-
-  @override
-  void initState() {
-    super.initState();
-    final initial = widget.initialRequirement;
-    _studentId = initial?.studentId.isNotEmpty == true
-        ? initial!.studentId
-        : widget.lockedStudentId.isNotEmpty
-        ? widget.lockedStudentId
-        : null;
-    _name.text = initial?.name ?? '';
-    _quantity.text = '${initial?.quantity ?? 1}';
-    _unit.text = initial?.unit ?? 'piece';
-    _unitPrice.text = initial == null || initial.estimatedUnitPrice == 0
-        ? ''
-        : '${initial.estimatedUnitPrice}';
-    _notes.text = initial?.notes ?? '';
-    _dueDate = initial?.dueDate ?? DateTime.now().add(const Duration(days: 14));
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _quantity.dispose();
-    _unit.dispose();
-    _unitPrice.dispose();
-    _notes.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(
-        widget.initialRequirement == null
-            ? 'Add student-specific requirement'
-            : 'Edit student-specific requirement',
-      ),
-      content: SizedBox(
-        width: 560,
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (widget.lockedStudentId.isNotEmpty)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.greenSoft,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.lockedStudentName ?? 'Selected student',
-                          style: const TextStyle(fontWeight: FontWeight.w900),
-                        ),
-                        if (widget.lockedClassName?.isNotEmpty == true) ...[
-                          const SizedBox(height: 3),
-                          Text(
-                            widget.lockedClassName!,
-                            style: const TextStyle(color: AppColors.muted),
-                          ),
-                        ],
-                      ],
-                    ),
-                  )
-                else
-                  DropdownButtonFormField<String>(
-                    value: _studentId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Student *',
-                      hintText: 'Select a student',
-                      prefixIcon: Icon(Icons.person_search_outlined),
-                    ),
-                    items: widget.candidates
-                        .map(
-                          (student) => DropdownMenuItem(
-                            value: student.studentId,
-                            child: Text(
-                              '${student.studentName} · ${student.className}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: widget.initialRequirement == null
-                        ? (value) => setState(() => _studentId = value)
-                        : null,
-                    validator: (value) => value == null || value.isEmpty
-                        ? 'Select a student'
-                        : null,
-                  ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _name,
-                  decoration: const InputDecoration(labelText: 'Item name *'),
-                  validator: _required,
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _quantity,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Quantity *',
-                        ),
-                        validator: (value) => int.tryParse(value ?? '') == null
-                            ? 'Required'
-                            : null,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _unit,
-                        decoration: const InputDecoration(labelText: 'Unit *'),
-                        validator: _required,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _unitPrice,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Suggested unit price (optional)',
-                    prefixText: 'GH₵ ',
-                  ),
-                  validator: (value) {
-                    if ((value ?? '').trim().isEmpty) return null;
-                    final amount = double.tryParse(value!.trim());
-                    return amount == null || amount < 0
-                        ? 'Enter a valid amount'
-                        : null;
-                  },
-                ),
-                const SizedBox(height: 14),
-                _DateField(
-                  label: 'Due date *',
-                  date: _dueDate,
-                  onChanged: (value) => setState(() => _dueDate = value),
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  controller: _notes,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Reason or instructions *',
-                  ),
-                  validator: _required,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () {
-            if (!_formKey.currentState!.validate()) return;
-            Navigator.pop(
-              context,
-              _StudentRequirementFormResult(
-                studentId: _studentId!,
-                requirement: StudentCustomRequirement(
-                  id:
-                      widget.initialRequirement?.id ??
-                      'custom-${DateTime.now().microsecondsSinceEpoch}',
-                  name: _name.text.trim(),
-                  quantity: int.parse(_quantity.text),
-                  unit: _unit.text.trim(),
-                  dueDate: _dueDate,
-                  notes: _notes.text.trim(),
-                  studentId: _studentId!,
-                  studentName:
-                      widget.initialRequirement?.studentName ??
-                      widget.lockedStudentName ??
-                      widget.candidates
-                          .where((item) => item.studentId == _studentId)
-                          .map((item) => item.studentName)
-                          .firstOrNull ??
-                      '',
-                  className:
-                      widget.initialRequirement?.className ??
-                      widget.lockedClassName ??
-                      widget.candidates
-                          .where((item) => item.studentId == _studentId)
-                          .map((item) => item.className)
-                          .firstOrNull ??
-                      '',
-                  receivedQuantity:
-                      widget.initialRequirement?.receivedQuantity ?? 0,
-                  estimatedUnitPrice:
-                      double.tryParse(_unitPrice.text.trim()) ?? 0,
-                  status:
-                      widget.initialRequirement?.status ??
-                      StudentSpecificRequirementStatus.draft,
-                  creatorOwned: widget.initialRequirement?.creatorOwned ?? true,
-                  requesterName: widget.initialRequirement?.requesterName ?? '',
-                  requesterNote: widget.initialRequirement?.requesterNote ?? '',
-                  rejectionReason:
-                      widget.initialRequirement?.rejectionReason ?? '',
-                ),
-              ),
-            );
-          },
-          child: Text(
-            widget.initialRequirement == null
-                ? 'Save as Draft'
-                : 'Save changes',
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _StudentRequirementSubmissionDialog extends StatefulWidget {
-  const _StudentRequirementSubmissionDialog({
-    required this.requirement,
-    required this.approvers,
-  });
-
-  final StudentCustomRequirement requirement;
-  final List<FeeApprover> approvers;
-
-  @override
-  State<_StudentRequirementSubmissionDialog> createState() =>
-      _StudentRequirementSubmissionDialogState();
-}
-
-class _StudentRequirementSubmissionDialogState
-    extends State<_StudentRequirementSubmissionDialog> {
-  int? _approverId;
-  final _note = TextEditingController();
-
-  @override
-  void dispose() {
-    _note.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      icon: const Icon(
-        Icons.approval_outlined,
-        color: AppColors.green,
-        size: 32,
-      ),
-      title: const Text('Submit for approval'),
-      content: SizedBox(
-        width: 470,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${widget.requirement.quantity} ${widget.requirement.unit} of ${widget.requirement.name} for ${widget.requirement.studentName}',
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 18),
-            DropdownButtonFormField<int>(
-              value: _approverId,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Approver *',
-                prefixIcon: Icon(Icons.person_outline_rounded),
-              ),
-              items: widget.approvers
-                  .map(
-                    (approver) => DropdownMenuItem(
-                      value: approver.id,
-                      child: Text(
-                        '${approver.name} · ${displayRoleName(approver.role)}',
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) => setState(() => _approverId = value),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: _note,
-              maxLines: 3,
-              maxLength: 1000,
-              decoration: const InputDecoration(
-                labelText: 'Note for approver (optional)',
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton.icon(
-          onPressed: _approverId == null
-              ? null
-              : () => Navigator.pop(
-                  context,
-                  _RequirementSubmission(_approverId!, _note.text.trim()),
-                ),
-          icon: const Icon(Icons.send_outlined),
-          label: const Text('Submit'),
-        ),
-      ],
-    );
-  }
-}
-
-class _StudentRequirementReviewDialog extends StatelessWidget {
-  const _StudentRequirementReviewDialog({required this.requirement});
-  final StudentCustomRequirement requirement;
-
-  @override
-  Widget build(BuildContext context) {
-    final canDecide =
-        requirement.canApprove &&
-        requirement.status == StudentSpecificRequirementStatus.pendingApproval;
-    return AlertDialog(
-      title: Text(canDecide ? 'Review requirement' : 'Requirement details'),
-      content: SizedBox(
-        width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.greenSoft,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    requirement.studentName,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    requirement.className,
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              requirement.name,
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: _ReviewFact(
-                    label: 'QUANTITY REQUIRED',
-                    value: '${requirement.quantity} ${requirement.unit}',
-                    prominent: true,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: _ReviewFact(
-                    label: 'DUE DATE',
-                    value: _date(requirement.dueDate),
-                  ),
-                ),
-              ],
-            ),
-            if (requirement.estimatedUnitPrice > 0) ...[
-              const SizedBox(height: 14),
-              _ReviewFact(
-                label: 'SUGGESTED PRICE',
-                value:
-                    '${_money(requirement.estimatedUnitPrice)} per ${_singularUnit(requirement.unit)}',
-              ),
-            ],
-            if (requirement.notes.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _ReviewFact(label: 'INSTRUCTIONS', value: requirement.notes),
-            ],
-            if (requirement.requesterNote.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _ReviewFact(
-                label: 'REQUESTER NOTE',
-                value: requirement.requesterNote,
-              ),
-            ],
-            if (requirement.rejectionReason.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              _ReviewFact(
-                label: 'CHANGES REQUESTED',
-                value: requirement.rejectionReason,
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        if (canDecide) ...[
-          OutlinedButton(
-            onPressed: () => Navigator.pop(context, 'reject'),
-            child: const Text('Request changes'),
-          ),
-          FilledButton.icon(
-            onPressed: () => Navigator.pop(context, 'approve'),
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('Approve'),
-          ),
-        ],
-      ],
     );
   }
 }
@@ -4622,8 +4039,14 @@ class _StudentRequirementReceivedDialogState
                 errorText: _error,
                 suffixText: widget.requirement.unit,
               ),
-              onChanged: (_) {
-                if (_error != null) setState(() => _error = null);
+              onChanged: (text) {
+                final value = int.tryParse(text.trim());
+                if (_error != null &&
+                    value != null &&
+                    value >= 0 &&
+                    value <= widget.requirement.quantity) {
+                  setState(() => _error = null);
+                }
               },
             ),
           ],
@@ -4649,43 +4072,6 @@ class _StudentRequirementReceivedDialogState
             Navigator.pop(context, value);
           },
           child: const Text('Save delivery'),
-        ),
-      ],
-    );
-  }
-}
-
-class _ReviewFact extends StatelessWidget {
-  const _ReviewFact({
-    required this.label,
-    required this.value,
-    this.prominent = false,
-  });
-  final String label;
-  final String value;
-  final bool prominent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: AppColors.muted,
-            fontSize: 10,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: TextStyle(
-            color: prominent ? AppColors.green : AppColors.text,
-            fontSize: prominent ? 18 : 14,
-            fontWeight: prominent ? FontWeight.w900 : FontWeight.w700,
-          ),
         ),
       ],
     );
@@ -4870,7 +4256,7 @@ class _PublishRequirementsPanel extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 3),
               child: Text(
-                '${_money(previous.estimatedUnitPrice)} → ${_money(item.estimatedUnitPrice)} per ${_singularUnit(item.unit)}',
+                '${formatRequirementMoney(previous.estimatedUnitPrice)} → ${formatRequirementMoney(item.estimatedUnitPrice)} per ${singularRequirementUnit(item.unit)}',
                 style: const TextStyle(color: AppColors.muted, fontSize: 12),
               ),
             ),
@@ -5045,40 +4431,6 @@ class _SmallPill extends StatelessWidget {
   }
 }
 
-class _DateField extends StatelessWidget {
-  const _DateField({
-    required this.label,
-    required this.date,
-    required this.onChanged,
-  });
-
-  final String label;
-  final DateTime date;
-  final ValueChanged<DateTime> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: () async {
-        final selected = await showDatePicker(
-          context: context,
-          initialDate: date,
-          firstDate: DateTime.now().subtract(const Duration(days: 30)),
-          lastDate: DateTime.now().add(const Duration(days: 730)),
-        );
-        if (selected != null) onChanged(selected);
-      },
-      child: InputDecorator(
-        decoration: InputDecoration(
-          labelText: label,
-          suffixIcon: const Icon(Icons.calendar_today_outlined),
-        ),
-        child: Text(_date(date)),
-      ),
-    );
-  }
-}
-
 class _RequirementFormResult {
   const _RequirementFormResult({required this.groupId, required this.item});
 
@@ -5091,42 +4443,26 @@ double _groupCompletion(
   ClassRequirementGroup group,
 ) {
   final students = repository.studentsForClass(group.id);
-  if (students.isEmpty || group.items.isEmpty) return 0;
+  final publishedItems = group.publishedChecklistItems;
+  if (students.isEmpty) return 0;
   var progress = 0.0;
   var total = 0;
   for (final student in students) {
-    if (student.items.isNotEmpty) {
-      for (final item in student.items) {
-        total++;
-        final status = item.status.toUpperCase();
-        if (status == 'WAIVED' ||
-            status == 'CASH_EQUIVALENT' ||
-            item.requiredQuantity <= 0) {
-          progress += 1;
-        } else {
-          progress += (item.receivedQuantity / item.requiredQuantity).clamp(
-            0.0,
-            1.0,
-          );
-        }
-      }
-    } else {
-      for (final item in group.items) {
-        total++;
-        final target = _targetQuantity(student, item);
-        if (target <= 0) {
-          progress += 1;
-        } else {
-          progress += ((student.receivedQuantities[item.id] ?? 0) / target)
-              .clamp(0.0, 1.0);
-        }
-      }
+    for (final item in publishedItems) {
+      total++;
+      final target = _targetQuantity(student, item);
+      progress += target <= 0
+          ? 1
+          : ((student.receivedQuantities[item.id] ?? 0) / target).clamp(
+              0.0,
+              1.0,
+            );
     }
     for (final item in student.customRequirements.where(
       (item) => item.status == StudentSpecificRequirementStatus.active,
     )) {
       total++;
-      progress += item.quantity <= 0
+      progress += _isCustomRequirementComplete(item)
           ? 1
           : (item.receivedQuantity / item.quantity).clamp(0.0, 1.0);
     }
@@ -5134,20 +4470,34 @@ double _groupCompletion(
   return total == 0 ? 0 : progress / total;
 }
 
-bool _isComplete(
-  StudentRequirementProgress student,
-  ClassRequirementItem item,
-) {
-  return (student.receivedQuantities[item.id] ?? 0) >=
-      _targetQuantity(student, item);
-}
+bool _isCustomRequirementComplete(StudentCustomRequirement item) =>
+    const {
+      'WAIVED',
+      'CASH_EQUIVALENT',
+    }.contains(item.requirementStatus.toUpperCase()) ||
+    item.receivedQuantity >= item.quantity;
 
 int _targetQuantity(
   StudentRequirementProgress student,
   ClassRequirementItem item,
 ) {
+  final recorded = student.items
+      .where((value) => value.itemId == item.id)
+      .firstOrNull;
+  if (recorded != null) {
+    return const {
+          'WAIVED',
+          'CASH_EQUIVALENT',
+        }.contains(recorded.status.toUpperCase())
+        ? 0
+        : recorded.requiredQuantity;
+  }
   final adjustment = student.adjustments[item.id];
   if (adjustment == null) return item.quantity;
+  if (adjustment.workflowStatus != null &&
+      adjustment.workflowStatus != StudentSpecificRequirementStatus.active) {
+    return item.quantity;
+  }
   return switch (adjustment.type) {
     RequirementAdjustmentType.fullWaiver ||
     RequirementAdjustmentType.cashEquivalent => 0,
@@ -5180,59 +4530,14 @@ String _studentRequirementStatusLabel(
   StudentSpecificRequirementStatus.inactive => 'Inactive',
 };
 
-String _date(DateTime date) {
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  return '${date.day} ${months[date.month - 1]} ${date.year}';
-}
-
 String _publishedItemAuditText(ClassRequirementItem item) {
   final at = item.lifecycleAt;
   if (at == null || item.lifecycleAction.trim().isEmpty) return '';
   final verb = item.lifecycleAction.toUpperCase() == 'UPDATED'
       ? 'Updated'
       : 'Added';
-  final date = _date(at);
+  final date = formatRequirementDate(at);
   return item.lifecycleBy.trim().isEmpty
       ? '$verb $date'
       : '$verb $date by ${item.lifecycleBy.trim()}';
-}
-
-String _money(double amount) {
-  final formatted = amount == amount.roundToDouble()
-      ? amount.toStringAsFixed(0)
-      : amount.toStringAsFixed(2);
-  return 'GH₵ $formatted';
-}
-
-String _singularUnit(String unit) {
-  if (unit.endsWith('ies')) return '${unit.substring(0, unit.length - 3)}y';
-  if (unit.endsWith('s') && unit.length > 1) {
-    return unit.substring(0, unit.length - 1);
-  }
-  return unit;
-}
-
-String _initials(String name) {
-  final parts = name.trim().split(RegExp(r'\s+'));
-  if (parts.isEmpty) return '?';
-  return parts.take(2).map((part) => part[0].toUpperCase()).join();
-}
-
-String? _required(String? value) {
-  return value == null || value.trim().isEmpty
-      ? 'This field is required'
-      : null;
 }

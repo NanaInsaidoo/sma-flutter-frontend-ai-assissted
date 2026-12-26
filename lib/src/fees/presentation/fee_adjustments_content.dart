@@ -1,8 +1,79 @@
 import 'package:flutter/material.dart';
 
+import '../../common/active_view_refresh.dart';
+import '../../common/approver_picker.dart';
 import '../../theme/app_theme.dart';
 import '../data/fee_api_client.dart';
 import '../domain/fee_models.dart';
+import 'fee_activity_table.dart';
+
+Future<void> showFeeAdjustmentRecord(
+  BuildContext context,
+  FeeApiClient api,
+  String schoolId,
+  int adjustmentId,
+) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  backgroundColor: Colors.transparent,
+  builder: (context) => _FeeAdjustmentRecord(
+    api: api,
+    schoolId: schoolId,
+    adjustmentId: adjustmentId,
+  ),
+);
+
+class _FeeAdjustmentRecord extends StatefulWidget {
+  const _FeeAdjustmentRecord({
+    required this.api,
+    required this.schoolId,
+    required this.adjustmentId,
+  });
+
+  final FeeApiClient api;
+  final String schoolId;
+  final int adjustmentId;
+
+  @override
+  State<_FeeAdjustmentRecord> createState() => _FeeAdjustmentRecordState();
+}
+
+class _FeeAdjustmentRecordState extends State<_FeeAdjustmentRecord> {
+  late final _record = widget.api.getApprovalFeeAdjustment(
+    widget.schoolId,
+    widget.adjustmentId,
+  );
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.centerRight,
+    child: FutureBuilder<FeeAdjustment>(
+      future: _record,
+      builder: (context, snapshot) {
+        if (snapshot.hasData) {
+          return _AdjustmentReviewPanel(adjustment: snapshot.data!);
+        }
+        return Material(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: snapshot.hasError
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Could not open the fee adjustment.'),
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Close'),
+                      ),
+                    ],
+                  )
+                : const CircularProgressIndicator(),
+          ),
+        );
+      },
+    ),
+  );
+}
 
 class FeeAdjustmentsContent extends StatefulWidget {
   const FeeAdjustmentsContent({
@@ -26,10 +97,14 @@ class FeeAdjustmentsContent extends StatefulWidget {
 
 class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
   final _searchController = TextEditingController();
+  final _tableScroll = ScrollController();
   FeeAdjustmentsPage? _page;
   Object? _error;
   bool _loading = true;
   int _pageIndex = 0;
+  int _loadGeneration = 0;
+  var _sort = (column: _AdjustmentColumn.date, ascending: false);
+  ({_AdjustmentColumn column, bool ascending})? _requestedSort;
   static const _pageSize = 20;
   String? _statusFilter;
   _AdjustmentKind? _typeFilter;
@@ -54,6 +129,7 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
   @override
   void dispose() {
     _searchController.dispose();
+    _tableScroll.dispose();
     super.dispose();
   }
 
@@ -70,13 +146,16 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
               '${item.id}'.contains(query);
           return matchesSearch &&
               (_statusFilter == null ||
-                  item.status.trim().toUpperCase() == _statusFilter) &&
+                  _adjustmentStatus(item.status) == _statusFilter) &&
               (_typeFilter == null || kind == _typeFilter);
         })
         .toList(growable: false);
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool background = false}) async {
+    if (background && _loading) return;
+    final generation = ++_loadGeneration;
+    final sort = _requestedSort ?? _sort;
     if (widget.termId <= 0 || widget.customSchoolId.trim().isEmpty) {
       if (!mounted) return;
       setState(() {
@@ -85,38 +164,56 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
       });
       return;
     }
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final page = await widget.api.getFeeAdjustmentsPage(
         customSchoolId: widget.customSchoolId,
         termId: widget.termId,
         page: _pageIndex,
         size: _pageSize,
+        sortBy: sort.column.name,
+        ascending: sort.ascending,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _page = page;
         _pageIndex = page.page;
+        _sort = sort;
+        _requestedSort = null;
+        _error = null;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _loadGeneration && !background) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
+  void _sortBy(_AdjustmentColumn column, bool ascending) {
+    if (_loading) return;
+    _requestedSort = (column: column, ascending: ascending);
+    _pageIndex = 0;
+    _load();
+  }
+
   int _count(String status) => (_page?.content ?? const <FeeAdjustment>[])
-      .where((item) => item.status.trim().toUpperCase() == status)
+      .where((item) => _adjustmentStatus(item.status) == status)
       .length;
 
   Future<void> _openAdjustment(FeeAdjustment adjustment) async {
     await showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'Close adjustment review',
+      barrierLabel: 'Close fee adjustment',
       barrierColor: Colors.black.withValues(alpha: .44),
       transitionDuration: const Duration(milliseconds: 220),
       pageBuilder: (context, animation, secondaryAnimation) => Align(
@@ -225,24 +322,24 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: Text(_actionLabel(action)),
+          scrollable: true,
           content: SizedBox(
             width: 420,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                DropdownButtonFormField<int>(
+                ApproverFormField<int>(
                   value: selectedId,
                   decoration: const InputDecoration(
                     labelText: 'Assigned approver *',
                   ),
-                  items: approvers
+                  options: approvers
                       .where((item) => item.id != widget.currentUserId)
                       .map(
-                        (item) => DropdownMenuItem(
+                        (item) => ApproverOption(
                           value: item.id,
-                          child: Text(
-                            '${item.name} · ${item.role.replaceAll('_', ' ')}',
-                          ),
+                          name: item.name,
+                          role: item.role,
                         ),
                       )
                       .toList(),
@@ -317,6 +414,13 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
 
   @override
   Widget build(BuildContext context) {
+    return ActiveViewRefresh(
+      onRefresh: () => _load(background: true),
+      child: _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final page = _page;
     final start = page == null || page.totalElements == 0
         ? 0
@@ -337,12 +441,12 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Fee Adjustments',
+                    'Individual fee adjustments',
                     style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
                   ),
                   SizedBox(height: 5),
                   Text(
-                    'Review term discounts and surcharges before they affect student balances.',
+                    'Track term discounts and surcharges and their approval status.',
                     style: TextStyle(color: AppColors.muted),
                   ),
                 ],
@@ -373,7 +477,7 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
                   _AdjustmentMetric(
                     width: cardWidth,
                     label: 'Pending on this page',
-                    value: _count('PENDING') + _count('PENDING_APPROVAL'),
+                    value: _count('PENDING_APPROVAL'),
                     color: AppColors.amber,
                   ),
                   _AdjustmentMetric(
@@ -415,8 +519,7 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
                       onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
                         prefixIcon: Icon(Icons.search_rounded),
-                        hintText:
-                            'Search the current page by student, fee, or ID',
+                        hintText: 'Search this page by student, fee, or ID',
                       ),
                     ),
                   ),
@@ -479,6 +582,7 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
             ),
           ),
           const SizedBox(height: 14),
+          if (_error != null) _AdjustmentError(error: _error!, onRetry: _load),
           Card(
             clipBehavior: Clip.antiAlias,
             child: Stack(
@@ -518,96 +622,14 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
                     ),
                   )
                 else
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 1060),
-                      child: DataTable(
-                        horizontalMargin: 18,
-                        columnSpacing: 24,
-                        dataRowMinHeight: 72,
-                        dataRowMaxHeight: 76,
-                        headingRowColor: const WidgetStatePropertyAll(
-                          AppColors.background,
-                        ),
-                        columns: const [
-                          DataColumn(label: Text('STUDENT')),
-                          DataColumn(label: Text('APPLIES TO')),
-                          DataColumn(label: Text('TYPE')),
-                          DataColumn(label: Text('AMOUNT'), numeric: true),
-                          DataColumn(label: Text('CREATED BY')),
-                          DataColumn(label: Text('DATE')),
-                          DataColumn(label: Text('STATUS')),
-                          DataColumn(label: Text('')),
-                        ],
-                        rows: _filtered.map((item) {
-                          final type = _kind(item);
-                          return DataRow(
-                            onSelectChanged: (_) => _openAdjustment(item),
-                            cells: [
-                              DataCell(
-                                SizedBox(
-                                  width: 205,
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _provided(item.studentName, 'Student'),
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      Text(
-                                        _provided(
-                                          item.customStudentId,
-                                          'ID unavailable',
-                                        ),
-                                        style: const TextStyle(
-                                          color: AppColors.muted,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              DataCell(
-                                Text(
-                                  _provided(
-                                    item.feeName,
-                                    'Fee item unavailable',
-                                  ),
-                                ),
-                              ),
-                              DataCell(Text(_kindLabel(type))),
-                              DataCell(
-                                Text(
-                                  _adjustmentMoney(item),
-                                  style: TextStyle(
-                                    color: type == _AdjustmentKind.discount
-                                        ? AppColors.green
-                                        : AppColors.red,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              DataCell(Text(_createdBy(item))),
-                              DataCell(Text(_date(item.createdDate))),
-                              DataCell(_StatusPill(status: item.status)),
-                              DataCell(
-                                OutlinedButton(
-                                  key: Key('review-adjustment-${item.id}'),
-                                  onPressed: () => _openAdjustment(item),
-                                  child: const Text('Review'),
-                                ),
-                              ),
-                            ],
-                          );
-                        }).toList(),
-                      ),
-                    ),
+                  _AdjustmentTable(
+                    items: _filtered,
+                    currentUserId: widget.currentUserId,
+                    scrollController: _tableScroll,
+                    sortColumn: _sort.column,
+                    sortAscending: _sort.ascending,
+                    onSort: _sortBy,
+                    onOpen: _openAdjustment,
                   ),
                 if (_loading)
                   const Positioned.fill(
@@ -621,39 +643,152 @@ class _FeeAdjustmentsContentState extends State<FeeAdjustmentsContent> {
           ),
           if (page != null && page.totalElements > 0) ...[
             const SizedBox(height: 12),
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: Text(
-                    'Showing $start-$end of ${page.totalElements} adjustments',
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: page.page > 0 && !_loading
-                      ? () => _changePage(page.page - 1)
-                      : null,
-                  icon: const Icon(Icons.chevron_left_rounded),
-                  label: const Text('Previous'),
-                ),
-                const SizedBox(width: 8),
                 Text(
-                  'Page ${page.page + 1} of ${page.totalPages}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                  'Showing $start-$end of ${page.totalElements} adjustments',
+                  style: const TextStyle(color: AppColors.muted),
                 ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  onPressed: page.page + 1 < page.totalPages && !_loading
-                      ? () => _changePage(page.page + 1)
-                      : null,
-                  iconAlignment: IconAlignment.end,
-                  icon: const Icon(Icons.chevron_right_rounded),
-                  label: const Text('Next'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: page.page > 0 && !_loading
+                          ? () => _changePage(page.page - 1)
+                          : null,
+                      icon: const Icon(Icons.chevron_left_rounded),
+                      label: const Text('Previous'),
+                    ),
+                    Text(
+                      'Page ${page.page + 1} of ${page.totalPages}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: page.page + 1 < page.totalPages && !_loading
+                          ? () => _changePage(page.page + 1)
+                          : null,
+                      iconAlignment: IconAlignment.end,
+                      icon: const Icon(Icons.chevron_right_rounded),
+                      label: const Text('Next'),
+                    ),
+                  ],
                 ),
               ],
             ),
           ],
         ],
+      ],
+    );
+  }
+}
+
+enum _AdjustmentColumn {
+  student('Student', 165),
+  fee('Applies to', 132),
+  type('Type', 99),
+  amount('Amount', 112),
+  creator('Created by', 146),
+  date('Date', 106),
+  status('Status', 116);
+
+  const _AdjustmentColumn(this.label, this.width);
+
+  final String label;
+  final double width;
+}
+
+class _AdjustmentTable extends StatelessWidget {
+  const _AdjustmentTable({
+    required this.items,
+    required this.currentUserId,
+    required this.scrollController,
+    required this.sortColumn,
+    required this.sortAscending,
+    required this.onSort,
+    required this.onOpen,
+  });
+
+  final List<FeeAdjustment> items;
+  final int currentUserId;
+  final ScrollController scrollController;
+  final _AdjustmentColumn sortColumn;
+  final bool sortAscending;
+  final void Function(_AdjustmentColumn, bool) onSort;
+  final ValueChanged<FeeAdjustment> onOpen;
+
+  @override
+  Widget build(BuildContext context) => FeeActivityTable(
+    columns: [
+      for (final column in _AdjustmentColumn.values)
+        FeeTableColumn(
+          column.label,
+          column.width,
+          numeric: column == _AdjustmentColumn.amount,
+        ),
+    ],
+    rows: [for (final item in items) _row(item)],
+    scrollController: scrollController,
+    sortColumn: sortColumn.index,
+    ascending: sortAscending,
+    onSort: (index, ascending) =>
+        onSort(_AdjustmentColumn.values[index], ascending),
+  );
+
+  DataRow _row(FeeAdjustment item) {
+    final kind = _kind(item);
+    final action = _availableActions(item, currentUserId);
+    return DataRow(
+      key: ValueKey(item.id),
+      onSelectChanged: (_) => onOpen(item),
+      cells: [
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FeeTableText(
+                _provided(item.studentName, 'Student'),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              FeeTableText(
+                _provided(item.customStudentId, 'ID unavailable'),
+                style: const TextStyle(color: AppColors.muted, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+        DataCell(FeeTableText(_provided(item.feeName, 'Fee item unavailable'))),
+        DataCell(Text(_kindLabel(kind))),
+        DataCell(
+          FeeTableText(
+            _adjustmentMoney(item),
+            style: TextStyle(
+              color: kind == _AdjustmentKind.discount
+                  ? AppColors.green
+                  : AppColors.red,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        DataCell(FeeTableText(_createdBy(item), maxLines: 2)),
+        DataCell(FeeTableText(_date(item.createdDate))),
+        DataCell(_StatusPill(status: item.status)),
+        DataCell(
+          TextButton(
+            key: Key('review-adjustment-${item.id}'),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: () => onOpen(item),
+            child: Text(_rowActionLabel(action)),
+          ),
+        ),
       ],
     );
   }
@@ -672,34 +807,19 @@ class _ApproverSelection {
 class _AdjustmentReviewPanel extends StatelessWidget {
   const _AdjustmentReviewPanel({
     required this.adjustment,
-    required this.currentUserId,
-    required this.onAction,
+    this.currentUserId,
+    this.onAction,
   });
 
   final FeeAdjustment adjustment;
-  final int currentUserId;
-  final ValueChanged<_ReviewAction> onAction;
+  final int? currentUserId;
+  final ValueChanged<_ReviewAction>? onAction;
 
   @override
   Widget build(BuildContext context) {
-    final status = adjustment.status.trim().toUpperCase();
-    final isCreator = adjustment.createdById == currentUserId;
-    final isApprover = adjustment.assignedApproverId == currentUserId;
-    final actions = switch (status) {
-      'DRAFT' when isCreator => const [
-        _ReviewAction.submit,
-        _ReviewAction.cancel,
-      ],
-      'PENDING' || 'PENDING_APPROVAL' when isCreator => const [
-        _ReviewAction.reassign,
-        _ReviewAction.cancel,
-      ],
-      'PENDING' || 'PENDING_APPROVAL' when isApprover => const [
-        _ReviewAction.approve,
-        _ReviewAction.reject,
-      ],
-      _ => const <_ReviewAction>[],
-    };
+    final actions = onAction == null
+        ? const <_ReviewAction>[]
+        : _availableActions(adjustment, currentUserId);
     return Material(
       color: Colors.white,
       child: SafeArea(
@@ -712,16 +832,21 @@ class _AdjustmentReviewPanel extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(22, 18, 14, 16),
                 child: Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Adjustment review',
-                        style: TextStyle(
+                        switch (_rowActionLabel(actions)) {
+                          'Review' => 'Adjustment review',
+                          'Manage' => 'Manage adjustment',
+                          _ => 'Adjustment details',
+                        },
+                        style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w900,
                         ),
                       ),
                     ),
                     IconButton(
+                      tooltip: 'Close adjustment',
                       onPressed: () => Navigator.pop(context),
                       icon: const Icon(Icons.close_rounded),
                     ),
@@ -874,13 +999,13 @@ class _AdjustmentReviewPanel extends StatelessWidget {
                       return primary
                           ? FilledButton.icon(
                               key: Key('adjustment-action-${action.name}'),
-                              onPressed: () => onAction(action),
+                              onPressed: () => onAction?.call(action),
                               icon: const Icon(Icons.check_rounded),
                               label: Text(_actionLabel(action)),
                             )
                           : OutlinedButton(
                               key: Key('adjustment-action-${action.name}'),
-                              onPressed: () => onAction(action),
+                              onPressed: () => onAction?.call(action),
                               child: Text(_actionLabel(action)),
                             );
                     }).toList(),
@@ -1073,7 +1198,6 @@ class _AdjustmentError extends StatelessWidget {
 
 const _statusOptions = [
   'DRAFT',
-  'PENDING',
   'PENDING_APPROVAL',
   'APPROVED',
   'REJECTED',
@@ -1104,11 +1228,16 @@ String _adjustmentMoney(FeeAdjustment item) =>
     ? '(${_money(item.amount)})'
     : _money(item.amount);
 
+String _adjustmentStatus(String status) {
+  final value = status.trim().toUpperCase();
+  return value == 'PENDING' ? 'PENDING_APPROVAL' : value;
+}
+
 String _statusLabel(String status) {
-  final normalized = status.trim().toUpperCase();
+  final normalized = _adjustmentStatus(status);
   return switch (normalized) {
     'DRAFT' => 'Draft',
-    'PENDING' => 'Pending approval',
+    'PENDING_APPROVAL' => 'Pending approval',
     'APPROVED' => 'Approved',
     'REJECTED' => 'Rejected',
     'COMPLETE' => 'Complete',
@@ -1117,9 +1246,9 @@ String _statusLabel(String status) {
   };
 }
 
-Color _statusColor(String status) => switch (status.trim().toUpperCase()) {
+Color _statusColor(String status) => switch (_adjustmentStatus(status)) {
   'DRAFT' => AppColors.muted,
-  'PENDING' => AppColors.amber,
+  'PENDING_APPROVAL' => AppColors.amber,
   'APPROVED' => AppColors.green,
   'REJECTED' => AppColors.red,
   'COMPLETE' => AppColors.blue,
@@ -1200,6 +1329,28 @@ String _readableCode(String value) => value
 
 String _provided(String value, String otherwise) =>
     value.trim().isEmpty ? otherwise : value.trim();
+
+List<_ReviewAction> _availableActions(FeeAdjustment item, int? userId) {
+  if (userId == null || userId <= 0) return const [];
+  final creator = item.createdById == userId;
+  return switch (item.status.trim().toUpperCase()) {
+    'DRAFT' when creator => const [_ReviewAction.submit, _ReviewAction.cancel],
+    'PENDING_APPROVAL' when creator => const [
+      _ReviewAction.reassign,
+      _ReviewAction.cancel,
+    ],
+    'PENDING_APPROVAL' when item.assignedApproverId == userId => const [
+      _ReviewAction.approve,
+      _ReviewAction.reject,
+    ],
+    _ => const [],
+  };
+}
+
+String _rowActionLabel(List<_ReviewAction> actions) {
+  if (actions.contains(_ReviewAction.approve)) return 'Review';
+  return actions.isEmpty ? 'View details' : 'Manage';
+}
 
 String _actionLabel(_ReviewAction action) => switch (action) {
   _ReviewAction.submit => 'Submit for approval',

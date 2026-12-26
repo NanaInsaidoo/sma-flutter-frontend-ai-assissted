@@ -7,6 +7,7 @@ import 'package:http_parser/http_parser.dart';
 import '../../config/api_config.dart';
 import '../domain/class_requirement_models.dart';
 import '../domain/fee_models.dart';
+import '../domain/waiver_application_models.dart';
 
 class FeeApiClient {
   FeeApiClient({
@@ -118,11 +119,25 @@ class FeeApiClient {
     ).whereType<Map<String, dynamic>>().map(FeeAdjustment.fromJson).toList();
   }
 
+  Future<FeeAdjustment> getApprovalFeeAdjustment(
+    String schoolId,
+    int adjustmentId,
+  ) async {
+    final school = Uri.encodeComponent(schoolId);
+    final response = await _send(
+      'GET',
+      '/api/schools/$school/approvals/history/fee-adjustments/$adjustmentId',
+    );
+    return FeeAdjustment.fromJson(_decodeMap(response));
+  }
+
   Future<FeeAdjustmentsPage> getFeeAdjustmentsPage({
     required String customSchoolId,
     required int termId,
     int page = 0,
     int size = 20,
+    String? sortBy,
+    bool ascending = false,
   }) async {
     final response = await _send(
       'GET',
@@ -130,6 +145,8 @@ class FeeApiClient {
         'termId': '$termId',
         'page': '$page',
         'size': '$size',
+        if (sortBy != null) 'sortBy': sortBy,
+        if (sortBy != null) 'ascending': '$ascending',
       }),
     );
     return FeeAdjustmentsPage.fromJson(_decodeMap(response));
@@ -249,6 +266,8 @@ class FeeApiClient {
     String? search,
     int page = 0,
     int size = 50,
+    String? sortBy,
+    bool ascending = true,
   }) async {
     final response = await _send(
       'GET',
@@ -261,6 +280,8 @@ class FeeApiClient {
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         'page': '$page',
         'size': '$size',
+        if (sortBy != null) 'sortBy': sortBy,
+        if (sortBy != null) 'ascending': '$ascending',
       }),
     );
     return FeeStudentFeesPage.fromJson(_decodeMap(response));
@@ -495,11 +516,18 @@ class FeeApiClient {
   Future<FeeClassStructure> approveFeeStructure({
     required String customSchoolId,
     required int structureId,
+    String expectedUpdatedAt = '',
   }) async => FeeClassStructure.fromJson(
     _decodeMap(
       await _send(
         'POST',
-        '/api/schools/$customSchoolId/fee-structures/$structureId/approve',
+        _withQuery(
+          '/api/schools/$customSchoolId/fee-structures/$structureId/approve',
+          {
+            if (expectedUpdatedAt.isNotEmpty)
+              'expectedUpdatedAt': expectedUpdatedAt,
+          },
+        ),
       ),
     ),
   );
@@ -683,6 +711,30 @@ class FeeApiClient {
     );
     return ClassRequirementGroup.fromJson(_decodeMap(response));
   }
+
+  Future<ClassRequirementGroup> startClassRequirementRevision({
+    required String customSchoolId,
+    required int requirementId,
+  }) async => ClassRequirementGroup.fromJson(
+    _decodeMap(
+      await _send(
+        'POST',
+        '/api/schools/$customSchoolId/class-requirements/$requirementId/revision',
+      ),
+    ),
+  );
+
+  Future<ClassRequirementGroup> rebaseClassRequirementDraft({
+    required String customSchoolId,
+    required int requirementId,
+  }) async => ClassRequirementGroup.fromJson(
+    _decodeMap(
+      await _send(
+        'POST',
+        '/api/schools/$customSchoolId/class-requirements/$requirementId/rebase',
+      ),
+    ),
+  );
 
   Future<List<FeeApprover>> getClassRequirementApprovers(
     String customSchoolId,
@@ -1065,6 +1117,8 @@ class FeeApiClient {
     required String valueType,
     required double defaultValue,
     required String scope,
+    List<int>? feeMasterItemIds,
+    String? adjustmentType,
   }) async {
     final editing = waiverTypeId != null && waiverTypeId > 0;
     final response = await _send(
@@ -1078,10 +1132,97 @@ class FeeApiClient {
         'valueType': valueType,
         'defaultValue': defaultValue,
         'scope': scope,
+        if (adjustmentType != null) 'adjustmentType': adjustmentType,
+        if (feeMasterItemIds != null) 'feeMasterItemIds': feeMasterItemIds,
       },
     );
     return FeeWaiverType.fromJson(_decodeMap(response));
   }
+
+  String _waiverApplicationsPath(String schoolId) =>
+      '/api/schools/$schoolId/waiver-applications';
+
+  Future<WaiverApplicationOptions> getWaiverApplicationOptions(
+    String schoolId,
+  ) async => WaiverApplicationOptions.fromJson(
+    _decodeMap(
+      await _send('GET', '${_waiverApplicationsPath(schoolId)}/options'),
+    ),
+  );
+
+  Future<List<WaiverApplication>> getWaiverApplications(
+    String schoolId,
+    int termId,
+  ) async => _decodeList(
+    await _send(
+      'GET',
+      _withQuery(_waiverApplicationsPath(schoolId), {
+        'academicTermId': '$termId',
+      }),
+    ),
+  ).whereType<Map<String, dynamic>>().map(WaiverApplication.fromJson).toList();
+
+  Future<WaiverApplication> getWaiverApplication(
+    String schoolId,
+    int id,
+  ) async => WaiverApplication.fromJson(
+    _decodeMap(await _send('GET', '${_waiverApplicationsPath(schoolId)}/$id')),
+  );
+
+  Future<List<WaiverApplication>> getWaiverApplicationHistory(
+    String schoolId,
+    int id,
+  ) async => _decodeList(
+    await _send('GET', '${_waiverApplicationsPath(schoolId)}/$id/history'),
+  ).whereType<Map<String, dynamic>>().map(WaiverApplication.fromJson).toList();
+
+  Future<WaiverApplicationPreview> previewWaiverApplication(
+    String schoolId,
+    WaiverApplicationDraft draft,
+  ) async => WaiverApplicationPreview.fromJson(
+    _decodeMap(
+      await _send(
+        'POST',
+        '${_waiverApplicationsPath(schoolId)}/preview',
+        body: draft.toJson(),
+      ),
+    ),
+  );
+
+  Future<WaiverApplication> submitWaiverApplication(
+    String schoolId,
+    WaiverApplicationDraft draft,
+    String token,
+    int approverId,
+  ) async => WaiverApplication.fromJson(
+    _decodeMap(
+      await _send(
+        'POST',
+        _waiverApplicationsPath(schoolId),
+        body: {
+          'draft': draft.toJson(),
+          'previewToken': token,
+          'approverId': approverId,
+        },
+      ),
+    ),
+  );
+
+  Future<WaiverApplication> decideWaiverApplication(
+    String schoolId,
+    int id,
+    String action,
+    int version,
+    String reason,
+  ) async => WaiverApplication.fromJson(
+    _decodeMap(
+      await _send(
+        'POST',
+        '${_waiverApplicationsPath(schoolId)}/$id/actions',
+        body: {'action': action, 'version': version, 'reason': reason},
+      ),
+    ),
+  );
 
   Future<void> deleteWaiverType({
     required String customSchoolId,

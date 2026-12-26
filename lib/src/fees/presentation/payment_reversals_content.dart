@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../common/active_view_refresh.dart';
+import '../../common/approver_picker.dart';
 import '../../assessments/presentation/report_pdf_download_stub.dart'
     if (dart.library.html) '../../assessments/presentation/report_pdf_download_web.dart';
-import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
 import '../data/fee_api_client.dart';
 import '../domain/fee_models.dart';
+import 'fee_activity_table.dart';
 
 class PaymentReversalsContent extends StatefulWidget {
   const PaymentReversalsContent({
@@ -31,8 +33,10 @@ class PaymentReversalsContent extends StatefulWidget {
 }
 
 class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
+  final _tableScroll = ScrollController();
   List<PaymentReversal> _rows = const [];
   bool _loading = true;
+  int _loadGeneration = 0;
   String? _error;
   String _query = '';
   String _status = 'ALL';
@@ -40,7 +44,7 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
   String _requester = 'ALL';
   String _approver = 'ALL';
   int _page = 0;
-  int _sortColumn = 5;
+  _ReversalColumn _sortColumn = _ReversalColumn.requested;
   bool _ascending = false;
   static const _pageSize = 10;
 
@@ -50,24 +54,35 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
     unawaited(_load());
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    _tableScroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool background = false}) async {
+    if (background && _loading) return;
+    final generation = ++_loadGeneration;
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final rows = await widget.api.getSchoolPaymentReversals(
         customSchoolId: widget.customSchoolId,
       );
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _rows = rows;
           _loading = false;
-          _page = 0;
+          _error = null;
+          if (!background) _page = 0;
         });
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration && !background) {
         setState(() {
           _loading = false;
           _error = '$error';
@@ -91,34 +106,38 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
           row.paymentReference.toLowerCase().contains(query) ||
           row.reversalReference.toLowerCase().contains(query);
     }).toList();
-    int compare(PaymentReversal a, PaymentReversal b) => switch (_sortColumn) {
-      0 => a.studentName.compareTo(b.studentName),
-      1 => a.paymentReference.compareTo(b.paymentReference),
-      2 => a.amount.compareTo(b.amount),
-      3 => a.status.compareTo(b.status),
-      4 => a.approverName.compareTo(b.approverName),
-      _ => (a.createdAt ?? DateTime(1970)).compareTo(
-        b.createdAt ?? DateTime(1970),
-      ),
-    };
-    values.sort((a, b) => _ascending ? compare(a, b) : compare(b, a));
+    values.sort((a, b) {
+      final result = _sortColumn.compare(a, b);
+      return result == 0
+          ? b.id.compareTo(a.id)
+          : (_ascending ? result : -result);
+    });
     return values;
   }
 
+  bool _openingReversal = false;
+
   Future<void> _open(PaymentReversal reversal) async {
-    final changed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _ReversalQueueDialog(
-        api: widget.api,
-        customSchoolId: widget.customSchoolId,
-        currentUserId: widget.currentUserId,
-        reversal: reversal,
-      ),
-    );
-    if (changed == true) {
-      await _load();
-      await widget.onChanged();
+    if (_openingReversal) return;
+    _openingReversal = true;
+    try {
+      final changed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ReversalQueueDialog(
+          api: widget.api,
+          customSchoolId: widget.customSchoolId,
+          currentUserId: widget.currentUserId,
+          reversal: reversal,
+        ),
+      );
+      if (changed == true) {
+        if (!mounted) return;
+        await _load();
+        if (mounted) await widget.onChanged();
+      }
+    } finally {
+      _openingReversal = false;
     }
   }
 
@@ -127,6 +146,13 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
 
   @override
   Widget build(BuildContext context) {
+    return ActiveViewRefresh(
+      onRefresh: () => _load(background: true),
+      child: _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_loading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 90),
@@ -180,7 +206,7 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
                   ),
                   SizedBox(height: 4),
                   Text(
-                    'Review, approve and audit payment corrections.',
+                    'Track reversal requests and their approval status.',
                     style: TextStyle(color: AppColors.muted),
                   ),
                 ],
@@ -327,99 +353,52 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
                   ),
                 )
               else
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    sortColumnIndex: _sortColumn,
-                    sortAscending: _ascending,
-                    columns:
-                        [
-                              'Student',
-                              'Original receipt',
-                              'Amount',
-                              'Status',
-                              'Approver',
-                              'Requested',
-                            ].indexed
-                            .map(
-                              (entry) => DataColumn(
-                                label: Text(entry.$2),
-                                onSort: (column, ascending) => setState(() {
-                                  _sortColumn = column;
-                                  _ascending = ascending;
-                                }),
-                              ),
-                            )
-                            .toList(),
-                    rows: pageRows
-                        .map(
-                          (row) => DataRow(
-                            onSelectChanged: (_) => _open(row),
-                            cells: [
-                              DataCell(
-                                Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      row.studentName.isEmpty
-                                          ? row.customStudentId
-                                          : row.studentName,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                    Text(
-                                      row.customStudentId,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: AppColors.muted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              DataCell(Text(row.paymentReference)),
-                              DataCell(
-                                Text('GH₵${row.amount.toStringAsFixed(2)}'),
-                              ),
-                              DataCell(_StatusPill(status: row.status)),
-                              DataCell(
-                                Text(
-                                  row.approverName.isEmpty
-                                      ? 'Not assigned'
-                                      : row.approverName,
-                                ),
-                              ),
-                              DataCell(Text(_date(row.createdAt))),
-                            ],
-                          ),
-                        )
-                        .toList(),
-                  ),
+                FeeActivityTable(
+                  columns: [
+                    for (final column in _ReversalColumn.values) column.layout,
+                  ],
+                  rows: [for (final row in pageRows) _tableRow(row)],
+                  scrollController: _tableScroll,
+                  sortColumn: _sortColumn.index,
+                  ascending: _ascending,
+                  onSort: (index, ascending) => setState(() {
+                    _sortColumn = _ReversalColumn.values[index];
+                    _ascending = ascending;
+                    _page = 0;
+                  }),
                 ),
               const Divider(height: 1),
               Padding(
                 padding: const EdgeInsets.all(12),
-                child: Row(
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
                   children: [
                     Text(
                       '${filtered.length} request${filtered.length == 1 ? '' : 's'}',
                       style: const TextStyle(color: AppColors.muted),
                     ),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: _page == 0
-                          ? null
-                          : () => setState(() => _page--),
-                      icon: const Icon(Icons.chevron_left_rounded),
-                    ),
-                    Text('Page ${_page + 1} of $pageCount'),
-                    IconButton(
-                      onPressed: _page + 1 >= pageCount
-                          ? null
-                          : () => setState(() => _page++),
-                      icon: const Icon(Icons.chevron_right_rounded),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        IconButton(
+                          tooltip: 'Previous page',
+                          onPressed: _page == 0
+                              ? null
+                              : () => setState(() => _page--),
+                          icon: const Icon(Icons.chevron_left_rounded),
+                        ),
+                        Text('Page ${_page + 1} of $pageCount'),
+                        IconButton(
+                          tooltip: 'Next page',
+                          onPressed: _page + 1 >= pageCount
+                              ? null
+                              : () => setState(() => _page++),
+                          icon: const Icon(Icons.chevron_right_rounded),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -430,7 +409,126 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
       ],
     );
   }
+
+  DataRow _tableRow(PaymentReversal row) {
+    final access = _ReversalAccess.forUser(row, widget.currentUserId);
+    return DataRow(
+      key: ValueKey(row.id),
+      onSelectChanged: (_) => _open(row),
+      cells: [
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FeeTableText(
+                _studentName(row),
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              if (row.studentName.isNotEmpty && row.customStudentId.isNotEmpty)
+                FeeTableText(
+                  row.customStudentId,
+                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
+                ),
+            ],
+          ),
+        ),
+        DataCell(FeeTableText(_receiptReference(row))),
+        DataCell(
+          FeeTableText(
+            _money(row.amount),
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+        ),
+        DataCell(_StatusPill(status: row.status)),
+        DataCell(FeeTableText(_approverName(row), maxLines: 2)),
+        DataCell(FeeTableText(_date(row.createdAt))),
+        DataCell(
+          TextButton(
+            key: ValueKey('open-payment-reversal-${row.id}'),
+            onPressed: () => _open(row),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: Text(access.label),
+          ),
+        ),
+      ],
+    );
+  }
 }
+
+enum _ReversalColumn {
+  student(FeeTableColumn('Student', 170)),
+  receipt(FeeTableColumn('Original receipt', 174)),
+  amount(FeeTableColumn('Amount', 112, numeric: true)),
+  status(FeeTableColumn('Status', 126)),
+  approver(FeeTableColumn('Approver', 140)),
+  requested(FeeTableColumn('Requested', 122));
+
+  const _ReversalColumn(this.layout);
+
+  final FeeTableColumn layout;
+
+  int compare(PaymentReversal a, PaymentReversal b) {
+    int byText(String left, String right) =>
+        left.toLowerCase().compareTo(right.toLowerCase());
+
+    return switch (this) {
+      student => byText(_studentName(a), _studentName(b)),
+      receipt => byText(_receiptReference(a), _receiptReference(b)),
+      amount => a.amount.compareTo(b.amount),
+      status => byText(_statusLabel(a.status), _statusLabel(b.status)),
+      approver => byText(_approverName(a), _approverName(b)),
+      requested =>
+        a.createdAt == null
+            ? (b.createdAt == null ? 0 : -1)
+            : (b.createdAt == null ? 1 : a.createdAt!.compareTo(b.createdAt!)),
+    };
+  }
+}
+
+enum _ReversalAccess {
+  review('Review', 'Review payment reversal'),
+  manage('Manage', 'Manage payment reversal'),
+  view('View details', 'Payment reversal details');
+
+  const _ReversalAccess(this.label, this.title);
+
+  final String label;
+  final String title;
+
+  static _ReversalAccess forUser(PaymentReversal row, int userId) {
+    if (!row.isActive || userId <= 0) return view;
+    if (row.requestedBy == '$userId') return manage;
+    return row.status == 'PENDING_APPROVAL' && row.approverId == userId
+        ? review
+        : view;
+  }
+}
+
+String _studentName(PaymentReversal row) => row.studentName.isEmpty
+    ? (row.customStudentId.isEmpty
+          ? 'Student unavailable'
+          : row.customStudentId)
+    : row.studentName;
+
+String _receiptReference(PaymentReversal row) =>
+    row.paymentReference.isEmpty ? 'Receipt unavailable' : row.paymentReference;
+
+String _approverName(PaymentReversal row) =>
+    row.approverName.isEmpty ? 'Not assigned' : row.approverName;
+
+String _money(double amount) => 'GH₵ ${amount.toStringAsFixed(2)}';
+
+String _statusLabel(String status) => switch (status) {
+  'PENDING_APPROVAL' => 'Pending approval',
+  'DRAFT' => 'Draft',
+  'APPROVED' => 'Approved',
+  'REJECTED' => 'Rejected',
+  'CANCELLED' => 'Cancelled',
+  _ => 'Unknown',
+};
 
 class _ReversalQueueDialog extends StatefulWidget {
   const _ReversalQueueDialog({
@@ -452,14 +550,16 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
   bool _busy = false;
   String? _error;
   int? _approverId;
-  late Future<List<FeeAdjustmentApprover>> _approvers;
+  Future<List<FeeAdjustmentApprover>>? _approvers;
   @override
   void initState() {
     super.initState();
     _approverId = widget.reversal.approverId == 0
         ? null
         : widget.reversal.approverId;
-    _approvers = widget.api.getFeeAdjustmentApprovers(widget.customSchoolId);
+    if (_access == _ReversalAccess.manage) {
+      _approvers = widget.api.getFeeAdjustmentApprovers(widget.customSchoolId);
+    }
   }
 
   @override
@@ -468,10 +568,8 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
     super.dispose();
   }
 
-  bool get _requester =>
-      widget.reversal.requestedBy == '${widget.currentUserId}';
-  bool get _approver =>
-      !_requester && widget.reversal.approverId == widget.currentUserId;
+  _ReversalAccess get _access =>
+      _ReversalAccess.forUser(widget.reversal, widget.currentUserId);
 
   Future<void> _action(String action) async {
     if (const {'REJECT', 'CANCEL', 'REASSIGN'}.contains(action) &&
@@ -551,7 +649,7 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
   Widget build(BuildContext context) {
     final r = widget.reversal;
     return AlertDialog(
-      title: const Text('Payment reversal'),
+      title: Text(_access.title),
       content: SizedBox(
         width: 600,
         child: SingleChildScrollView(
@@ -564,7 +662,7 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
                   _StatusPill(status: r.status),
                   const Spacer(),
                   Text(
-                    'GH₵${r.amount.toStringAsFixed(2)}',
+                    _money(r.amount),
                     style: const TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.w900,
@@ -573,58 +671,51 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
                 ],
               ),
               const SizedBox(height: 14),
-              _Line(
-                'Student',
-                r.studentName.isEmpty ? r.customStudentId : r.studentName,
-              ),
-              _Line('Original receipt', r.paymentReference),
+              _Line('Student', _studentName(r)),
+              _Line('Original receipt', _receiptReference(r)),
               _Line(
                 'Requested by',
                 r.requesterName.isEmpty ? 'Former user' : r.requesterName,
               ),
-              _Line(
-                'Assigned approver',
-                r.approverName.isEmpty ? 'Not assigned' : r.approverName,
-              ),
+              _Line('Assigned approver', _approverName(r)),
               _Line('Reason', r.reason),
+              if (r.decisionReason.isNotEmpty)
+                _Line('Decision reason', r.decisionReason),
               if (r.decidedByName.isNotEmpty)
                 _Line('Decision made by', r.decidedByName),
               if (r.reversalReference.isNotEmpty)
                 _Line('Reversal reference', r.reversalReference),
-              if (r.isActive) ...[
+              if (_access == _ReversalAccess.manage) ...[
                 const SizedBox(height: 12),
                 FutureBuilder<List<FeeAdjustmentApprover>>(
                   future: _approvers,
                   builder: (context, snapshot) {
                     final rows =
                         (snapshot.data ?? const <FeeAdjustmentApprover>[])
-                            .where(
-                              (item) =>
-                                  !_requester ||
-                                  item.id != widget.currentUserId,
-                            )
+                            .where((item) => item.id != widget.currentUserId)
                             .toList();
-                    return DropdownButtonFormField<int>(
+                    return ApproverFormField<int>(
                       value: rows.any((item) => item.id == _approverId)
                           ? _approverId
                           : null,
                       decoration: const InputDecoration(labelText: 'Approver'),
-                      items: rows
+                      options: rows
                           .map(
-                            (item) => DropdownMenuItem(
+                            (item) => ApproverOption(
                               value: item.id,
-                              child: Text(
-                                '${item.name} · ${displayRoleName(item.role)}',
-                              ),
+                              name: item.name,
+                              role: item.role,
                             ),
                           )
                           .toList(),
-                      onChanged: _busy || !_requester
+                      onChanged: _busy
                           ? null
                           : (value) => setState(() => _approverId = value),
                     );
                   },
                 ),
+              ],
+              if (_access != _ReversalAccess.view) ...[
                 const SizedBox(height: 12),
                 TextField(
                   controller: _reason,
@@ -665,14 +756,15 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
             icon: const Icon(Icons.picture_as_pdf_outlined),
             label: const Text('Confirmation'),
           ),
-        if (r.status == 'DRAFT' && _requester)
+        if (r.status == 'DRAFT' && _access == _ReversalAccess.manage)
           FilledButton(
             onPressed: _busy || _approverId == null
                 ? null
                 : () => _action('SUBMIT'),
             child: const Text('Submit'),
           ),
-        if (r.status == 'PENDING_APPROVAL' && _requester) ...[
+        if (r.status == 'PENDING_APPROVAL' &&
+            _access == _ReversalAccess.manage) ...[
           OutlinedButton(
             onPressed: _busy ? null : () => _action('CANCEL'),
             child: const Text('Cancel'),
@@ -684,7 +776,7 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
             child: const Text('Change approver'),
           ),
         ],
-        if (r.status == 'PENDING_APPROVAL' && _approver) ...[
+        if (_access == _ReversalAccess.review) ...[
           OutlinedButton(
             onPressed: _busy ? null : () => _action('REJECT'),
             child: const Text('Reject'),
@@ -796,6 +888,7 @@ class _NameFilter extends StatelessWidget {
     label: label,
     values: {
       'ALL': 'All ${label.toLowerCase()}s',
+      if (value != 'ALL') value: value,
       for (final name in names) name: name,
     },
     onChanged: onChanged,
@@ -820,7 +913,7 @@ class _StatusPill extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
-        status.replaceAll('_', ' '),
+        _statusLabel(status),
         style: TextStyle(
           color: color,
           fontSize: 10,

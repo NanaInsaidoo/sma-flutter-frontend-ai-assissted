@@ -71,8 +71,22 @@ class _SchoolDetailScreenState extends State<SchoolDetailScreen> {
       widget.repository.getSchoolDocuments(_school.code),
       widget.repository.getSchoolGradeLevels(_school.code),
     ]);
+    final record = results[0] as SchoolOnboardingRecord;
+    final address = _map(record.data['address']);
+    if (mounted && address.isNotEmpty) {
+      setState(() {
+        _school = _school.copyWith(
+          town: _objectField(address['city'], fallback: _school.town),
+          region: _objectField(address['region'], fallback: _school.region),
+          district: _objectField(
+            address['district'],
+            fallback: _school.district,
+          ),
+        );
+      });
+    }
     return _SchoolProfileData(
-      record: results[0] as SchoolOnboardingRecord,
+      record: record,
       documents: results[1] as List<SchoolDocumentInfo>,
       gradeLevels: results[2] as List<SchoolGradeLevelInfo>,
     );
@@ -2895,6 +2909,7 @@ class _InviteField extends StatelessWidget {
   Widget build(BuildContext context) => TextFormField(
     controller: controller,
     keyboardType: keyboardType,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
     validator: validator,
     readOnly: readOnly,
     onTap: onTap,

@@ -10,12 +10,16 @@ class PayrollScreen extends StatefulWidget {
     required this.accessToken,
     this.onRefreshAccessToken,
     this.api,
+    this.initialStaffId,
+    this.embedded = false,
   });
 
   final String schoolId;
   final String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final PayrollApiClient? api;
+  final String? initialStaffId;
+  final bool embedded;
 
   @override
   State<PayrollScreen> createState() => _PayrollScreenState();
@@ -66,6 +70,21 @@ class _PayrollScreenState extends State<PayrollScreen> {
         _canEdit = access.canEdit;
         _loading = false;
       });
+      final initialStaffId = widget.initialStaffId?.trim() ?? '';
+      if (initialStaffId.isNotEmpty) {
+        PayrollStaffRecord? initialStaff;
+        for (final item in staff) {
+          if (item.staffId == initialStaffId) {
+            initialStaff = item;
+            break;
+          }
+        }
+        if (initialStaff != null) {
+          await _select(initialStaff);
+        } else if (mounted) {
+          setState(() => _error = 'This staff payroll profile was not found.');
+        }
+      }
     } on PayrollApiException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -140,7 +159,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
         SnackBar(
           content: Text(
             saved.payrollStatus == 'ACTIVE'
-                ? 'Payroll setup activated.'
+                ? 'Payroll profile marked ready.'
                 : 'Payroll draft saved.',
           ),
         ),
@@ -206,6 +225,12 @@ class _PayrollScreenState extends State<PayrollScreen> {
         .where((staff) => staff.payrollStatus == 'DRAFT')
         .length;
     final missing = _staff.length - configured - drafts;
+    if (widget.embedded) {
+      if (_error != null && _selected == null) {
+        return _PayrollAccessError(message: _error!, onRetry: _load);
+      }
+      return SingleChildScrollView(child: _detail());
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final narrow = constraints.maxWidth < 1050;
@@ -222,7 +247,7 @@ class _PayrollScreenState extends State<PayrollScreen> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Set up staff salary, pension, tax, deductions, and payment readiness separately from onboarding.',
+                'Define each staff member’s compensation, PAYE, pension, and payment profile before running payroll.',
                 style: TextStyle(color: AppColors.muted),
               ),
               if (_error != null) ...[
@@ -255,13 +280,17 @@ class _PayrollScreenState extends State<PayrollScreen> {
       children: [
         Row(
           children: [
-            Expanded(child: _Metric('Active', '$configured', AppColors.green)),
+            Expanded(
+              child: _Metric('Payroll ready', '$configured', AppColors.green),
+            ),
             const SizedBox(width: 8),
             Expanded(
               child: _Metric('Draft', '$drafts', const Color(0xFFD58B24)),
             ),
             const SizedBox(width: 8),
-            Expanded(child: _Metric('Not set', '$missing', AppColors.muted)),
+            Expanded(
+              child: _Metric('Needs setup', '$missing', AppColors.muted),
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -372,6 +401,8 @@ class _PayrollSetupForm extends StatefulWidget {
   State<_PayrollSetupForm> createState() => _PayrollSetupFormState();
 }
 
+enum _PayrollProfileArea { compensation, paye, pension, payment, history }
+
 class _PayrollSetupFormState extends State<_PayrollSetupForm> {
   late final Map<String, TextEditingController> _fields;
   late String _payType;
@@ -379,6 +410,8 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
   late bool _houseTaxable;
   late bool _transportTaxable;
   late bool _otherTaxable;
+  _PayrollProfileArea _area = _PayrollProfileArea.compensation;
+  bool _validationVisible = false;
   String? _error;
 
   @override
@@ -446,6 +479,73 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
     otherDeductions: _number('otherDeductions'),
   );
 
+  List<_ReadinessCheck> get _readinessChecks {
+    final contributing = _ssnitStatus == 'CONTRIBUTING';
+    return [
+      _ReadinessCheck(
+        label: 'Basic salary entered',
+        complete: _number('basicPay') > 0,
+        area: _PayrollProfileArea.compensation,
+      ),
+      _ReadinessCheck(
+        label: 'Effective date selected',
+        complete: _fields['effectiveDate']!.text.trim().isNotEmpty,
+        area: _PayrollProfileArea.compensation,
+      ),
+      _ReadinessCheck(
+        label: 'Ghana Card / TIN recorded',
+        complete: _fields['tinNumber']!.text.trim().isNotEmpty,
+        area: _PayrollProfileArea.paye,
+      ),
+      _ReadinessCheck(
+        label: contributing
+            ? 'SSNIT number recorded'
+            : 'SSNIT exemption selected',
+        complete:
+            !contributing || _fields['ssnitNumber']!.text.trim().isNotEmpty,
+        area: _PayrollProfileArea.pension,
+      ),
+      _ReadinessCheck(
+        label: contributing
+            ? 'Tier 2 provider recorded'
+            : 'Tier 2 not required for exemption',
+        complete:
+            !contributing || _fields['tier2Provider']!.text.trim().isNotEmpty,
+        area: _PayrollProfileArea.pension,
+      ),
+      _ReadinessCheck(
+        label: 'Tier 3 contribution is within 16.5%',
+        complete:
+            _number('tier3Percentage') >= 0 &&
+            _number('tier3Percentage') <= 16.5,
+        area: _PayrollProfileArea.pension,
+      ),
+      _ReadinessCheck(
+        label: 'Salary payment account recorded',
+        complete: widget.initial.paymentAccountLabel.isNotEmpty,
+        area: _PayrollProfileArea.payment,
+      ),
+    ];
+  }
+
+  void _validateProfile() {
+    final missing = _readinessChecks.where((item) => !item.complete).toList();
+    setState(() {
+      _validationVisible = true;
+      _error = missing.isEmpty
+          ? null
+          : 'Complete ${missing.length} readiness ${missing.length == 1 ? 'item' : 'items'} before marking this profile ready.';
+      if (missing.isNotEmpty) _area = missing.first.area;
+    });
+    if (missing.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile validation passed. It can be marked ready.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _pickDate() async {
     final initial = DateTime.tryParse(_fields['effectiveDate']!.text);
     final date = await showDatePicker(
@@ -464,22 +564,23 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
       setState(() => _error = 'Enter a basic salary greater than zero.');
       return;
     }
-    if (status == 'ACTIVE' && _fields['effectiveDate']!.text.isEmpty) {
-      setState(() => _error = 'Choose an effective date before activation.');
-      return;
-    }
-    if (status == 'ACTIVE' && widget.initial.paymentAccountLabel.isEmpty) {
-      setState(
-        () => _error =
-            'Add a bank or Mobile Money account before activating payroll.',
-      );
-      return;
-    }
     if (_number('tier3Percentage') > 16.5) {
       setState(
         () => _error = 'Tier 3 voluntary contribution cannot exceed 16.5%.',
       );
       return;
+    }
+    if (status == 'ACTIVE') {
+      final missing = _readinessChecks.where((item) => !item.complete).toList();
+      if (missing.isNotEmpty) {
+        setState(() {
+          _validationVisible = true;
+          _area = missing.first.area;
+          _error =
+              'Complete ${missing.length} readiness ${missing.length == 1 ? 'item' : 'items'} before marking this profile ready.';
+        });
+        return;
+      }
     }
     setState(() => _error = null);
     widget.onSave({
@@ -536,6 +637,11 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
                         '${widget.staff.jobTitle} · ${widget.staff.department}',
                         style: const TextStyle(color: AppColors.muted),
                       ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Complete this profile once. PAYE and SSNIT are calculated for each payroll period.',
+                        style: TextStyle(color: AppColors.muted, fontSize: 12),
+                      ),
                     ],
                   ),
                 ),
@@ -543,179 +649,23 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
               ],
             ),
             const SizedBox(height: 18),
-            _Section(
-              title: 'Payment readiness',
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.account_balance_outlined,
-                    color: AppColors.green,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      widget.initial.paymentAccountLabel.isEmpty
-                          ? 'No payment account recorded. Save a draft or add the account before activation.'
-                          : widget.initial.paymentAccountLabel,
-                      style: TextStyle(
-                        color: widget.initial.paymentAccountLabel.isEmpty
-                            ? AppColors.muted
-                            : AppColors.green,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  if (widget.canEdit)
-                    OutlinedButton.icon(
-                      key: const ValueKey('payroll-edit-payment-account'),
-                      onPressed: widget.saving
-                          ? null
-                          : () async {
-                              final value =
-                                  await showDialog<Map<String, dynamic>>(
-                                    context: context,
-                                    builder: (context) =>
-                                        const _PaymentAccountDialog(),
-                                  );
-                              if (value != null) {
-                                widget.onSavePaymentAccount(value);
-                              }
-                            },
-                      icon: const Icon(Icons.edit_outlined),
-                      label: Text(
-                        widget.initial.paymentAccountLabel.isEmpty
-                            ? 'Add account'
-                            : 'Change',
-                      ),
-                    ),
-                ],
-              ),
+            _ProfileAreaSelector(
+              selected: _area,
+              onChanged: (value) => setState(() {
+                _area = value;
+                _error = null;
+              }),
             ),
-            _Section(
-              title: 'Tax and pension IDs',
-              child: _FormGrid(
-                children: [
-                  DropdownButtonFormField<String>(
-                    value: _ssnitStatus,
-                    decoration: const InputDecoration(
-                      labelText: 'SSNIT status',
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'CONTRIBUTING',
-                        child: Text('Contributing'),
-                      ),
-                      DropdownMenuItem(value: 'EXEMPT', child: Text('Exempt')),
-                    ],
-                    onChanged: (value) => setState(() => _ssnitStatus = value!),
-                  ),
-                  _field('ssnitNumber', 'SSNIT number'),
-                  _field('tinNumber', 'Ghana Card / TIN'),
-                  DropdownButtonFormField<String>(
-                    value: _payType,
-                    decoration: const InputDecoration(labelText: 'Pay type'),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'PERMANENT',
-                        child: Text('Permanent'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'CONTRACT',
-                        child: Text('Contract'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'PART_TIME',
-                        child: Text('Part-time'),
-                      ),
-                      DropdownMenuItem(value: 'CASUAL', child: Text('Casual')),
-                    ],
-                    onChanged: (value) => setState(() => _payType = value!),
-                  ),
-                  _field('payGrade', 'Pay grade / scale'),
-                  _field('tier2Provider', 'Tier 2 provider'),
-                  TextFormField(
-                    key: const ValueKey('payroll-effective-date'),
-                    controller: _fields['effectiveDate'],
-                    readOnly: true,
-                    onTap: _pickDate,
-                    decoration: const InputDecoration(
-                      labelText: 'Effective date',
-                      suffixIcon: Icon(Icons.calendar_today_outlined),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            _Section(
-              title: 'Earnings (GH¢ / month)',
-              child: Column(
-                children: [
-                  _FormGrid(
-                    children: [
-                      _field(
-                        'basicPay',
-                        'Basic pay *',
-                        money: true,
-                        key: const ValueKey('payroll-basic-pay'),
-                      ),
-                      _AllowanceField(
-                        field: _field(
-                          'houseAllowance',
-                          'House allowance',
-                          money: true,
-                        ),
-                        taxable: _houseTaxable,
-                        onChanged: (value) =>
-                            setState(() => _houseTaxable = value),
-                      ),
-                      _AllowanceField(
-                        field: _field(
-                          'transportAllowance',
-                          'Transport allowance',
-                          money: true,
-                        ),
-                        taxable: _transportTaxable,
-                        onChanged: (value) =>
-                            setState(() => _transportTaxable = value),
-                      ),
-                      _AllowanceField(
-                        field: _field(
-                          'otherAllowances',
-                          'Other allowances',
-                          money: true,
-                        ),
-                        taxable: _otherTaxable,
-                        onChanged: (value) =>
-                            setState(() => _otherTaxable = value),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  _ReadOnlyAmount(
-                    'Gross salary',
-                    estimate.gross,
-                    key: const ValueKey('payroll-gross-salary'),
-                  ),
-                ],
-              ),
-            ),
-            _Section(
-              title: 'Deductions and reliefs',
-              child: _FormGrid(
-                children: [
-                  _field('unionName', 'Union'),
-                  _field('unionDues', 'Union dues', money: true),
-                  _field(
-                    'tier3Percentage',
-                    'Tier 3 voluntary (%)',
-                    money: true,
-                  ),
-                  _field('otherDeductions', 'Other deductions', money: true),
-                  _field('taxRelief', 'Monthly tax relief', money: true),
-                ],
-              ),
-            ),
+            const SizedBox(height: 22),
+            _profileContent(estimate),
             _PayrollSummary(estimate: estimate),
+            const SizedBox(height: 14),
+            _ProfileReadiness(
+              checks: _readinessChecks,
+              expanded: _validationVisible,
+              onToggle: () =>
+                  setState(() => _validationVisible = !_validationVisible),
+            ),
             if (_error != null) ...[
               const SizedBox(height: 12),
               _InlineError(message: _error!),
@@ -741,6 +691,12 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
                 alignment: WrapAlignment.end,
                 children: [
                   OutlinedButton.icon(
+                    key: const ValueKey('payroll-validate'),
+                    onPressed: widget.saving ? null : _validateProfile,
+                    icon: const Icon(Icons.fact_check_outlined),
+                    label: const Text('Validate profile'),
+                  ),
+                  OutlinedButton.icon(
                     key: const ValueKey('payroll-save-draft'),
                     onPressed: widget.saving ? null : () => _submit('DRAFT'),
                     icon: const Icon(Icons.save_outlined),
@@ -756,7 +712,7 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.check_circle_outline),
-                    label: const Text('Activate payroll'),
+                    label: const Text('Mark payroll ready'),
                     style: FilledButton.styleFrom(
                       backgroundColor: AppColors.green,
                     ),
@@ -769,15 +725,560 @@ class _PayrollSetupFormState extends State<_PayrollSetupForm> {
     );
   }
 
+  Widget _profileContent(PayrollEstimate estimate) {
+    return switch (_area) {
+      _PayrollProfileArea.compensation => _compensationArea(estimate),
+      _PayrollProfileArea.paye => _payeArea(),
+      _PayrollProfileArea.pension => _pensionArea(estimate),
+      _PayrollProfileArea.payment => _paymentArea(),
+      _PayrollProfileArea.history => _historyArea(),
+    };
+  }
+
+  Widget _compensationArea(PayrollEstimate estimate) => Column(
+    children: [
+      _Section(
+        title: 'Employment and pay definition',
+        child: _FormGrid(
+          children: [
+            DropdownButtonFormField<String>(
+              value: _payType,
+              decoration: const InputDecoration(labelText: 'Pay type'),
+              items: const [
+                DropdownMenuItem(value: 'PERMANENT', child: Text('Permanent')),
+                DropdownMenuItem(value: 'CONTRACT', child: Text('Contract')),
+                DropdownMenuItem(value: 'PART_TIME', child: Text('Part-time')),
+                DropdownMenuItem(value: 'CASUAL', child: Text('Casual')),
+              ],
+              onChanged: widget.canEdit
+                  ? (value) => setState(() => _payType = value!)
+                  : null,
+            ),
+            _field('payGrade', 'Pay grade / scale'),
+            TextFormField(
+              key: const ValueKey('payroll-effective-date'),
+              controller: _fields['effectiveDate'],
+              enabled: widget.canEdit,
+              readOnly: true,
+              onTap: widget.canEdit ? _pickDate : null,
+              decoration: const InputDecoration(
+                labelText: 'Effective date *',
+                suffixIcon: Icon(Icons.calendar_today_outlined),
+              ),
+            ),
+          ],
+        ),
+      ),
+      _Section(
+        title: 'Recurring earnings (GH¢ / month)',
+        child: Column(
+          children: [
+            _FormGrid(
+              children: [
+                _field(
+                  'basicPay',
+                  'Basic pay *',
+                  money: true,
+                  key: const ValueKey('payroll-basic-pay'),
+                ),
+                _field('houseAllowance', 'House allowance', money: true),
+                _field(
+                  'transportAllowance',
+                  'Transport allowance',
+                  money: true,
+                ),
+                _field('otherAllowances', 'Other allowances', money: true),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _ReadOnlyAmount(
+              'Gross salary',
+              estimate.gross,
+              key: const ValueKey('payroll-gross-salary'),
+            ),
+          ],
+        ),
+      ),
+      _Section(
+        title: 'Other recurring deductions',
+        child: _FormGrid(
+          children: [
+            _field('unionName', 'Union'),
+            _field('unionDues', 'Union dues', money: true),
+            _field('otherDeductions', 'Other deductions', money: true),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _payeArea() => Column(
+    children: [
+      const _ProfileNotice(
+        icon: Icons.receipt_long_outlined,
+        title: 'PAYE profile input',
+        message:
+            'Record the staff tax identity, approved monthly relief, and allowance treatment here. The final PAYE is calculated for each payroll run using the active compliance rules.',
+      ),
+      const SizedBox(height: 20),
+      _Section(
+        title: 'Tax identity and approved relief',
+        child: _FormGrid(
+          children: [
+            _field('tinNumber', 'Ghana Card / TIN *'),
+            _field('taxRelief', 'Approved monthly tax relief', money: true),
+          ],
+        ),
+      ),
+      _Section(
+        title: 'Allowance tax treatment',
+        child: Column(
+          children: [
+            _TaxTreatmentRow(
+              label: 'House allowance',
+              amount: _number('houseAllowance'),
+              taxable: _houseTaxable,
+              enabled: widget.canEdit,
+              onChanged: (value) => setState(() => _houseTaxable = value),
+            ),
+            _TaxTreatmentRow(
+              label: 'Transport allowance',
+              amount: _number('transportAllowance'),
+              taxable: _transportTaxable,
+              enabled: widget.canEdit,
+              onChanged: (value) => setState(() => _transportTaxable = value),
+            ),
+            _TaxTreatmentRow(
+              label: 'Other allowances',
+              amount: _number('otherAllowances'),
+              taxable: _otherTaxable,
+              enabled: widget.canEdit,
+              onChanged: (value) => setState(() => _otherTaxable = value),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _pensionArea(PayrollEstimate estimate) => Column(
+    children: [
+      _Section(
+        title: 'SSNIT and occupational pension',
+        child: _FormGrid(
+          children: [
+            DropdownButtonFormField<String>(
+              value: _ssnitStatus,
+              decoration: const InputDecoration(labelText: 'SSNIT status'),
+              items: const [
+                DropdownMenuItem(
+                  value: 'CONTRIBUTING',
+                  child: Text('Contributing'),
+                ),
+                DropdownMenuItem(value: 'EXEMPT', child: Text('Exempt')),
+              ],
+              onChanged: widget.canEdit
+                  ? (value) => setState(() => _ssnitStatus = value!)
+                  : null,
+            ),
+            _field('ssnitNumber', 'SSNIT number'),
+            _field('tier2Provider', 'Tier 2 provider'),
+            _field(
+              'tier3Percentage',
+              'Employee Tier 3 voluntary (%)',
+              money: true,
+            ),
+          ],
+        ),
+      ),
+      _Section(
+        title: 'Current monthly estimate',
+        child: _FormGrid(
+          children: [
+            _ReadOnlyAmount('Employee SSNIT', estimate.ssnitEmployee),
+            _ReadOnlyAmount('Employer SSNIT', estimate.ssnitEmployer),
+            _ReadOnlyAmount('Employee Tier 3', estimate.tier3),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _paymentArea() => _Section(
+    title: 'Salary payment account',
+    child: Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F9F9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8E7)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.account_balance_outlined, color: AppColors.green),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.initial.paymentAccountLabel.isEmpty
+                      ? 'No payment account recorded'
+                      : widget.initial.paymentAccountLabel,
+                  style: TextStyle(
+                    color: widget.initial.paymentAccountLabel.isEmpty
+                        ? AppColors.muted
+                        : AppColors.green,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                const Text(
+                  'Only a masked account is shown after saving.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          if (widget.canEdit)
+            OutlinedButton.icon(
+              key: const ValueKey('payroll-edit-payment-account'),
+              onPressed: widget.saving ? null : _openPaymentAccount,
+              icon: const Icon(Icons.edit_outlined),
+              label: Text(
+                widget.initial.paymentAccountLabel.isEmpty
+                    ? 'Add account'
+                    : 'Change',
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _historyArea() => Column(
+    children: [
+      _Section(
+        title: 'Current saved profile',
+        child: _HistoryRecord(
+          status: widget.initial.payrollStatus,
+          effectiveDate: _fields['effectiveDate']!.text.trim(),
+        ),
+      ),
+      const _ProfileNotice(
+        icon: Icons.history_rounded,
+        title: 'Version history',
+        message:
+            'Saved profile versions and compliance-engine calculation records will appear here after the engine integration is enabled.',
+      ),
+      const SizedBox(height: 20),
+    ],
+  );
+
+  Future<void> _openPaymentAccount() async {
+    final value = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (context) => const _PaymentAccountDialog(),
+    );
+    if (value != null) widget.onSavePaymentAccount(value);
+  }
+
   Widget _field(String name, String label, {bool money = false, Key? key}) =>
       TextFormField(
         key: key,
         controller: _fields[name],
+        enabled: widget.canEdit,
         keyboardType: money
             ? const TextInputType.numberWithOptions(decimal: true)
             : TextInputType.text,
         decoration: InputDecoration(labelText: label),
       );
+}
+
+class _ReadinessCheck {
+  const _ReadinessCheck({
+    required this.label,
+    required this.complete,
+    required this.area,
+  });
+
+  final String label;
+  final bool complete;
+  final _PayrollProfileArea area;
+}
+
+class _ProfileAreaSelector extends StatelessWidget {
+  const _ProfileAreaSelector({required this.selected, required this.onChanged});
+
+  final _PayrollProfileArea selected;
+  final ValueChanged<_PayrollProfileArea> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    const items = <(_PayrollProfileArea, String, IconData)>[
+      (
+        _PayrollProfileArea.compensation,
+        'Compensation',
+        Icons.payments_outlined,
+      ),
+      (_PayrollProfileArea.paye, 'PAYE', Icons.receipt_long_outlined),
+      (_PayrollProfileArea.pension, 'Pension', Icons.savings_outlined),
+      (_PayrollProfileArea.payment, 'Payment', Icons.account_balance_outlined),
+      (_PayrollProfileArea.history, 'History', Icons.history_rounded),
+    ];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: items
+          .map(
+            (item) => ChoiceChip(
+              key: ValueKey('payroll-profile-${item.$1.name}'),
+              selected: selected == item.$1,
+              onSelected: (_) => onChanged(item.$1),
+              avatar: Icon(item.$3, size: 18),
+              label: Text(item.$2),
+            ),
+          )
+          .toList(),
+    );
+  }
+}
+
+class _ProfileNotice extends StatelessWidget {
+  const _ProfileNotice({
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: AppColors.greenSoft,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: AppColors.green),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.green,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                message,
+                style: const TextStyle(color: AppColors.muted, height: 1.35),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _TaxTreatmentRow extends StatelessWidget {
+  const _TaxTreatmentRow({
+    required this.label,
+    required this.amount,
+    required this.taxable,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String label;
+  final double amount;
+  final bool taxable;
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF7F9F9),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(fontWeight: FontWeight.w800)),
+              Text(
+                _money(amount),
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        Text(
+          taxable ? 'Taxable' : 'Not taxable',
+          style: TextStyle(
+            color: taxable ? AppColors.green : AppColors.muted,
+            fontWeight: FontWeight.w700,
+            fontSize: 12,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Switch(value: taxable, onChanged: enabled ? onChanged : null),
+      ],
+    ),
+  );
+}
+
+class _ProfileReadiness extends StatelessWidget {
+  const _ProfileReadiness({
+    required this.checks,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  final List<_ReadinessCheck> checks;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final complete = checks.where((item) => item.complete).length;
+    final allComplete = complete == checks.length;
+    final color = allComplete ? AppColors.green : const Color(0xFFD58B24);
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        border: Border.all(color: color.withValues(alpha: .45)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Icon(
+                    allComplete
+                        ? Icons.verified_outlined
+                        : Icons.rule_folder_outlined,
+                    color: color,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Profile readiness',
+                          style: TextStyle(fontWeight: FontWeight.w900),
+                        ),
+                        Text(
+                          '$complete of ${checks.length} checks complete',
+                          style: TextStyle(color: color, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    color: AppColors.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: checks
+                    .map(
+                      (item) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Icon(
+                              item.complete
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                              size: 18,
+                              color: item.complete
+                                  ? AppColors.green
+                                  : AppColors.muted,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text(item.label)),
+                          ],
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoryRecord extends StatelessWidget {
+  const _HistoryRecord({required this.status, required this.effectiveDate});
+
+  final String status;
+  final String effectiveDate;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF7F9F9),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      children: [
+        const Icon(Icons.description_outlined, color: AppColors.green),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Staff payroll profile',
+                style: TextStyle(fontWeight: FontWeight.w900),
+              ),
+              Text(
+                effectiveDate.isEmpty
+                    ? 'No effective date selected'
+                    : 'Effective from $effectiveDate',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        _StatusPill(status),
+      ],
+    ),
+  );
 }
 
 class _PaymentAccountDialog extends StatefulWidget {
@@ -1023,31 +1524,6 @@ class _Section extends StatelessWidget {
   );
 }
 
-class _AllowanceField extends StatelessWidget {
-  const _AllowanceField({
-    required this.field,
-    required this.taxable,
-    required this.onChanged,
-  });
-  final Widget field;
-  final bool taxable;
-  final ValueChanged<bool> onChanged;
-  @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      field,
-      CheckboxListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Taxable', style: TextStyle(fontSize: 13)),
-        value: taxable,
-        onChanged: (value) => onChanged(value ?? false),
-        controlAffinity: ListTileControlAffinity.leading,
-      ),
-    ],
-  );
-}
-
 class _PayrollSummary extends StatelessWidget {
   const _PayrollSummary({required this.estimate});
   final PayrollEstimate estimate;
@@ -1250,16 +1726,21 @@ class _StatusPill extends StatelessWidget {
     final normalized = status.toUpperCase();
     final color = normalized == 'ACTIVE'
         ? AppColors.green
+        : normalized == 'SUSPENDED' || normalized == 'BLOCKED'
+        ? AppColors.red
         : normalized == 'DRAFT'
         ? const Color(0xFFD58B24)
         : AppColors.muted;
-    final label = normalized == 'NOT_CONFIGURED'
-        ? 'Not set'
-        : normalized
-              .toLowerCase()
-              .split('_')
-              .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
-              .join(' ');
+    final label = switch (normalized) {
+      'ACTIVE' => 'Payroll ready',
+      'NOT_CONFIGURED' => 'Needs setup',
+      _ =>
+        normalized
+            .toLowerCase()
+            .split('_')
+            .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+            .join(' '),
+    };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(

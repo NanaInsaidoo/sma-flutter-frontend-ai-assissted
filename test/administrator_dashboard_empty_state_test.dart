@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/dashboard/data/dashboard_repository.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_dashboard_summary.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_workspace_api_client.dart';
@@ -13,6 +16,7 @@ import 'package:school_management_app/src/leave/presentation/leave_management_sc
 import 'package:school_management_app/src/term_review/presentation/bursar_term_closing_screen.dart';
 import 'package:school_management_app/src/term_review/presentation/teacher_term_closing_screen.dart';
 import 'package:school_management_app/src/term_review/presentation/term_review_screen.dart';
+import 'package:school_management_app/src/expenses/presentation/expenses_screen.dart';
 import 'package:school_management_app/src/theme/app_theme.dart';
 
 ApprovalItem _pendingCorrection({required bool approver}) => ApprovalItem(
@@ -33,6 +37,181 @@ ApprovalItem _pendingCorrection({required bool approver}) => ApprovalItem(
 );
 
 void main() {
+  testWidgets(
+    'dashboard opens the selected change discrepancy only for the requester',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      ApprovalItem dispute(int id, {bool returned = false}) =>
+          ApprovalItem.fromJson({
+            'type': 'FINANCE_REQUISITION',
+            'entityId': id,
+            'status': returned
+                ? 'AWAITING_CHANGE_CONFIRMATION'
+                : 'CHANGE_DISPUTED',
+            'detailSections': [
+              {
+                'entries': [
+                  {
+                    'fields': [
+                      {'label': 'Change', 'value': '20.00'},
+                    ],
+                  },
+                ],
+              },
+            ],
+            'title': 'Repairs',
+            'subtitle': 'REQ-$id · SCHOOL_FUNDS',
+          });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: AdministratorDashboard(
+            repository: _EmptyDashboardRepository(),
+            schoolId: 'SCH-001',
+            schoolName: 'Test School',
+            userId: 7,
+            role: 'BURSAR',
+            approvalInboxLoader: () async => ApprovalInbox(
+              pendingMyRequests: 2,
+              pendingMyApproval: 1,
+              myRequests: [
+                dispute(42),
+                dispute(99),
+                dispute(33, returned: true),
+              ],
+              myApprovals: [dispute(55), dispute(77, returned: true)],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('View requisition'), findsNWidgets(2));
+      expect(find.textContaining('REQ-55'), findsNothing);
+      expect(find.textContaining('REQ-33'), findsNothing);
+      expect(
+        find.text('Change returned · REQ-77 · GH¢20 expected · Repairs'),
+        findsOneWidget,
+      );
+      expect(find.text('Confirm change received'), findsOneWidget);
+      final notice = find.byKey(const ValueKey('change-discrepancy-99'));
+      expect(
+        find.descendant(
+          of: notice,
+          matching: find.text('Change discrepancy · REQ-99 · Repairs'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(of: notice, matching: find.text('View requisition')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ExpensesScreen>(find.byType(ExpensesScreen))
+            .initialRequisitionId,
+        99,
+      );
+      expect(find.text('View requisition'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'submission refreshes the badge and the approvals inbox on entry',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var submitted = false;
+      var inboxLoads = 0;
+      final request = ApprovalItem.fromJson({
+        'key': 'STUDENT_ADMISSION:27',
+        'type': 'STUDENT_ADMISSION',
+        'entityId': 27,
+        'title': 'Student review · Test Student',
+        'category': 'Admissions',
+        'status': 'PENDING_REVIEW',
+        'sourcePage': 'admissions',
+      });
+      final admissions = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((httpRequest) async {
+          expect(
+            httpRequest.url.path,
+            endsWith('/students/STU-27/review/complete'),
+          );
+          submitted = true;
+          return http.Response(
+            '{"customStudentId":"STU-27","status":"PENDING_APPROVAL"}',
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: AdministratorDashboard(
+            repository: _EmptyDashboardRepository(),
+            schoolId: 'SCH-001',
+            role: 'ADMINISTRATOR',
+            approvalInboxLoader: () async {
+              inboxLoads++;
+              return ApprovalInbox(
+                pendingMyApproval: 0,
+                pendingMyRequests: submitted ? 1 : 0,
+                myApprovals: const [],
+                myRequests: submitted ? [request] : const [],
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final badge = find.byKey(
+        const ValueKey('requests-approvals-navigation-badge'),
+      );
+      expect(badge, findsNothing);
+      expect(inboxLoads, 1);
+
+      await admissions.completeStudentReview(
+        customSchoolId: 'SCH-001',
+        customStudentId: 'STU-27',
+        financeDraftVersion: 'v1',
+        approverIds: [2],
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: badge, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(inboxLoads, 2);
+
+      await tester.tap(find.text('Requests & Approvals'));
+      await tester.pumpAndSettle();
+      final requests = find.widgetWithText(InkWell, 'My requests');
+      expect(
+        find.descendant(of: requests, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(inboxLoads, 3);
+      await tester.tap(requests);
+      await tester.pumpAndSettle();
+      expect(find.text(request.title), findsOneWidget);
+
+      // A different administrator decides the request while this view is open.
+      submitted = false;
+      await tester.tap(find.text('My approvals'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My requests'));
+      await tester.pumpAndSettle();
+      expect(find.text(request.title), findsNothing);
+      expect(badge, findsNothing);
+    },
+  );
+
   testWidgets('assigned score correction appears in administrator attention', (
     tester,
   ) async {
@@ -580,6 +759,7 @@ void main() {
     expect(find.text('My Leave'), findsOneWidget);
     expect(find.text('School Calendar'), findsOneWidget);
     expect(find.text('Expenses & Petty Cash'), findsOneWidget);
+    expect(find.text('Transactions'), findsOneWidget);
     await tester.tap(find.text('People'));
     await tester.pumpAndSettle();
     expect(find.text('Leave Management'), findsOneWidget);
@@ -915,7 +1095,14 @@ void main() {
       ),
     );
     final hoveredDay = tester.widget(dayCell) as dynamic;
+    final gate = Completer<void>();
+    repository.eventTypesGate = gate.future;
     (hoveredDay.onAddEvent as VoidCallback).call();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Add calendar event'), findsOneWidget);
+    expect(find.bySemanticsLabel('Loading event types'), findsOneWidget);
+    gate.complete();
     await tester.pumpAndSettle();
 
     expect(repository.calendarEventTypeRequests, 1);
@@ -1405,6 +1592,7 @@ class _EmptyDashboardRepository implements DashboardRepository {
   final AttendanceSummary attendance;
   int dashboardRequests = 0;
   int calendarEventTypeRequests = 0;
+  Future<void>? eventTypesGate;
   final List<String> deletedEventIds = [];
 
   @override
@@ -1442,6 +1630,7 @@ class _EmptyDashboardRepository implements DashboardRepository {
   @override
   Future<List<CalendarEventType>> getCalendarEventTypes() async {
     calendarEventTypeRequests += 1;
+    await eventTypesGate;
     return calendarEventTypes;
   }
 

@@ -275,11 +275,31 @@ class StaffApiClient {
     return StaffOnboardingResult.fromJson(_decodeMap(response));
   }
 
-  Future<void> resendStaffInvitation(String invitationToken) async {
-    await _send(
-      'POST',
-      '/api/account-access/invitations/${Uri.encodeComponent(invitationToken)}/resend-code',
+  Future<StaffInvitationDeliveryOptions> invitationDeliveryOptions({
+    required String customSchoolId,
+    String? invitationToken,
+  }) async {
+    final query = invitationToken == null
+        ? ''
+        : '?${Uri(queryParameters: {'invitationToken': invitationToken}).query}';
+    final response = await _send(
+      'GET',
+      '/api/account-access/schools/${Uri.encodeComponent(customSchoolId)}/invitation-delivery-options$query',
     );
+    return StaffInvitationDeliveryOptions.fromJson(_decodeMap(response));
+  }
+
+  Future<StaffInvitationDeliveryResult> resendStaffInvitation({
+    required String customSchoolId,
+    required String invitationToken,
+    required String deliveryChannel,
+  }) async {
+    final response = await _send(
+      'POST',
+      '/api/account-access/schools/${Uri.encodeComponent(customSchoolId)}/invitations/${Uri.encodeComponent(invitationToken)}/resend-code',
+      body: {'deliveryChannel': deliveryChannel},
+    );
+    return StaffInvitationDeliveryResult.fromJson(_decodeMap(response));
   }
 
   Future<void> cancelStaffInvitation({
@@ -479,8 +499,54 @@ class StaffApiClient {
   }) async {
     await _send(
       'POST',
-      '/api/v1/staff-management/$staffId/employment-reference',
+      '/api/v1/staff-management/${Uri.encodeComponent(staffId)}/employment-reference',
       body: body,
+    );
+  }
+
+  Future<void> saveOnboardingEmploymentReferences({
+    required String staffId,
+    required List<Map<String, dynamic>> references,
+  }) async {
+    if (references.isEmpty) return;
+    await _send(
+      'POST',
+      '/api/v1/staff-management/${Uri.encodeComponent(staffId)}/employment-reference/batch',
+      body: {'references': references},
+    );
+  }
+
+  Future<List<StaffEmploymentReference>> getEmploymentReferences({
+    required String staffId,
+  }) async {
+    final response = await _send(
+      'GET',
+      '/api/v1/staff-management/${Uri.encodeComponent(staffId)}/employment-reference',
+    );
+    return _decodeList(
+      response,
+    ).map(StaffEmploymentReference.fromJson).toList();
+  }
+
+  Future<void> updateEmploymentReference({
+    required String staffId,
+    required String referenceId,
+    required Map<String, dynamic> body,
+  }) async {
+    await _send(
+      'PUT',
+      '/api/v1/staff-management/${Uri.encodeComponent(staffId)}/employment-reference/${Uri.encodeComponent(referenceId)}',
+      body: body,
+    );
+  }
+
+  Future<void> deleteEmploymentReference({
+    required String staffId,
+    required String referenceId,
+  }) async {
+    await _send(
+      'DELETE',
+      '/api/v1/staff-management/${Uri.encodeComponent(staffId)}/employment-reference/${Uri.encodeComponent(referenceId)}',
     );
   }
 
@@ -833,6 +899,47 @@ class StaffResumeRecord {
   }
 }
 
+class StaffEmploymentReference {
+  const StaffEmploymentReference({
+    required this.id,
+    required this.name,
+    required this.jobTitle,
+    required this.organization,
+    required this.phone,
+    required this.email,
+    required this.relationship,
+    required this.durationKnown,
+    required this.canBeContacted,
+  });
+
+  final String id;
+  final String name;
+  final String jobTitle;
+  final String organization;
+  final String phone;
+  final String email;
+  final String relationship;
+  final String durationKnown;
+  final bool? canBeContacted;
+
+  factory StaffEmploymentReference.fromJson(dynamic value) {
+    final json = value is Map<String, dynamic> ? value : <String, dynamic>{};
+    String text(String key) => '${json[key] ?? ''}'.trim();
+    final contact = json['canBeContacted'];
+    return StaffEmploymentReference(
+      id: text('id'),
+      name: text('referenceName'),
+      jobTitle: text('referenceJobTitle'),
+      organization: text('referenceOrganization'),
+      phone: text('referencePhoneNumber'),
+      email: text('referenceEmail'),
+      relationship: text('relationshipToApplicant'),
+      durationKnown: text('durationKnown'),
+      canBeContacted: contact is bool ? contact : null,
+    );
+  }
+}
+
 class StaffFinanceRecord {
   const StaffFinanceRecord({
     required this.basicPay,
@@ -918,18 +1025,69 @@ class CreatedSchoolUser {
   }
 }
 
+class StaffInvitationDeliveryOptions {
+  const StaffInvitationDeliveryOptions({
+    required this.smsAvailable,
+    this.phoneNumber = '',
+    this.email = '',
+    this.dateOfBirthAvailable = false,
+    this.smsRoutedToTestEmail = false,
+    this.smsUnavailableReason,
+  });
+
+  final bool smsAvailable;
+  final String phoneNumber;
+  final String email;
+  final bool dateOfBirthAvailable;
+  final bool smsRoutedToTestEmail;
+  final String? smsUnavailableReason;
+
+  factory StaffInvitationDeliveryOptions.fromJson(Map<String, dynamic> json) =>
+      StaffInvitationDeliveryOptions(
+        smsAvailable: json['smsAvailable'] == true,
+        phoneNumber: (json['phoneNumber'] ?? '').toString(),
+        email: (json['email'] ?? '').toString(),
+        dateOfBirthAvailable: json['dateOfBirthAvailable'] == true,
+        smsRoutedToTestEmail: json['smsRoutedToTestEmail'] == true,
+        smsUnavailableReason: json['smsUnavailableReason'] as String?,
+      );
+}
+
+class StaffInvitationDeliveryResult {
+  const StaffInvitationDeliveryResult({
+    required this.deliveryStatus,
+    required this.deliveryChannel,
+    required this.maskedDestination,
+  });
+
+  final String deliveryStatus;
+  final String deliveryChannel;
+  final String maskedDestination;
+
+  bool get sent => deliveryStatus.toUpperCase() == 'SENT';
+
+  factory StaffInvitationDeliveryResult.fromJson(Map<String, dynamic> json) =>
+      StaffInvitationDeliveryResult(
+        deliveryStatus: (json['deliveryStatus'] ?? 'NOT_SENT').toString(),
+        deliveryChannel: (json['deliveryChannel'] ?? '').toString(),
+        maskedDestination: (json['maskedDestination'] ?? '').toString(),
+      );
+}
+
 class StaffOnboardingResult {
   const StaffOnboardingResult({
     required this.staffId,
     required this.invitationToken,
     required this.invitationStatus,
     required this.invitationMaskedPhone,
+    this.invitationDeliveryStatus = 'NOT_SENT',
   });
 
   final String staffId;
   final String invitationToken;
   final String invitationStatus;
   final String invitationMaskedPhone;
+  final String invitationDeliveryStatus;
 
   factory StaffOnboardingResult.fromJson(Map<String, dynamic> json) {
     final data = json['data'];
@@ -941,6 +1099,8 @@ class StaffOnboardingResult {
       invitationToken: (source['invitationToken'] ?? '').toString(),
       invitationStatus: (source['invitationStatus'] ?? '').toString(),
       invitationMaskedPhone: (source['invitationMaskedPhone'] ?? '').toString(),
+      invitationDeliveryStatus:
+          (source['invitationDeliveryStatus'] ?? 'NOT_SENT').toString(),
     );
   }
 }

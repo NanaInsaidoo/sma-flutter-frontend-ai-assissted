@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:school_management_app/src/reports/domain/data_export_models.dart';
 import 'package:school_management_app/src/reports/domain/management_report_models.dart';
+import 'package:school_management_app/src/reports/presentation/data_exports_panel.dart';
 import 'package:school_management_app/src/reports/presentation/reports_library_screen.dart';
 import 'package:school_management_app/src/theme/app_theme.dart';
 
-class _FakeReports implements ManagementReportRepository {
+class _FakeReports implements ManagementReportRepository, DataExportRepository {
   final downloads = <String>[];
+  final dataExportRequests = <DataExportRequest>[];
+  final dataExportDownloads = <int>[];
+  List<DataExportHistoryItem> exports = [];
   @override
   Future<List<int>> downloadPdf(
     String schoolId,
@@ -96,6 +101,121 @@ class _FakeReports implements ManagementReportRepository {
       notes: const [],
     ),
   ];
+
+  @override
+  Future<DataExportOptions> dataExportOptions(String schoolId) async =>
+      DataExportOptions(
+        datasets: const [
+          DataExportDataset(
+            code: 'FEES_PAYMENTS',
+            label: 'Fees and payments',
+            description: 'Obligations, receipts and allocations',
+            exports: [
+              DataExportFile(
+                code: 'fee-payments.csv',
+                fileName: 'fee-payments.csv',
+                label: 'Fee-payment receipts',
+                description: 'One row for every payment received.',
+                fields: ['receipt_number', 'payment_date', 'amount'],
+              ),
+            ],
+          ),
+          DataExportDataset(
+            code: 'STUDENT_ATTENDANCE',
+            label: 'Student attendance',
+            description: 'One row per recorded mark',
+            exports: [
+              DataExportFile(
+                code: 'student-attendance-marks.csv',
+                fileName: 'student-attendance-marks.csv',
+                label: 'Daily student attendance',
+                description: 'One student attendance mark for one date.',
+                fields: ['student_id', 'attendance_date', 'status'],
+              ),
+            ],
+          ),
+        ],
+        terms: [
+          DataExportTerm(
+            id: 2,
+            academicYear: '2026-2027',
+            term: 'Second Term',
+            status: 'ACTIVE',
+            current: true,
+            startDate: DateTime(2026, 12, 12),
+            endDate: DateTime(2027, 4, 30),
+          ),
+          DataExportTerm(
+            id: 1,
+            academicYear: '2026-2027',
+            term: 'First Term',
+            status: 'CLOSED',
+            current: false,
+            startDate: DateTime(2026, 8, 25),
+            endDate: DateTime(2026, 12, 11),
+          ),
+        ],
+        classes: const [DataExportOptionItem(id: 7, name: 'JHS 2 - Section 1')],
+        paymentMethods: const [
+          DataExportOptionItem(id: 3, name: 'Mobile Money'),
+        ],
+        statusOptions: const ['COMPLETED', 'PENDING'],
+        canIncludeIdentities: true,
+        maximumRows: 250000,
+      );
+
+  @override
+  Future<List<DataExportHistoryItem>> dataExportHistory(
+    String schoolId,
+  ) async => exports;
+
+  @override
+  Future<DataExportPreview> previewDataExport(
+    String schoolId,
+    DataExportRequest request,
+  ) async {
+    dataExportRequests.add(request);
+    return const DataExportPreview(
+      totalRecords: 42,
+      files: {'fee-payments.csv': 30, 'payment-allocations.csv': 12},
+      overLimit: false,
+      period: '2026-12-12 to 2027-04-30',
+    );
+  }
+
+  @override
+  Future<DataExportDownload> createDataExport(
+    String schoolId,
+    DataExportRequest request,
+  ) async {
+    dataExportRequests.add(request);
+    exports = [
+      DataExportHistoryItem(
+        id: 9,
+        fileName: 'fee-payments-20261015.csv',
+        datasets: request.datasets,
+        rowCount: 42,
+        anonymized: request.anonymized,
+        generatedBy: 'Nana Boateng',
+        generatedAt: DateTime(2026, 10, 15),
+      ),
+    ];
+    return const DataExportDownload(
+      fileName: 'fee-payments-20261015.csv',
+      bytes: [105, 100, 44, 97, 109, 111, 117, 110, 116],
+    );
+  }
+
+  @override
+  Future<DataExportDownload> downloadDataExport(
+    String schoolId,
+    int exportId,
+    String fileName,
+  ) async {
+    dataExportDownloads.add(exportId);
+    return DataExportDownload(fileName: fileName, bytes: const [80, 75, 3, 4]);
+  }
+
   static ManagementReport _report(
     String type,
     String title, {
@@ -133,6 +253,7 @@ void main() {
           currentTerm: 'Second Term',
           viewerRole: role,
           repository: reports,
+          dataExportRepository: reports,
         ),
       ),
     );
@@ -194,6 +315,202 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(reports.downloads, contains('SMA-001:1:HEADMASTER'));
+  });
+
+  testWidgets('downloads one specific CSV directly', (tester) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('data-exports-panel')), findsOneWidget);
+    expect(
+      find.text('Download recorded data for further analysis'),
+      findsOneWidget,
+    );
+
+    final feesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(feesArea);
+    await tester.tap(feesArea);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(reports.dataExportRequests.single.termIds, [2]);
+    expect(reports.dataExportRequests.single.allAvailable, isFalse);
+    expect(reports.dataExportRequests.single.datasets, ['FEES_PAYMENTS']);
+    expect(reports.dataExportRequests.single.exportFile, 'fee-payments.csv');
+    expect(reports.dataExportRequests.single.classIds, isEmpty);
+    expect(reports.dataExportRequests.single.statuses, isEmpty);
+    expect(reports.dataExportRequests.single.anonymized, isFalse);
+    expect(find.text('Names and personal details'), findsNothing);
+    expect(find.text('Check records'), findsNothing);
+    expect(find.text('Recent CSV downloads'), findsNothing);
+  });
+
+  testWidgets('uses the selected period for a direct CSV download', (
+    tester,
+  ) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('data-export-term-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('First Term').last);
+    await tester.pumpAndSettle();
+    final mobileFeesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(mobileFeesArea);
+    await tester.tap(mobileFeesArea);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.termIds, [1]);
+  });
+
+  testWidgets('accepts typed dates for a direct CSV download', (tester) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('data-export-term-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom date range').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('data-export-start-date')),
+      '01/10/2026',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('data-export-end-date')),
+      '31/10/2026',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.startDate, DateTime(2026, 10, 1));
+    expect(reports.dataExportRequests.single.endDate, DateTime(2026, 10, 31));
+  });
+
+  testWidgets('searches CSV downloads across all categories', (tester) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Data exports'));
+    await tester.pumpAndSettle();
+
+    final search = find.byKey(const ValueKey('data-export-search'));
+    await tester.ensureVisible(search);
+    await tester.enterText(search, 'attendance');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('data-export-search-results')),
+      findsOneWidget,
+    );
+    expect(find.text('Daily student attendance'), findsOneWidget);
+    expect(find.text('Fee-payment receipts'), findsNothing);
+
+    await tester.ensureVisible(
+      find.byKey(
+        const ValueKey('select-data-export-student-attendance-marks.csv'),
+      ),
+    );
+    await tester.tap(
+      find.byKey(
+        const ValueKey('select-data-export-student-attendance-marks.csv'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(reports.dataExportRequests.single.datasets, ['STUDENT_ATTENDANCE']);
+    expect(find.text('Close'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('clear-data-export-filters')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('data-export-search-results')),
+      findsNothing,
+    );
+    expect(find.text('Fee-payment receipts'), findsOneWidget);
+  });
+
+  testWidgets('teachers do not see the school-wide raw data export workspace', (
+    tester,
+  ) async {
+    size(tester);
+    await tester.pumpWidget(buildScreen(role: 'CLASS_TEACHER'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Data exports'), findsNothing);
+    expect(find.byKey(const ValueKey('data-exports-panel')), findsNothing);
+  });
+
+  testWidgets('direct raw data exports remain usable on a phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    reports = _FakeReports();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: DataExportsPanel(schoolId: 'SMA-001', repository: reports),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final mobileFeesArea = find.byKey(
+      const ValueKey('data-export-area-FEES_PAYMENTS'),
+    );
+    await tester.ensureVisible(mobileFeesArea);
+    await tester.tap(mobileFeesArea);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+    );
+    expect(
+      find.byKey(const ValueKey('data-export-filter-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('select-data-export-fee-payments.csv')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   final roleCases =

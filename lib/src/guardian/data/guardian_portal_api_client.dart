@@ -23,6 +23,22 @@ class GuardianPortalApiClient {
         _map(_decode(await _send('/api/v1/guardian-portal/me'))),
       );
 
+  Future<List<GuardianFeeNotification>> feeNotifications() async => _list(
+    _decode(await _send('/api/v1/guardian-portal/fee-notifications')),
+  ).map((item) => GuardianFeeNotification.fromJson(_map(item))).toList();
+
+  Future<GuardianFeeNotification> markFeeNotificationRead(int id) async =>
+      GuardianFeeNotification.fromJson(
+        _map(
+          _decode(
+            await _send(
+              '/api/v1/guardian-portal/fee-notifications/$id/read',
+              method: 'POST',
+            ),
+          ),
+        ),
+      );
+
   Future<GuardianFeeDetail> fees(
     String studentId,
   ) async => GuardianFeeDetail.fromJson(

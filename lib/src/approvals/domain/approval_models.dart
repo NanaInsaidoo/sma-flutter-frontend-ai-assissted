@@ -1,3 +1,29 @@
+class ApprovalHistory {
+  const ApprovalHistory({
+    required this.items,
+    required this.terms,
+    this.currentTermId,
+  });
+
+  final List<ApprovalItem> items;
+  final Map<String, String> terms;
+  final String? currentTermId;
+
+  factory ApprovalHistory.fromJson(
+    Map<String, dynamic> json,
+  ) => ApprovalHistory(
+    items: (json['items'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => ApprovalItem.fromJson(Map<String, dynamic>.from(item)))
+        .toList(),
+    terms: {
+      for (final term in (json['terms'] as List? ?? const []).whereType<Map>())
+        if (term['id'] != null) '${term['id']}': '${term['label'] ?? 'Term'}',
+    },
+    currentTermId: json['currentTermId']?.toString(),
+  );
+}
+
 class ApprovalInbox {
   const ApprovalInbox({
     required this.pendingMyApproval,
@@ -68,10 +94,14 @@ class ApprovalItem {
     this.academicPeriod = '',
     this.version,
     this.stateToken = '',
+    this.stockHandoverQuantity,
     this.detailSections = const [],
+    this.accountFiles = const [],
     required this.canApprove,
     required this.canReject,
     required this.canWithdraw,
+    this.canChangeApprover = false,
+    this.assignedApproverId,
     required this.sourcePage,
     this.customStudentId = '',
     this.customGuardianId = '',
@@ -100,10 +130,14 @@ class ApprovalItem {
   final String academicPeriod;
   final int? version;
   final String stateToken;
+  final int? stockHandoverQuantity;
   final List<ApprovalDetailSection> detailSections;
+  final List<Map<String, dynamic>> accountFiles;
   final bool canApprove;
   final bool canReject;
   final bool canWithdraw;
+  final bool canChangeApprover;
+  final int? assignedApproverId;
   final String sourcePage;
   final String customStudentId;
   final String customGuardianId;
@@ -112,16 +146,46 @@ class ApprovalItem {
   final int? academicYearId;
   final bool reportWasPublished;
 
+  String get linkedStudentId {
+    final id = customStudentId.trim();
+    if (id.isNotEmpty) return id;
+
+    for (final section in detailSections) {
+      for (final entry in section.entries) {
+        final studentId = entry.fieldValue('Student ID')?.trim() ?? '';
+        if (studentId.isNotEmpty) return studentId;
+      }
+    }
+
+    // Student record change requests created by older API versions used the
+    // subtitle for the student ID.
+    return type == 'STUDENT_RECORD_CHANGE' ? subtitle.trim() : '';
+  }
+
+  bool get isAdmissionReview {
+    final normalizedType = type.trim().toUpperCase();
+    return normalizedType == 'GUARDIAN_ADMISSION' ||
+        normalizedType == 'STUDENT_ADMISSION' ||
+        sourcePage.trim().toLowerCase() == 'admissions';
+  }
+
   bool get pending =>
       status == 'PENDING' ||
+      status == 'PENDING_REVIEW' ||
       status == 'PENDING_APPROVAL' ||
       status == 'PENDING_ACCEPTANCE' ||
+      status == 'PENDING_RECEIPT' ||
       status == 'AWAITING_SELLER_ACK' ||
       status == 'PENDING_RESOLUTION' ||
       status == 'DISPUTED' ||
       status == 'PENDING_DISBURSEMENT' ||
       status == 'AWAITING_RECIPIENT_CONFIRMATION' ||
       status == 'PENDING_CORRECTION' ||
+      status == 'AWAITING_SPEND_RECORD' ||
+      status == 'CHANGE_DUE' ||
+      status == 'CHANGE_DISPUTED' ||
+      status == 'AWAITING_CHANGE_CONFIRMATION' ||
+      status == 'REFUND_PENDING' ||
       status == 'APPROVED_REGENERATION_REQUIRED' ||
       status == 'REGENERATION_IN_PROGRESS' ||
       status == 'REGENERATION_FAILED' ||
@@ -173,6 +237,9 @@ class ApprovalItem {
       academicPeriod: text('academicPeriod'),
       version: (json['version'] as num?)?.toInt(),
       stateToken: text('stateToken'),
+      stockHandoverQuantity: (json['stockHandoverQuantity'] as num?)?.toInt(),
+      accountFiles: (json['accountFiles'] as List? ?? const [])
+          .cast<Map<String, dynamic>>(),
       detailSections: (json['detailSections'] as List? ?? const [])
           .whereType<Map>()
           .map(
@@ -184,6 +251,8 @@ class ApprovalItem {
       canApprove: json['canApprove'] == true,
       canReject: json['canReject'] == true,
       canWithdraw: json['canWithdraw'] == true,
+      canChangeApprover: json['canChangeApprover'] == true,
+      assignedApproverId: (json['assignedApproverId'] as num?)?.toInt(),
       sourcePage: text('sourcePage'),
       customStudentId: text('customStudentId'),
       customGuardianId: text('customGuardianId'),
@@ -231,6 +300,14 @@ class ApprovalDetailEntry {
   final String title;
   final String subtitle;
   final List<ApprovalDetailField> fields;
+
+  String? fieldValue(String label) {
+    final name = label.toLowerCase();
+    for (final field in fields) {
+      if (field.label.toLowerCase() == name) return field.value;
+    }
+    return null;
+  }
 
   factory ApprovalDetailEntry.fromJson(
     Map<String, dynamic> json,

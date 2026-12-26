@@ -61,7 +61,8 @@ test('loads every finance workspace from the live backend', async ({ page }) => 
   await page.getByText('Petty Cash', { exact: true }).click();
   await expect(page.getByText('Float & expenses', { exact: true })).toBeVisible();
   await expect(page.getByText('Reconciliations', { exact: true })).toBeVisible();
-  await expect(page.getByText('Financial follow-ups', { exact: true })).toBeVisible();
+  await page.getByText('Financial follow-ups', { exact: true }).click();
+  await expect(page.getByText('Follow-up register', { exact: true })).toBeVisible();
 
   await page.getByText('Approvals', { exact: true }).click();
   await expect(page.getByText(/approval/i).first()).toBeVisible();

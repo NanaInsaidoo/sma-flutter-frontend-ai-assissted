@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../common/display_formatters.dart';
+import '../../common/active_view_refresh.dart';
+import '../../common/approver_picker.dart';
 import '../../theme/app_theme.dart';
 import '../data/fee_api_client.dart';
 import '../domain/fee_models.dart';
@@ -154,6 +155,7 @@ class _FeeStructureWorkflowContentState
   bool _loading = true;
   bool _acting = false;
   Object? _error;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -170,17 +172,24 @@ class _FeeStructureWorkflowContentState
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool background = false}) async {
     if (!widget.catalogueOnly && widget.termId <= 0) return;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (background && (_loading || _acting)) return;
+    final generation = ++_loadGeneration;
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       if (widget.catalogueOnly) {
         final items = await widget.api.getFeeMasterItems(widget.customSchoolId);
-        if (!mounted) return;
-        setState(() => _masterItems = items);
+        if (!mounted || generation != _loadGeneration) return;
+        setState(() {
+          _masterItems = items;
+          _error = null;
+        });
         return;
       }
       final results = await Future.wait([
@@ -196,7 +205,7 @@ class _FeeStructureWorkflowContentState
           academicTermId: widget.termId,
         ),
       ]);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _streams = (results[0] as List<FeeStreamOption>)
             .where((stream) => stream.active)
@@ -205,16 +214,28 @@ class _FeeStructureWorkflowContentState
         _masterItems = results[2] as List<FeeMasterItem>;
         _approvers = results[3] as List<FeeApprover>;
         _summary = results[4] as FeeWorkflowSummary;
+        _error = null;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _loadGeneration && !background) {
+        setState(() => _error = error);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    return ActiveViewRefresh(
+      onRefresh: () => _load(background: true),
+      child: _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_loading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 96),
@@ -529,40 +550,39 @@ class _FeeStructureWorkflowContentState
             ),
             SizedBox(
               width: compact ? 135 : 180,
-              child: structure == null
-                  ? const _StatusChip(status: 'NOT_CONFIGURED')
-                  : Wrap(
-                      spacing: 6,
-                      runSpacing: 5,
-                      children: [
-                        _StatusChip(status: structure.status),
-                        if (structure.hasPublishedVersion &&
-                            structure.status.toUpperCase() != 'PUBLISHED')
-                          Tooltip(
-                            message: structure.revisionReason.isEmpty
-                                ? 'The currently published fees remain active until this revision is published.'
-                                : structure.revisionReason,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.amber.withValues(alpha: .12),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: const Text(
-                                'Modified',
-                                style: TextStyle(
-                                  color: AppColors.amber,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                            ),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 5,
+                children: [
+                  _StatusChip(status: structure?.status ?? 'NOT_CONFIGURED'),
+                  if (structure != null &&
+                      structure.hasPublishedVersion &&
+                      structureStatus != 'PUBLISHED')
+                    Tooltip(
+                      message: structure.revisionReason.isEmpty
+                          ? 'The currently published fees remain active until this revision is published.'
+                          : structure.revisionReason,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.amber.withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Modified',
+                          style: TextStyle(
+                            color: AppColors.amber,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
                           ),
-                      ],
+                        ),
+                      ),
                     ),
+                ],
+              ),
             ),
             const SizedBox(width: 8),
             const SizedBox(
@@ -863,6 +883,7 @@ class _FeeStructureWorkflowContentState
   ) async {
     var currentStructure = structure;
     var editing = false;
+    var approving = false;
     final saved = await _showRightDrawer<bool>(
       barrierLabel: 'Close stream fee details',
       builder: (panelContext) => StatefulBuilder(
@@ -885,6 +906,29 @@ class _FeeStructureWorkflowContentState
             panelContext,
             stream,
             currentStructure,
+            onApprove: approving || currentStructure == null
+                ? null
+                : () async {
+                    final reviewed = currentStructure!;
+                    setPanelState(() => approving = true);
+                    try {
+                      await _run(() async {
+                        final approved = await widget.api.approveFeeStructure(
+                          customSchoolId: widget.customSchoolId,
+                          structureId: reviewed.structureId,
+                          expectedUpdatedAt: reviewed.updatedAt,
+                        );
+                        if (panelContext.mounted) {
+                          setPanelState(() => currentStructure = approved);
+                        }
+                        return approved;
+                      }, 'Fee structure approved.');
+                    } finally {
+                      if (panelContext.mounted) {
+                        setPanelState(() => approving = false);
+                      }
+                    }
+                  },
             onWithdraw: currentStructure == null
                 ? null
                 : () async {
@@ -930,6 +974,7 @@ class _FeeStructureWorkflowContentState
     BuildContext panelContext,
     FeeStreamOption stream,
     FeeClassStructure? structure, {
+    VoidCallback? onApprove,
     VoidCallback? onWithdraw,
   }) {
     final screenWidth = MediaQuery.sizeOf(panelContext).width;
@@ -944,16 +989,34 @@ class _FeeStructureWorkflowContentState
     final publishedItems = structure == null
         ? const <FeeStructureItem>[]
         : _publishedFeeItems(structure);
-    final changes = structure == null
-        ? const <_FeeRevisionChange>[]
-        : _feeRevisionChanges(structure);
-    final isPublished = structure?.status.toUpperCase() == 'PUBLISHED';
+    final status = structure?.status.toUpperCase() ?? 'NOT_CONFIGURED';
+    final isPublished = status == 'PUBLISHED';
+    final isRevision = !isPublished && structure?.hasPublishedVersion == true;
+    final showActionsInFooter =
+        status == 'PENDING_APPROVAL' || status == 'APPROVED';
+    final revisionReason = structure?.revisionReason.trim() ?? '';
+    final gradeName = stream.gradeName.toLowerCase();
+    final streamName = stream.name.toLowerCase();
+    final streamLabel =
+        gradeName.isEmpty ||
+            streamName == gradeName ||
+            streamName.startsWith('$gradeName ')
+        ? stream.name
+        : '${stream.gradeName} · ${stream.name}';
+    final total = widget.money(structure?.totalPerTerm ?? 0);
+    final publishedTotal = isRevision && publishedItems.isNotEmpty
+        ? widget.money(publishedItems.fold(0, (sum, item) => sum + item.amount))
+        : total;
     final panelActions = _structurePanelActions(
       panelContext,
       stream,
       structure,
+      onApprove: onApprove,
       onWithdraw: onWithdraw,
     );
+    final sectionActions = showActionsInFooter
+        ? const <Widget>[]
+        : panelActions;
     return Align(
       alignment: Alignment.centerRight,
       child: Material(
@@ -971,11 +1034,11 @@ class _FeeStructureWorkflowContentState
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            const Text(
                               'Stream Fees',
                               style: TextStyle(
                                 color: AppColors.text,
@@ -983,13 +1046,29 @@ class _FeeStructureWorkflowContentState
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
-                            SizedBox(height: 3),
+                            const SizedBox(height: 5),
                             Text(
-                              'Review the structure and choose an action',
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 13,
+                              streamLabel,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
                               ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 10,
+                              runSpacing: 5,
+                              children: [
+                                _StatusChip(status: status),
+                                if (stream.studentCount > 0)
+                                  Text(
+                                    '${stream.studentCount} student${stream.studentCount == 1 ? '' : 's'}',
+                                    style: const TextStyle(
+                                      color: AppColors.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
                         ),
@@ -1009,94 +1088,52 @@ class _FeeStructureWorkflowContentState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: AppColors.green.withValues(alpha: .09),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'CLASS & STREAM',
-                                style: TextStyle(
-                                  color: AppColors.muted,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: .5,
-                                ),
-                              ),
-                              const SizedBox(height: 5),
-                              Text(
-                                '${stream.gradeName} · ${stream.name}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  _StatusChip(
-                                    status:
-                                        structure?.status ?? 'NOT_CONFIGURED',
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    '${stream.studentCount} student${stream.studentCount == 1 ? '' : 's'}',
-                                    style: const TextStyle(
-                                      color: AppColors.muted,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 26),
-                        if (publishedItems.isNotEmpty) ...[
+                        if (isRevision)
+                          _feeChangesSection(
+                            _feeRevisionChanges(structure!),
+                            actions: sectionActions,
+                          )
+                        else
                           _feeItemsSection(
-                            key: const Key('published-fees-section'),
-                            title: 'CURRENTLY PUBLISHED FEES',
-                            subtitle:
-                                'These charges remain active on student accounts.',
-                            items: publishedItems,
-                            actions: isPublished ? panelActions : const [],
+                            key: Key(
+                              isPublished
+                                  ? 'published-fees-section'
+                                  : 'working-fees-section',
+                            ),
+                            title: switch (status) {
+                              'PUBLISHED' => 'Published fees',
+                              'DRAFT' || 'REJECTED' => 'Draft fees',
+                              _ => 'Proposed fees',
+                            },
+                            items: isPublished && publishedItems.isNotEmpty
+                                ? publishedItems
+                                : feeItems,
+                            actions: sectionActions,
                           ),
-                          if (!isPublished) const SizedBox(height: 22),
-                        ],
-                        if (!isPublished || publishedItems.isEmpty)
-                          structure == null || !structure.hasPublishedVersion
-                              ? _feeItemsSection(
-                                  key: const Key('working-fees-section'),
-                                  title:
-                                      structure?.status.toUpperCase() == 'DRAFT'
-                                      ? 'DRAFT FEES'
-                                      : 'FEES IN THIS REQUEST',
-                                  subtitle:
-                                      'These fees are not active until approval and publication are complete.',
-                                  items: feeItems,
-                                  actions: panelActions,
-                                )
-                              : _feeChangesSection(
-                                  changes,
-                                  actions: panelActions,
-                                ),
-                        if (structure?.revisionReason.isNotEmpty == true) ...[
-                          const SizedBox(height: 18),
+                        if (revisionReason.isNotEmpty) ...[
+                          const SizedBox(height: 14),
                           const Text(
-                            'REVISION REASON',
+                            'Reason for change',
                             style: TextStyle(
                               color: AppColors.muted,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: .5,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Text(structure!.revisionReason),
+                          const SizedBox(height: 4),
+                          Text(revisionReason),
+                        ],
+                        if (isRevision && publishedItems.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          ExpansionTile(
+                            key: const Key('published-fees-section'),
+                            tilePadding: EdgeInsets.zero,
+                            title: const Text(
+                              'View published fees',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            children: publishedItems.map(_feeItemCard).toList(),
+                          ),
                         ],
                       ],
                     ),
@@ -1107,27 +1144,50 @@ class _FeeStructureWorkflowContentState
                   decoration: const BoxDecoration(
                     border: Border(top: BorderSide(color: AppColors.border)),
                   ),
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Expanded(
-                        child: Text(
-                          'Total per term',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontWeight: FontWeight.w800,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isPublished
+                                  ? 'Total per term'
+                                  : 'Proposed total per term',
+                              style: const TextStyle(
+                                color: AppColors.muted,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: Text(
+                                publishedTotal == total
+                                    ? total
+                                    : '$publishedTotal → $total',
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                  color: AppColors.green,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        structure == null
-                            ? widget.money(0)
-                            : widget.money(structure.totalPerTerm),
-                        style: const TextStyle(
-                          color: AppColors.green,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
+                      if (showActionsInFooter && panelActions.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          runSpacing: 8,
+                          spacing: 8,
+                          children: panelActions,
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -1142,7 +1202,6 @@ class _FeeStructureWorkflowContentState
   Widget _feeItemsSection({
     Key? key,
     required String title,
-    required String subtitle,
     required List<FeeStructureItem> items,
     List<Widget> actions = const [],
   }) {
@@ -1158,33 +1217,7 @@ class _FeeStructureWorkflowContentState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: .5,
-                  ),
-                ),
-              ),
-              Text(
-                '${items.length}',
-                style: const TextStyle(
-                  color: AppColors.muted,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            subtitle,
-            style: const TextStyle(color: AppColors.muted, fontSize: 12),
-          ),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
           if (actions.isNotEmpty) ...[
             const SizedBox(height: 12),
             Wrap(spacing: 9, runSpacing: 9, children: actions),
@@ -1206,59 +1239,27 @@ class _FeeStructureWorkflowContentState
     List<_FeeRevisionChange> changes, {
     List<Widget> actions = const [],
   }) {
-    return Container(
+    return Column(
       key: const Key('working-fees-section'),
-      width: double.infinity,
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: AppColors.amber.withValues(alpha: .045),
-        border: Border.all(color: AppColors.amber.withValues(alpha: .35)),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'CHANGES IN PROGRESS',
-                  style: TextStyle(
-                    color: AppColors.amber,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: .5,
-                  ),
-                ),
-              ),
-              Text(
-                '${changes.length}',
-                style: const TextStyle(
-                  color: AppColors.amber,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Proposed changes',
+          style: TextStyle(fontWeight: FontWeight.w900),
+        ),
+        const SizedBox(height: 8),
+        if (changes.isEmpty)
           const Text(
-            'These proposed changes are not active on student accounts yet.',
-            style: TextStyle(color: AppColors.muted, fontSize: 12),
-          ),
-          if (actions.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(spacing: 9, runSpacing: 9, children: actions),
-          ],
-          const SizedBox(height: 12),
-          if (changes.isEmpty)
-            const Text(
-              'No differences from the published fee structure.',
-              style: TextStyle(color: AppColors.muted),
-            )
-          else
-            ...changes.map(_feeChangeCard),
+            'No differences from the published fees.',
+            style: TextStyle(color: AppColors.muted),
+          )
+        else
+          ...changes.map(_feeChangeCard),
+        if (actions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 9, runSpacing: 9, children: actions),
         ],
-      ),
+      ],
     );
   }
 
@@ -1337,6 +1338,29 @@ class _FeeStructureWorkflowContentState
 
   Widget _feeChangeCard(_FeeRevisionChange change) {
     final item = change.displayItem;
+    final previous = change.previous;
+    final amountChanged =
+        change.current != null &&
+        previous != null &&
+        item.amount != previous.amount;
+    final amount = widget.money(item.amount);
+    final dueDate = item.dueDate;
+    final details = <String>[
+      if (change.current != null) ...[
+        if (previous != null && item.feeName != previous.feeName)
+          'Previously ${previous.feeName}',
+        if (previous != null && item.category != previous.category)
+          item.category.isEmpty
+              ? 'Category removed'
+              : 'Category changed to ${item.category}',
+        if (!_sameDay(dueDate, previous?.dueDate))
+          dueDate == null
+              ? 'Due date removed'
+              : 'Due ${MaterialLocalizations.of(context).formatCompactDate(dueDate)}',
+        if (previous != null && item.description != previous.description)
+          item.description.isEmpty ? 'Description removed' : item.description,
+      ],
+    ];
     final (label, color) = switch (change.kind) {
       _FeeRevisionKind.added => ('NEW FEE', AppColors.blue),
       _FeeRevisionKind.modified => ('MODIFIED', AppColors.amber),
@@ -1351,57 +1375,52 @@ class _FeeStructureWorkflowContentState
         border: Border.all(color: color.withValues(alpha: .35)),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Column(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
                   item.feeName,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w900,
-                    decoration: change.kind == _FeeRevisionKind.removed
-                        ? TextDecoration.lineThrough
-                        : null,
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+                if (!amountChanged) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: .10),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
+                ],
+                for (final detail in details)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      detail,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 7),
-          if (change.kind == _FeeRevisionKind.modified)
-            Text(
-              '${widget.money(change.previous!.amount)}  →  ${widget.money(change.current!.amount)}',
-              style: const TextStyle(fontWeight: FontWeight.w900),
-            )
-          else
-            Text(
-              widget.money(item.amount),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              amountChanged
+                  ? '${widget.money(previous.amount)} → $amount'
+                  : amount,
+              textAlign: TextAlign.end,
               style: const TextStyle(fontWeight: FontWeight.w900),
             ),
-          if (item.category.trim().isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              item.category,
-              style: const TextStyle(color: AppColors.muted, fontSize: 12),
-            ),
-          ],
+          ),
         ],
       ),
     );
@@ -1411,6 +1430,7 @@ class _FeeStructureWorkflowContentState
     BuildContext panelContext,
     FeeStreamOption stream,
     FeeClassStructure? structure, {
+    VoidCallback? onApprove,
     VoidCallback? onWithdraw,
   }) {
     if (structure == null) {
@@ -1475,9 +1495,19 @@ class _FeeStructureWorkflowContentState
           ),
         ];
       }
+      if (widget.currentUserId > 0 &&
+          structure.assignedApproverId == widget.currentUserId) {
+        return [
+          FilledButton.icon(
+            onPressed: _acting ? null : onApprove,
+            icon: const Icon(Icons.check_rounded),
+            label: const Text('Approve'),
+          ),
+        ];
+      }
       return [
         Text(
-          'Pending review by ${structure.assignedApproverName}. Decisions are managed from Approvals.',
+          'Pending review by ${structure.assignedApproverName}.',
           style: const TextStyle(color: AppColors.muted),
         ),
       ];
@@ -1485,8 +1515,12 @@ class _FeeStructureWorkflowContentState
     if (status == 'APPROVED') {
       return [
         FilledButton.icon(
-          onPressed: () =>
-              _leavePanel(panelContext, () => _publishStructure(structure)),
+          onPressed: _acting
+              ? null
+              : () => _leavePanel(
+                  panelContext,
+                  () => _publishStructure(structure),
+                ),
           icon: const Icon(Icons.publish_outlined),
           label: const Text('Publish'),
         ),
@@ -1554,6 +1588,7 @@ class _FeeStructureWorkflowContentState
             size: 32,
           ),
           title: const Text('Submit for approval'),
+          scrollable: true,
           content: SizedBox(
             width: 460,
             child: Column(
@@ -1565,21 +1600,19 @@ class _FeeStructureWorkflowContentState
                   style: TextStyle(color: AppColors.muted),
                 ),
                 const SizedBox(height: 18),
-                DropdownButtonFormField<int>(
+                ApproverFormField<int>(
                   key: const Key('fee-structure-approver-dialog-dropdown'),
                   value: selectedId > 0 ? selectedId : null,
                   decoration: const InputDecoration(
                     labelText: 'Approver',
                     prefixIcon: Icon(Icons.person_outline_rounded),
                   ),
-                  isExpanded: true,
-                  items: _approvers
+                  options: _approvers
                       .map(
-                        (approver) => DropdownMenuItem(
+                        (approver) => ApproverOption(
                           value: approver.id,
-                          child: Text(
-                            '${approver.name} · ${displayRoleName(approver.role)}',
-                          ),
+                          name: approver.name,
+                          role: approver.role,
                         ),
                       )
                       .toList(),
@@ -2308,6 +2341,8 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
                                 helperText:
                                     'The published fees stay active until this revision is approved and published.',
                               ),
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                               validator: (value) =>
                                   value == null || value.trim().isEmpty
                                   ? 'Enter the reason for this revision'
@@ -2572,6 +2607,7 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
                   )
                   .toList(),
               onChanged: (value) => setState(() => row.masterId = value ?? 0),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) =>
                   value == null || value <= 0 ? 'Select a fee item' : null,
             ),
@@ -2589,6 +2625,7 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
                 prefixText: 'GH₵ ',
               ),
               onChanged: (_) => setState(() {}),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) {
                 final amount = double.tryParse(value?.trim() ?? '');
                 return amount == null || amount < 0
@@ -2737,6 +2774,7 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
             size: 32,
           ),
           title: const Text('Submit for approval'),
+          scrollable: true,
           content: SizedBox(
             width: 460,
             child: Column(
@@ -2748,21 +2786,19 @@ class _StreamFeeEditorState extends State<_StreamFeeEditor> {
                   style: const TextStyle(color: AppColors.muted),
                 ),
                 const SizedBox(height: 18),
-                DropdownButtonFormField<int>(
+                ApproverFormField<int>(
                   key: const Key('fee-editor-approver-dialog-dropdown'),
                   value: selectedId > 0 ? selectedId : null,
-                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Approver',
                     prefixIcon: Icon(Icons.person_outline_rounded),
                   ),
-                  items: widget.approvers
+                  options: widget.approvers
                       .map(
-                        (approver) => DropdownMenuItem(
+                        (approver) => ApproverOption(
                           value: approver.id,
-                          child: Text(
-                            '${approver.name} · ${displayRoleName(approver.role)}',
-                          ),
+                          name: approver.name,
+                          role: approver.role,
                         ),
                       )
                       .toList(),
@@ -2929,6 +2965,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                       controller: _code,
                       enabled: !_removing && !_restoring,
                       decoration: const InputDecoration(labelText: 'Code'),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _required,
                     ),
                   ),
@@ -2939,6 +2976,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                       controller: _name,
                       enabled: !_removing && !_restoring,
                       decoration: const InputDecoration(labelText: 'Fee item'),
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
                       validator: _required,
                     ),
                   ),
@@ -2984,6 +3022,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                           }
                         });
                       },
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) =>
                     value == null || value.isEmpty ? 'Select a category' : null,
               ),
@@ -3012,6 +3051,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                   decoration: const InputDecoration(
                     labelText: 'Specify category',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: _required,
                 ),
               ],
@@ -3021,6 +3061,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                 enabled: !_removing && !_restoring,
                 maxLines: 3,
                 decoration: const InputDecoration(labelText: 'Description'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               if (widget.item?.hasApprovedVersion == true) ...[
@@ -3034,6 +3075,7 @@ class _FeeMasterEditorState extends State<_FeeMasterEditor> {
                         ? 'Reason for restoration'
                         : 'Reason for this wording or status change',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: _removing || _restoring ? _required : null,
                 ),
               ],

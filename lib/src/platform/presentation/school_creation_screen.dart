@@ -3390,6 +3390,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
         final platformField = DropdownButtonFormField<String>(
           isExpanded: true,
           value: platform,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           validator: (selected) =>
               row.handle.text.trim().isNotEmpty &&
                   (selected == null || selected.trim().isEmpty)
@@ -3471,6 +3472,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
     final options = values.contains(value) ? values : [value, ...values];
     return DropdownButtonFormField<String>(
       value: value,
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       validator: required
           ? (selected) =>
                 selected == null || selected.trim().isEmpty ? 'Required' : null
@@ -3596,6 +3598,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
     keyboardType: keyboardType,
     maxLines: maxLines,
     onChanged: onChanged,
+    autovalidateMode: AutovalidateMode.onUserInteraction,
     validator: (value) =>
         value == null || value.trim().isEmpty ? 'Required' : null,
     decoration: InputDecoration(
@@ -3623,6 +3626,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
         child: IgnorePointer(
           child: TextFormField(
             controller: controller,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: (value) =>
                 value == null || value.trim().isEmpty ? 'Required' : null,
             decoration: InputDecoration(
@@ -3814,6 +3818,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
       controller: row.number,
       keyboardType: TextInputType.phone,
       onChanged: (_) => _syncContactRows(),
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       validator: index == 0
           ? (value) => value == null || value.trim().isEmpty ? 'Required' : null
           : null,
@@ -4001,6 +4006,7 @@ class _StepFormDialogState extends State<_StepFormDialog> {
                     key: ValueKey('$title-$index'),
                     controller: controller,
                     keyboardType: keyboardType,
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: validator,
                     onChanged: (_) => _syncContactRows(),
                     decoration: InputDecoration(
@@ -4792,6 +4798,7 @@ class _CalendarSetup extends StatelessWidget {
               _ResponsivePair(
                 first: DropdownButtonFormField<String>(
                   value: academicYear,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) =>
                       value == null || value.trim().isEmpty ? 'Required' : null,
                   decoration: const InputDecoration(labelText: 'Academic Year'),
@@ -4816,6 +4823,7 @@ class _CalendarSetup extends StatelessWidget {
                 ),
                 second: DropdownButtonFormField<String>(
                   value: academicTerm,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (value) =>
                       value == null || value.trim().isEmpty ? 'Required' : null,
                   decoration: const InputDecoration(labelText: 'Term'),
@@ -5218,6 +5226,7 @@ class _EventEditor extends StatelessWidget {
               Expanded(
                 child: DropdownButtonFormField<String>(
                   value: value,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (selected) =>
                       selected == null || selected.trim().isEmpty
                       ? 'Required'
@@ -5329,6 +5338,7 @@ class _EventEditor extends StatelessWidget {
               'event-school-attendance-$index-${event.isSchoolDay}',
             ),
             initialValue: event.isSchoolDay,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
             validator: (value) => value == null ? 'Select Yes or No' : null,
             builder: (field) => Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -5554,6 +5564,24 @@ class _ReviewSetup extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
+      Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        decoration: BoxDecoration(
+          color: AppColors.amber.withValues(alpha: .10),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const ListTile(
+          leading: Icon(Icons.info_outline_rounded, color: AppColors.amber),
+          title: Text(
+            'Set up two users for fee approvals',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          subtitle: Text(
+            'One person prepares fees and a different Administrator or Headmaster approves them. '
+            'The preparer can be a Bursar. You can finish setup and invite the second user later.',
+          ),
+        ),
+      ),
       _ReviewSection(
         title: 'School Information',
         step: 0,

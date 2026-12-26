@@ -8,6 +8,7 @@ import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
 import '../../leave/data/leave_api_client.dart';
 import '../../leave/presentation/leave_management_screen.dart';
+import '../../payroll/presentation/payroll_screen.dart';
 
 class StaffScreen extends StatefulWidget {
   const StaffScreen({
@@ -90,6 +91,27 @@ class _StaffScreenState extends State<StaffScreen> {
                   padding: EdgeInsets.all(24),
                   child: Text(
                     'Leave history becomes available when the staff account is active.',
+                  ),
+                ),
+              ),
+        payrollContent:
+            widget.customSchoolId != null &&
+                _selectedStaff!.staffProfileId.isNotEmpty
+            ? PayrollScreen(
+                key: ValueKey(
+                  'staff-payroll-${_selectedStaff!.staffProfileId}',
+                ),
+                schoolId: widget.customSchoolId!,
+                accessToken: widget.accessToken,
+                onRefreshAccessToken: widget.onRefreshAccessToken,
+                initialStaffId: _selectedStaff!.staffProfileId,
+                embedded: true,
+              )
+            : const Card(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'The payroll profile becomes available after the staff record is saved.',
                   ),
                 ),
               ),
@@ -679,11 +701,15 @@ class _StaffScreenState extends State<StaffScreen> {
     );
     if (created == null || !mounted) return;
     setState(() {
-      _tab = _StaffTab.staffList;
+      _tab = _StaffTab.onboarding;
     });
     await _loadStaff();
     if (!mounted) return;
-    _showMessage('Staff user and onboarding record created.');
+    _showMessage(
+      created.invitationDeliveryStatus == 'SENT'
+          ? 'Staff record created. Activation code sent.'
+          : 'Staff record created. The activation code was not sent. You can resend it from Onboarding.',
+    );
   }
 
   Future<void> _openEduHireImportDrawer() async {
@@ -720,33 +746,35 @@ class _StaffScreenState extends State<StaffScreen> {
   }
 
   Future<void> _resendStaffInvitation(_StaffMember staff) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Resend invitation?'),
-        content: Text(
-          'A new verification code will be sent to ${staff.fullName}. The previous code will stop working.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Keep current invitation'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Resend invitation'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    final schoolId = widget.customSchoolId?.trim() ?? '';
+    if (schoolId.isEmpty) return;
     try {
-      await StaffApiClient(
-        accessToken: widget.accessToken,
-        onRefreshAccessToken: widget.onRefreshAccessToken,
-      ).resendStaffInvitation(staff.invitationToken);
+      final api = _apiClient();
+      final options = await api.invitationDeliveryOptions(
+        customSchoolId: schoolId,
+        invitationToken: staff.invitationToken,
+      );
+      if (!mounted) return;
+      final channel = await _pickInvitationDelivery(
+        context,
+        staffName: staff.fullName,
+        options: options,
+        resend: true,
+      );
+      if (channel == null || !mounted) return;
+      final delivery = await api.resendStaffInvitation(
+        customSchoolId: schoolId,
+        invitationToken: staff.invitationToken,
+        deliveryChannel: channel,
+      );
       await _loadStaff();
-      if (mounted) _showMessage('Invitation sent again.');
+      if (mounted) {
+        _showMessage(
+          delivery.sent
+              ? 'Activation code sent to ${delivery.maskedDestination}.'
+              : 'The activation code could not be delivered. You can try again.',
+        );
+      }
     } on StaffApiException catch (error) {
       if (mounted) _showMessage(error.message);
     }
@@ -1021,18 +1049,54 @@ bool isOptionalStaffReferenceValid({
   required String relationship,
   required String durationKnown,
 }) {
-  final values = [
-    name,
-    jobTitle,
-    organization,
-    phone,
-    email,
-    relationship,
-    durationKnown,
-  ].map((value) => value.trim()).toList();
-  if (values.every((value) => value.isEmpty)) return true;
-  return values.every((value) => value.isNotEmpty) &&
-      email.trim().contains('@');
+  return _staffReferenceErrors(
+    name: name,
+    jobTitle: jobTitle,
+    organization: organization,
+    phone: phone,
+    email: email,
+    relationship: relationship,
+    durationKnown: durationKnown,
+    allowEmpty: true,
+  ).isEmpty;
+}
+
+Map<String, String> _staffReferenceErrors({
+  required String name,
+  required String jobTitle,
+  required String organization,
+  required String phone,
+  required String email,
+  required String relationship,
+  required String durationKnown,
+  required bool allowEmpty,
+}) {
+  final fields = {
+    'referenceName': (name, 'Full name', 100),
+    'referenceJobTitle': (jobTitle, 'Job title', 100),
+    'referenceOrganization': (organization, 'Organization', 100),
+    'referencePhoneNumber': (phone, 'Phone number', 20),
+    'referenceEmail': (email, 'Email address', 255),
+    'relationshipToApplicant': (relationship, 'Relationship', 50),
+    'durationKnown': (durationKnown, 'Length of relationship', 50),
+  };
+  if (allowEmpty && fields.values.every((field) => field.$1.trim().isEmpty)) {
+    return {};
+  }
+  final errors = <String, String>{};
+  for (final entry in fields.entries) {
+    final (value, label, maxLength) = entry.value;
+    if (value.trim().isEmpty) {
+      errors[entry.key] = '$label is required.';
+    } else if (value.trim().length > maxLength) {
+      errors[entry.key] = '$label must be $maxLength characters or fewer.';
+    }
+  }
+  if (!errors.containsKey('referenceEmail') &&
+      !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(email.trim())) {
+    errors['referenceEmail'] = 'Enter a valid email address.';
+  }
+  return errors;
 }
 
 _StaffStatus _statusFromAccountStatus(String status) {
@@ -2185,12 +2249,14 @@ class _StaffProfilePage extends StatefulWidget {
     this.onCancelInvitation,
     this.onDeleteInvitation,
     required this.leaveContent,
+    required this.payrollContent,
   });
 
   final _StaffMember staff;
   final String customSchoolId;
   final StaffApiClient apiClient;
   final Widget leaveContent;
+  final Widget payrollContent;
   final VoidCallback onBack;
   final VoidCallback? onEdit;
   final VoidCallback? onManageRoles;
@@ -2385,6 +2451,14 @@ class _StaffProfilePageState extends State<_StaffProfilePage> {
           onView: _viewDocument,
           onDownload: _downloadDocument,
         );
+      case _StaffProfileTab.references:
+        return _EmploymentReferencesTab(
+          key: ValueKey('staff-references-${staff.staffProfileId}'),
+          staffId: staff.staffProfileId,
+          apiClient: widget.apiClient,
+        );
+      case _StaffProfileTab.payroll:
+        return widget.payrollContent;
       case _StaffProfileTab.leave:
         return widget.leaveContent;
       case _StaffProfileTab.activity:
@@ -2932,7 +3006,9 @@ class _StaffProfileTabs extends StatelessWidget {
   Widget build(BuildContext context) {
     final tabs = [
       (_StaffProfileTab.profile, 'Profile', Icons.person_outline_rounded),
+      (_StaffProfileTab.payroll, 'Payroll profile', Icons.payments_outlined),
       (_StaffProfileTab.documents, 'Documents', Icons.folder_outlined),
+      (_StaffProfileTab.references, 'References', Icons.contacts_outlined),
       (_StaffProfileTab.leave, 'Leave', Icons.event_available_outlined),
       (_StaffProfileTab.activity, 'Account history', Icons.history_rounded),
     ];
@@ -3377,6 +3453,416 @@ class _DocumentsTabState extends State<_DocumentsTab> {
   }
 }
 
+class _EmploymentReferencesTab extends StatefulWidget {
+  const _EmploymentReferencesTab({
+    super.key,
+    required this.staffId,
+    required this.apiClient,
+  });
+
+  final String staffId;
+  final StaffApiClient apiClient;
+
+  @override
+  State<_EmploymentReferencesTab> createState() =>
+      _EmploymentReferencesTabState();
+}
+
+class _EmploymentReferencesTabState extends State<_EmploymentReferencesTab> {
+  Future<List<StaffEmploymentReference>>? _references;
+  bool _removing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.staffId.isNotEmpty) _references = _loadReferences();
+  }
+
+  Future<List<StaffEmploymentReference>> _loadReferences() =>
+      widget.apiClient.getEmploymentReferences(staffId: widget.staffId);
+
+  void _reload() {
+    final references = _loadReferences();
+    setState(() {
+      _references = references;
+    });
+  }
+
+  Future<void> _editReference([StaffEmploymentReference? reference]) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _ReferenceEditorDialog(
+        staffId: widget.staffId,
+        apiClient: widget.apiClient,
+        initial: reference,
+      ),
+    );
+    if (!mounted || saved != true) return;
+    _reload();
+    _showMessage(reference == null ? 'Reference added.' : 'Reference updated.');
+  }
+
+  Future<void> _removeReference(StaffEmploymentReference reference) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove reference?'),
+        content: Text('Remove ${reference.name} from this staff profile?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() => _removing = true);
+    try {
+      await widget.apiClient.deleteEmploymentReference(
+        staffId: widget.staffId,
+        referenceId: reference.id,
+      );
+      if (!mounted) return;
+      _reload();
+      _showMessage('Reference removed.');
+    } on StaffApiException catch (error) {
+      if (mounted) _showMessage(error.message);
+    } finally {
+      if (mounted) setState(() => _removing = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: FutureBuilder<List<StaffEmploymentReference>>(
+          future: _references,
+          builder: (context, snapshot) {
+            final ready =
+                snapshot.connectionState == ConnectionState.done &&
+                snapshot.hasData;
+            final references =
+                snapshot.data ?? const <StaffEmploymentReference>[];
+            final atLimit = references.length >= _maxEmploymentReferences;
+            return SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 16,
+                      runSpacing: 8,
+                      children: [
+                        Text(
+                          ready
+                              ? 'Employment references (${references.length})'
+                              : 'Employment references',
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (ready)
+                          FilledButton.icon(
+                            onPressed: atLimit || _removing
+                                ? null
+                                : () => _editReference(),
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Add reference'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (widget.staffId.isEmpty)
+                    const _EmptyPanel(
+                      icon: Icons.contacts_outlined,
+                      title: 'No saved staff profile',
+                      body: 'Save the staff profile to manage references.',
+                    )
+                  else if (snapshot.connectionState != ConnectionState.done)
+                    const LinearProgressIndicator()
+                  else if (snapshot.hasError) ...[
+                    _DrawerError(
+                      message: snapshot.error is StaffApiException
+                          ? (snapshot.error! as StaffApiException).message
+                          : 'Unable to load employment references.',
+                    ),
+                    TextButton.icon(
+                      onPressed: _reload,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Retry'),
+                    ),
+                  ] else if (references.isEmpty)
+                    const _EmptyPanel(
+                      icon: Icons.contacts_outlined,
+                      title: 'No employment references',
+                      body: 'References are optional.',
+                    )
+                  else ...[
+                    if (atLimit) ...[
+                      const Text(
+                        'Up to five references per staff member.',
+                        style: TextStyle(color: AppColors.muted),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    for (final reference in references)
+                      _EmploymentReferenceRecord(
+                        reference: reference,
+                        enabled: !_removing,
+                        onEdit: () => _editReference(reference),
+                        onRemove: () => _removeReference(reference),
+                      ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _EmploymentReferenceRecord extends StatelessWidget {
+  const _EmploymentReferenceRecord({
+    required this.reference,
+    required this.enabled,
+    required this.onEdit,
+    required this.onRemove,
+  });
+
+  final StaffEmploymentReference reference;
+  final bool enabled;
+  final VoidCallback onEdit;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _InitialsBadge(name: reference.name, color: AppColors.green),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      reference.name,
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    Text(
+                      [
+                        reference.jobTitle,
+                        reference.organization,
+                      ].where((value) => value.isNotEmpty).join(' · '),
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                key: ValueKey('staff-reference-actions-${reference.id}'),
+                tooltip: 'Reference actions',
+                enabled: enabled && reference.id.isNotEmpty,
+                onSelected: (value) {
+                  if (value == 'edit') {
+                    onEdit();
+                  } else if (value == 'remove') {
+                    onRemove();
+                  }
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(value: 'edit', child: Text('Edit reference')),
+                  PopupMenuItem(
+                    value: 'remove',
+                    child: Text('Remove reference'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 24,
+            runSpacing: 12,
+            children: [
+              _InfoPair(
+                label: 'Phone',
+                value: _referenceValue(reference.phone),
+              ),
+              _InfoPair(
+                label: 'Email',
+                value: _referenceValue(reference.email),
+              ),
+              _InfoPair(
+                label: 'Relationship',
+                value: _referenceValue(reference.relationship),
+              ),
+              _InfoPair(
+                label: 'Length of relationship',
+                value: _referenceValue(reference.durationKnown),
+              ),
+              _InfoPair(
+                label: 'Can we contact this person?',
+                value: switch (reference.canBeContacted) {
+                  true => 'Yes',
+                  false => 'No',
+                  null => 'Not recorded',
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _referenceValue(String value) =>
+      value.isEmpty ? 'Not recorded' : value;
+}
+
+class _ReferenceEditorDialog extends StatefulWidget {
+  const _ReferenceEditorDialog({
+    required this.staffId,
+    required this.apiClient,
+    this.initial,
+  });
+
+  final String staffId;
+  final StaffApiClient apiClient;
+  final StaffEmploymentReference? initial;
+
+  @override
+  State<_ReferenceEditorDialog> createState() => _ReferenceEditorDialogState();
+}
+
+class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
+  late final _ReferenceForm _reference = _ReferenceForm(
+    initial: widget.initial,
+  );
+  bool _submitted = false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _reference.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _submitted = true;
+      _error = null;
+    });
+    if (_reference.validationErrors(allowEmpty: false).isNotEmpty) {
+      _reference.scrollToFirstError(allowEmpty: false);
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final initial = widget.initial;
+      if (initial == null) {
+        await widget.apiClient.createEmploymentReference(
+          staffId: widget.staffId,
+          body: _reference.toJson(),
+        );
+      } else {
+        await widget.apiClient.updateEmploymentReference(
+          staffId: widget.staffId,
+          referenceId: initial.id,
+          body: _reference.toJson(),
+        );
+      }
+      if (mounted) Navigator.pop(context, true);
+    } on StaffApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = error.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        scrollable: true,
+        title: Text(
+          widget.initial == null ? 'Add reference' : 'Edit reference',
+        ),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_error != null) ...[
+                _DrawerError(message: _error!),
+                const SizedBox(height: 12),
+              ],
+              _ReferenceFields(
+                reference: _reference,
+                index: 0,
+                showErrors: _submitted,
+                enabled: !_saving,
+                allowEmpty: false,
+                onChanged: () {
+                  if (_error != null) setState(() => _error = null);
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? 'Saving…' : 'Save reference'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ActivityTab extends StatelessWidget {
   const _ActivityTab({required this.staff});
 
@@ -3673,6 +4159,147 @@ class _AddModeCard extends StatelessWidget {
   }
 }
 
+Future<String?> _pickInvitationDelivery(
+  BuildContext context, {
+  required String staffName,
+  required StaffInvitationDeliveryOptions options,
+  bool resend = false,
+}) => showDialog<String>(
+  context: context,
+  builder: (context) => _InvitationDeliveryDialog(
+    staffName: staffName,
+    options: options,
+    resend: resend,
+  ),
+);
+
+class _InvitationDeliveryDialog extends StatefulWidget {
+  const _InvitationDeliveryDialog({
+    required this.staffName,
+    required this.options,
+    required this.resend,
+  });
+
+  final String staffName;
+  final StaffInvitationDeliveryOptions options;
+  final bool resend;
+
+  @override
+  State<_InvitationDeliveryDialog> createState() =>
+      _InvitationDeliveryDialogState();
+}
+
+class _InvitationDeliveryDialogState extends State<_InvitationDeliveryDialog> {
+  bool get _canSendSms =>
+      widget.options.smsAvailable &&
+      widget.options.phoneNumber.trim().isNotEmpty;
+  bool get _canSendEmail => widget.options.email.trim().contains('@');
+  late String? _channel = _canSendSms
+      ? 'SMS'
+      : _canSendEmail
+      ? 'EMAIL'
+      : null;
+
+  @override
+  Widget build(BuildContext context) {
+    final options = widget.options;
+    return AlertDialog(
+      scrollable: true,
+      title: Text(
+        widget.resend ? 'Resend activation code' : 'Send activation code',
+      ),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.staffName,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              widget.resend
+                  ? 'Choose where to send the new code. It will replace the previous code.'
+                  : 'Choose where to send the verification code.',
+            ),
+            const SizedBox(height: 16),
+            RadioListTile<String>(
+              contentPadding: EdgeInsets.zero,
+              value: 'SMS',
+              groupValue: _channel,
+              onChanged: _canSendSms
+                  ? (value) => setState(() => _channel = value)
+                  : null,
+              title: const Text('Phone (SMS)'),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    options.phoneNumber.isEmpty
+                        ? 'No phone number recorded'
+                        : options.phoneNumber,
+                  ),
+                  if (options.smsRoutedToTestEmail)
+                    const Text(
+                      'Test mode: the SMS code is delivered to the configured test email inbox.',
+                    )
+                  else if (!options.smsAvailable) ...[
+                    const Text('SMS delivery is unavailable for now.'),
+                    if (options.smsUnavailableReason?.trim().isNotEmpty == true)
+                      Text(options.smsUnavailableReason!),
+                  ],
+                ],
+              ),
+            ),
+            const Divider(height: 12),
+            RadioListTile<String>(
+              contentPadding: EdgeInsets.zero,
+              value: 'EMAIL',
+              groupValue: _channel,
+              onChanged: _canSendEmail
+                  ? (value) => setState(() => _channel = value)
+                  : null,
+              title: const Text('Email'),
+              subtitle: Text(
+                options.email.isEmpty
+                    ? 'No email address recorded'
+                    : options.email,
+              ),
+            ),
+            if (!options.dateOfBirthAvailable) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Record the staff member’s date of birth on their profile before sending the code.',
+                style: TextStyle(color: AppColors.red),
+              ),
+            ] else if (_channel == null) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Add an email address or an available phone delivery method to send the activation code.',
+                style: TextStyle(color: AppColors.muted),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _channel == null || !options.dateOfBirthAvailable
+              ? null
+              : () => Navigator.pop(context, _channel),
+          child: Text(widget.resend ? 'Resend code' : 'Send code'),
+        ),
+      ],
+    );
+  }
+}
+
 class _ManualStaffDrawer extends StatefulWidget {
   const _ManualStaffDrawer({
     required this.customSchoolId,
@@ -3713,8 +4340,11 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
   String? _staffId;
   String? _invitationToken;
   String? _invitationMaskedPhone;
+  String _invitationDeliveryStatus = 'NOT_SENT';
+  String? _invitationDeliveryChannel;
   bool _loadingLookups = true;
   bool _saving = false;
+  bool _showReferenceErrors = false;
   String? _error;
   List<StaffLookupOption> _departments = const [];
   List<StaffJobTitleOption> _jobTitles = const [];
@@ -3827,7 +4457,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       children: [
         const _DrawerSectionTitle('Invitation identity'),
         const Text(
-          'The school records the staff details and sends a restricted SMS invitation. The staff member verifies their own information, chooses their permanent password, and decides whether to connect any possible existing account.',
+          'The school records the staff details and sends an activation code using the selected phone or email delivery method. The staff member verifies their own information, chooses their permanent password, and decides whether to connect any possible existing account.',
           style: TextStyle(color: AppColors.muted, height: 1.35),
         ),
         const SizedBox(height: 14),
@@ -3857,7 +4487,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         ),
         _DateDrawerField(
           controller: _dateOfBirth,
-          label: 'Date of birth (optional)',
+          label: 'Date of birth *',
           onPick: () => _pickDate(_dateOfBirth, lastDate: DateTime.now()),
         ),
         Row(
@@ -3900,7 +4530,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         ],
         const SizedBox(height: 12),
         const Text(
-          'The staff member will receive an SMS code and create their own global username and permanent password.',
+          'The staff member will use the activation code to create their own global username and permanent password.',
           style: TextStyle(color: AppColors.muted, height: 1.35),
         ),
       ],
@@ -3913,6 +4543,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       children: [
         const _DrawerSectionTitle('Employment details'),
         DropdownButtonFormField<StaffLookupOption>(
+          isExpanded: true,
           value: _department,
           decoration: const InputDecoration(labelText: 'Department *'),
           items: _departments
@@ -3927,6 +4558,8 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         ),
         const SizedBox(height: 12),
         DropdownButtonFormField<String>(
+          key: const ValueKey('staff-employment-type'),
+          isExpanded: true,
           value: _employmentType,
           decoration: const InputDecoration(
             labelText: 'Employment type (optional)',
@@ -3941,6 +4574,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
           ],
           onChanged: (value) => setState(() => _employmentType = value),
         ),
+        const SizedBox(height: 12),
         _DateDrawerField(
           controller: _startDate,
           label: 'Expected start date *',
@@ -4097,10 +4731,21 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: _pickResume,
+                onPressed: _saving ? null : _pickResume,
                 icon: const Icon(Icons.upload_file_rounded),
                 label: Text(_resume == null ? 'Choose file' : 'Change'),
               ),
+              if (_resume != null)
+                IconButton(
+                  tooltip: 'Remove resume',
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() {
+                          _resume = null;
+                          _error = null;
+                        }),
+                  icon: const Icon(Icons.close_rounded),
+                ),
             ],
           ),
         ),
@@ -4119,23 +4764,34 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       children: [
         const _DrawerSectionTitle('Employment references'),
         const Text(
-          'References are optional. Add one when the school wants to record a referee for this staff member.',
+          'References are optional. You can add up to five or finish without any.',
           style: TextStyle(color: AppColors.muted),
         ),
         const SizedBox(height: 14),
         ...List.generate(
           _references.length,
           (index) => _ReferenceCard(
+            key: _references[index].cardKey,
             index: index,
             reference: _references[index],
-            canRemove: true,
-            onRemove: () => setState(() {
-              _references.removeAt(index).dispose();
-            }),
+            showErrors: _showReferenceErrors,
+            enabled: !_saving,
+            onChanged: _referenceChanged,
+            canRemove: !_saving,
+            onRemove: () {
+              final removed = _references[index];
+              setState(() {
+                _references.removeAt(index);
+                if (_showReferenceErrors) _error = _referenceErrorMessage();
+              });
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => removed.dispose(),
+              );
+            },
           ),
         ),
         OutlinedButton.icon(
-          onPressed: _references.length >= 5
+          onPressed: _saving || _references.length >= _maxEmploymentReferences
               ? null
               : () => setState(() => _references.add(_ReferenceForm())),
           icon: const Icon(Icons.add_rounded),
@@ -4175,10 +4831,14 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
   }
 
   Future<void> _continue() async {
-    setState(() => _error = null);
+    setState(() {
+      _error = null;
+      if (_step == 4) _showReferenceErrors = true;
+    });
     final validation = _validateStep();
     if (validation != null) {
       setState(() => _error = validation);
+      if (_step == 4) _scrollToInvalidReference();
       return;
     }
 
@@ -4188,6 +4848,31 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         case 0:
           await _createUserIfNeeded();
         case 1:
+          if (_staffId == null) {
+            final capabilities = await widget.apiClient
+                .invitationDeliveryOptions(
+                  customSchoolId: widget.customSchoolId,
+                );
+            if (!mounted) return;
+            setState(() => _saving = false);
+            _invitationDeliveryChannel = await _pickInvitationDelivery(
+              context,
+              staffName: '${_firstName.text.trim()} ${_lastName.text.trim()}',
+              options: StaffInvitationDeliveryOptions(
+                smsAvailable: capabilities.smsAvailable,
+                smsRoutedToTestEmail: capabilities.smsRoutedToTestEmail,
+                smsUnavailableReason: capabilities.smsUnavailableReason,
+                phoneNumber: _normalisePhone(_phone.text),
+                email: _email.text.trim(),
+                dateOfBirthAvailable: true,
+              ),
+            );
+            if (!mounted) return;
+            if (_invitationDeliveryChannel == null) {
+              return;
+            }
+            setState(() => _saving = true);
+          }
           await _initiateStaffIfNeeded();
         case 2:
           await _savePaymentAccount();
@@ -4218,6 +4903,10 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
           _phone.text.trim().isEmpty ||
           _jobTitle == null) {
         return 'Complete the required staff identity fields.';
+      }
+      final birthDate = DateTime.tryParse(_dateOfBirth.text.trim());
+      if (birthDate == null || birthDate.isAfter(DateTime.now())) {
+        return 'Select a valid date of birth for account verification.';
       }
       if (_email.text.trim().isNotEmpty && !_email.text.contains('@')) {
         return 'Enter a valid email address.';
@@ -4261,17 +4950,33 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       return 'Upload the staff resume before continuing.';
     }
     if (_step == 4) {
-      for (final reference in _references) {
-        if (!reference.isValid) {
-          return 'Complete the reference you started or remove it before finishing.';
-        }
+      return _referenceErrorMessage();
+    }
+    return null;
+  }
+
+  String? _referenceErrorMessage() {
+    for (var index = 0; index < _references.length; index++) {
+      final errors = _references[index].validationErrors(allowEmpty: true);
+      if (errors.isNotEmpty) {
+        return 'Reference ${index + 1} · ${errors.values.first}';
       }
     }
     return null;
   }
 
+  void _referenceChanged() {
+    if (_showReferenceErrors) setState(() => _error = _referenceErrorMessage());
+  }
+
+  void _scrollToInvalidReference() {
+    final index = _references.indexWhere((ref) => !ref.isValid);
+    if (index < 0) return;
+    _references[index].scrollToFirstError(allowEmpty: true);
+  }
+
   Future<void> _createUserIfNeeded() async {
-    // Access accounts are created by the invitee after SMS verification.
+    // Access accounts are created by the invitee after code verification.
     // Step 1 only validates the school-supplied identity data.
   }
 
@@ -4288,6 +4993,7 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
           'dateOfBirth': _dateOfBirth.text.trim(),
         if (_email.text.trim().isNotEmpty) 'email': _email.text.trim(),
         'phoneNumber': _normalisePhone(_phone.text),
+        'invitationDeliveryChannel': _invitationDeliveryChannel,
         'jobTitleId': int.parse(_jobTitle!.id),
         'primaryRole': _jobTitle!.baseRole,
         'roles': [_jobTitle!.baseRole],
@@ -4305,6 +5011,13 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
     _staffId = result.staffId;
     _invitationToken = result.invitationToken;
     _invitationMaskedPhone = result.invitationMaskedPhone;
+    _invitationDeliveryStatus = result.invitationDeliveryStatus.toUpperCase();
+    if (_invitationDeliveryStatus != 'SENT' && mounted) {
+      setState(
+        () => _error =
+            'Staff record created, but the activation code could not be delivered. You can resend it from Onboarding.',
+      );
+    }
   }
 
   Future<void> _savePaymentAccount() async {
@@ -4346,11 +5059,12 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
   Future<void> _saveReferencesAndFinish() async {
     final completedReferences = _references
         .where((reference) => reference.hasAnyValue)
+        .map((reference) => reference.toJson())
         .toList();
-    for (final reference in completedReferences) {
-      await widget.apiClient.createEmploymentReference(
+    if (completedReferences.isNotEmpty) {
+      await widget.apiClient.saveOnboardingEmploymentReferences(
         staffId: _staffId!,
-        body: reference.toJson(),
+        references: completedReferences,
       );
     }
     if (!mounted) return;
@@ -4382,11 +5096,14 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
         startDate: _startDate.text.trim(),
         status: _StaffStatus.draft,
         sourceLabel: 'Manual',
-        sourceReference: _invitationToken?.isNotEmpty == true
-            ? 'Invitation sent to ${_invitationMaskedPhone ?? 'staff phone'}'
+        sourceReference: _invitationDeliveryStatus == 'SENT'
+            ? 'Activation code sent to ${_invitationMaskedPhone ?? 'registered contact'}'
             : 'Manual staff invitation',
         color: AppColors.green,
         assignments: const [],
+        staffProfileId: _staffId!,
+        invitationToken: _invitationToken ?? '',
+        invitationDeliveryStatus: _invitationDeliveryStatus,
       ),
     );
   }
@@ -4414,8 +5131,11 @@ class _ManualStaffDrawerState extends State<_ManualStaffDrawer> {
       allowedExtensions: const ['pdf', 'doc', 'docx', 'rtf'],
       withData: true,
     );
-    if (result == null || result.files.isEmpty) return;
-    setState(() => _resume = result.files.single);
+    if (!mounted || _saving || result == null || result.files.isEmpty) return;
+    setState(() {
+      _resume = result.files.single;
+      _error = null;
+    });
   }
 
   String? _stepTitle(int step) {
@@ -4578,35 +5298,123 @@ class _DateDrawerField extends StatelessWidget {
   }
 }
 
+const _maxEmploymentReferences = 5;
+
+const _employmentReferenceRelationships = [
+  'Current supervisor',
+  'Former supervisor',
+  'Current employer',
+  'Former employer',
+  'Current colleague',
+  'Former colleague',
+  'Teacher or lecturer',
+  'Mentor',
+  'Client or business associate',
+  'Community leader',
+  'Friend',
+  'Family member',
+  'Other',
+];
+
+const _employmentReferenceDurations = [
+  '0 to 6 months',
+  '6 months to 1 year',
+  '1 to 2 years',
+  '3 years',
+  '4 years',
+  '5 years',
+  'More than 5 years',
+  'Not known',
+];
+
 class _ReferenceForm {
+  _ReferenceForm({StaffEmploymentReference? initial}) {
+    if (initial == null) return;
+    referenceName.text = initial.name;
+    referenceJobTitle.text = initial.jobTitle;
+    referenceOrganization.text = initial.organization;
+    referencePhoneNumber.text = initial.phone;
+    referenceEmail.text = initial.email;
+    if (_employmentReferenceRelationships.contains(initial.relationship)) {
+      relationshipToApplicant = initial.relationship;
+    } else if (initial.relationship.isNotEmpty) {
+      relationshipToApplicant = 'Other';
+      otherRelationship.text = initial.relationship;
+    }
+    durationKnown = initial.durationKnown.isEmpty
+        ? null
+        : initial.durationKnown;
+    canBeContacted = initial.canBeContacted ?? false;
+  }
+
+  final cardKey = GlobalKey();
+  final fieldKeys = <String, GlobalKey>{
+    for (final field in [
+      'referenceName',
+      'referenceJobTitle',
+      'referenceOrganization',
+      'referencePhoneNumber',
+      'referenceEmail',
+      'relationshipToApplicant',
+      'durationKnown',
+    ])
+      field: GlobalKey(),
+  };
   final referenceName = TextEditingController();
   final referenceJobTitle = TextEditingController();
   final referenceOrganization = TextEditingController();
   final referencePhoneNumber = TextEditingController();
   final referenceEmail = TextEditingController();
-  final relationshipToApplicant = TextEditingController();
-  final durationKnown = TextEditingController();
+  String? relationshipToApplicant;
+  final otherRelationship = TextEditingController();
+  String? durationKnown;
   bool canBeContacted = true;
 
-  bool get hasAnyValue => [
-    referenceName,
-    referenceJobTitle,
-    referenceOrganization,
-    referencePhoneNumber,
-    referenceEmail,
-    relationshipToApplicant,
-    durationKnown,
-  ].any((controller) => controller.text.trim().isNotEmpty);
+  String get relationshipForSave {
+    final custom = otherRelationship.text.trim();
+    if (relationshipToApplicant == 'Other' && custom.isNotEmpty) return custom;
+    return relationshipToApplicant ?? '';
+  }
 
-  bool get isValid => isOptionalStaffReferenceValid(
-    name: referenceName.text,
-    jobTitle: referenceJobTitle.text,
-    organization: referenceOrganization.text,
-    phone: referencePhoneNumber.text,
-    email: referenceEmail.text,
-    relationship: relationshipToApplicant.text,
-    durationKnown: durationKnown.text,
-  );
+  bool get hasAnyValue =>
+      durationKnown != null ||
+      relationshipToApplicant != null ||
+      [
+        referenceName,
+        referenceJobTitle,
+        referenceOrganization,
+        referencePhoneNumber,
+        referenceEmail,
+      ].any((controller) => controller.text.trim().isNotEmpty);
+
+  bool get isValid => validationErrors(allowEmpty: true).isEmpty;
+
+  Map<String, String> validationErrors({required bool allowEmpty}) =>
+      _staffReferenceErrors(
+        name: referenceName.text,
+        jobTitle: referenceJobTitle.text,
+        organization: referenceOrganization.text,
+        phone: referencePhoneNumber.text,
+        email: referenceEmail.text,
+        relationship: relationshipForSave,
+        durationKnown: durationKnown ?? '',
+        allowEmpty: allowEmpty,
+      );
+
+  void scrollToFirstError({required bool allowEmpty}) {
+    final errors = validationErrors(allowEmpty: allowEmpty);
+    if (errors.isEmpty) return;
+    final key = fieldKeys[errors.keys.first];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = key?.currentContext ?? cardKey.currentContext;
+      if (context == null || !context.mounted) return;
+      Scrollable.ensureVisible(
+        context,
+        alignment: .15,
+        duration: const Duration(milliseconds: 250),
+      );
+    });
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -4615,8 +5423,8 @@ class _ReferenceForm {
       'referenceOrganization': referenceOrganization.text.trim(),
       'referencePhoneNumber': referencePhoneNumber.text.trim(),
       'referenceEmail': referenceEmail.text.trim(),
-      'relationshipToApplicant': relationshipToApplicant.text.trim(),
-      'durationKnown': durationKnown.text.trim(),
+      'relationshipToApplicant': relationshipForSave,
+      'durationKnown': durationKnown,
       'canBeContacted': canBeContacted,
     };
   }
@@ -4627,32 +5435,32 @@ class _ReferenceForm {
     referenceOrganization.dispose();
     referencePhoneNumber.dispose();
     referenceEmail.dispose();
-    relationshipToApplicant.dispose();
-    durationKnown.dispose();
+    otherRelationship.dispose();
   }
 }
 
-class _ReferenceCard extends StatefulWidget {
+class _ReferenceCard extends StatelessWidget {
   const _ReferenceCard({
+    super.key,
     required this.index,
     required this.reference,
+    required this.showErrors,
+    required this.enabled,
+    required this.onChanged,
     required this.canRemove,
     required this.onRemove,
   });
 
   final int index;
   final _ReferenceForm reference;
+  final bool showErrors;
+  final bool enabled;
+  final VoidCallback onChanged;
   final bool canRemove;
   final VoidCallback onRemove;
 
   @override
-  State<_ReferenceCard> createState() => _ReferenceCardState();
-}
-
-class _ReferenceCardState extends State<_ReferenceCard> {
-  @override
   Widget build(BuildContext context) {
-    final reference = widget.reference;
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
@@ -4668,92 +5476,226 @@ class _ReferenceCardState extends State<_ReferenceCard> {
             children: [
               Expanded(
                 child: Text(
-                  'Reference ${widget.index + 1}',
+                  'Reference ${index + 1}',
                   style: const TextStyle(
                     fontWeight: FontWeight.w900,
                     fontSize: 16,
                   ),
                 ),
               ),
-              if (widget.canRemove)
+              if (canRemove)
                 IconButton(
-                  onPressed: widget.onRemove,
+                  tooltip: 'Remove reference ${index + 1}',
+                  onPressed: onRemove,
                   icon: const Icon(Icons.delete_outline_rounded),
                 ),
             ],
           ),
-          _DrawerField(
-            controller: reference.referenceName,
-            label: 'Full name *',
-            hint: 'e.g. Kojo Mensah',
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.referenceJobTitle,
-                  label: 'Job title *',
-                  hint: 'Head teacher',
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.referenceOrganization,
-                  label: 'Organization *',
-                  hint: 'Previous school',
-                ),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.referencePhoneNumber,
-                  label: 'Phone *',
-                  hint: '+233241234567',
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.referenceEmail,
-                  label: 'Email *',
-                  hint: 'name@example.com',
-                ),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.relationshipToApplicant,
-                  label: 'Relationship *',
-                  hint: 'Former supervisor',
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _DrawerField(
-                  controller: reference.durationKnown,
-                  label: 'Duration known *',
-                  hint: '3 years',
-                ),
-              ),
-            ],
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            value: reference.canBeContacted,
-            activeColor: AppColors.green,
-            title: const Text('Can be contacted'),
-            onChanged: (value) =>
-                setState(() => reference.canBeContacted = value),
+          _ReferenceFields(
+            reference: reference,
+            index: index,
+            showErrors: showErrors,
+            enabled: enabled,
+            allowEmpty: true,
+            onChanged: onChanged,
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ReferenceFields extends StatefulWidget {
+  const _ReferenceFields({
+    required this.reference,
+    required this.index,
+    required this.showErrors,
+    required this.enabled,
+    required this.allowEmpty,
+    this.onChanged,
+  });
+
+  final _ReferenceForm reference;
+  final int index;
+  final bool showErrors;
+  final bool enabled;
+  final bool allowEmpty;
+  final VoidCallback? onChanged;
+
+  @override
+  State<_ReferenceFields> createState() => _ReferenceFieldsState();
+}
+
+class _ReferenceFieldsState extends State<_ReferenceFields> {
+  void _changed() {
+    setState(() {});
+    widget.onChanged?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reference = widget.reference;
+    final errors = widget.showErrors
+        ? reference.validationErrors(allowEmpty: widget.allowEmpty)
+        : const <String, String>{};
+    Widget field(
+      TextEditingController controller,
+      String label,
+      String hint,
+      String key,
+    ) => _DrawerField(
+      key: reference.fieldKeys[key],
+      controller: controller,
+      label: label,
+      hint: hint,
+      enabled: widget.enabled,
+      errorText: errors[key],
+      onChanged: (_) => _changed(),
+    );
+    final durations = [
+      ..._employmentReferenceDurations,
+      if (reference.durationKnown != null &&
+          !_employmentReferenceDurations.contains(reference.durationKnown))
+        reference.durationKnown!,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        field(
+          reference.referenceName,
+          'Full name *',
+          'e.g. Kojo Mensah',
+          'referenceName',
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: field(
+                reference.referenceJobTitle,
+                'Job title *',
+                'e.g. Manager',
+                'referenceJobTitle',
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: field(
+                reference.referenceOrganization,
+                'Organization *',
+                'Employer or institution',
+                'referenceOrganization',
+              ),
+            ),
+          ],
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: field(
+                reference.referencePhoneNumber,
+                'Phone *',
+                '+233241234567',
+                'referencePhoneNumber',
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: field(
+                reference.referenceEmail,
+                'Email *',
+                'name@example.com',
+                'referenceEmail',
+              ),
+            ),
+          ],
+        ),
+        KeyedSubtree(
+          key: reference.fieldKeys['relationshipToApplicant'],
+          child: DropdownButtonFormField<String>(
+            key: ValueKey('reference-relationship-${widget.index}'),
+            value: reference.relationshipToApplicant,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Relationship *',
+              errorText: errors['relationshipToApplicant'],
+              errorMaxLines: 2,
+            ),
+            hint: const Text('Select relationship'),
+            items: [
+              for (final relationship in _employmentReferenceRelationships)
+                DropdownMenuItem(
+                  value: relationship,
+                  child: Text(relationship),
+                ),
+            ],
+            onChanged: widget.enabled
+                ? (relationship) {
+                    reference.relationshipToApplicant = relationship;
+                    _changed();
+                  }
+                : null,
+          ),
+        ),
+        if (reference.relationshipToApplicant == 'Other') ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: reference.otherRelationship,
+            enabled: widget.enabled,
+            onChanged: (_) => _changed(),
+            maxLength: 50,
+            decoration: const InputDecoration(
+              labelText: 'Relationship details (optional)',
+              counterText: '',
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        KeyedSubtree(
+          key: reference.fieldKeys['durationKnown'],
+          child: DropdownButtonFormField<String>(
+            key: ValueKey('reference-duration-${widget.index}'),
+            value: reference.durationKnown,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Length of relationship *',
+              errorText: errors['durationKnown'],
+              errorMaxLines: 2,
+            ),
+            hint: const Text('Select duration'),
+            items: [
+              for (final duration in durations)
+                DropdownMenuItem(value: duration, child: Text(duration)),
+            ],
+            onChanged: widget.enabled
+                ? (duration) {
+                    reference.durationKnown = duration;
+                    _changed();
+                  }
+                : null,
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          'Can we contact this person?',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: true, label: Text('Yes')),
+            ButtonSegment(value: false, label: Text('No')),
+          ],
+          selected: {reference.canBeContacted},
+          onSelectionChanged: widget.enabled
+              ? (selection) {
+                  reference.canBeContacted = selection.single;
+                  _changed();
+                }
+              : null,
+        ),
+      ],
     );
   }
 }
@@ -5025,11 +5967,17 @@ class _DrawerField extends StatelessWidget {
     required this.controller,
     required this.label,
     required this.hint,
+    this.errorText,
+    this.onChanged,
+    this.enabled = true,
   });
 
   final TextEditingController controller;
   final String label;
   final String hint;
+  final String? errorText;
+  final ValueChanged<String>? onChanged;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -5037,7 +5985,14 @@ class _DrawerField extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 12),
       child: TextField(
         controller: controller,
-        decoration: InputDecoration(labelText: label, hintText: hint),
+        enabled: enabled,
+        onChanged: onChanged,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          errorText: errorText,
+          errorMaxLines: 2,
+        ),
       ),
     );
   }
@@ -5197,7 +6152,14 @@ enum _StaffTab { staffList, onboarding }
 
 enum _StaffSortField { name, role, department, source, status, startDate }
 
-enum _StaffProfileTab { profile, documents, leave, activity }
+enum _StaffProfileTab {
+  profile,
+  payroll,
+  documents,
+  references,
+  leave,
+  activity,
+}
 
 enum _AddStaffMode { manual, eduhire }
 

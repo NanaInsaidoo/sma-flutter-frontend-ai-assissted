@@ -53,7 +53,6 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
   DateTime? _customDate;
   List<DateTime> _recentSchoolDates = const [];
   _ClassAttendanceSummary? _openClass;
-  bool _showSubmissionBanner = true;
   bool _acknowledging = false;
   bool _showReports = false;
   bool _openAuthorizedClass = false;
@@ -96,7 +95,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
         initialDate: _selectedDate ?? _overview?.currentDate,
         showClassSelectors: true,
         onOpenCalendar: widget.onOpenCalendar,
-        onBack: () => setState(() => _openAuthorizedClass = false),
+        onBack: _returnFromRegister,
       );
     }
     final selected = _openClass;
@@ -111,7 +110,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
         initialDate: _selectedDate ?? _overview?.currentDate,
         showClassSelectors: false,
         onOpenCalendar: widget.onOpenCalendar,
-        onBack: () => setState(() => _openClass = null),
+        onBack: _returnFromRegister,
       );
     }
 
@@ -171,6 +170,10 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
             snapshot.data!.recentSchoolDates.isNotEmpty) {
           _recentSchoolDates = snapshot.data!.recentSchoolDates;
         }
+        final schoolDay = _overview!.schoolDay;
+        final alerts = _overview!.alerts
+            .where((alert) => !_isSubmissionAlert(alert))
+            .toList();
         return ColoredBox(
           color: AppColors.background,
           child: SingleChildScrollView(
@@ -183,29 +186,23 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _header(),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     _termAttendanceSummary(),
-                    if (_overview?.schoolDay == false) ...[
-                      const SizedBox(height: 18),
-                      _nonSchoolDayBanner(),
-                    ],
-                    if (_showSubmissionBanner &&
-                        _liveClasses.any((item) => item.pending)) ...[
-                      const SizedBox(height: 18),
-                      _submissionBanner(),
-                    ],
                     const SizedBox(height: 18),
                     _dateAndPeriod(),
-                    const SizedBox(height: 14),
-                    _workflowSummary(),
-                    const SizedBox(height: 14),
-                    _stats(),
                     const SizedBox(height: 16),
-                    _classesCard(),
-                    const SizedBox(height: 16),
-                    _alertsCard(),
-                    const SizedBox(height: 16),
-                    _quickActions(),
+                    if (schoolDay) ...[
+                      if (_overview!.today.totalStudents > 0) ...[
+                        _stats(),
+                        const SizedBox(height: 16),
+                      ],
+                      _classesCard(),
+                    ] else
+                      _nonSchoolDayBanner(),
+                    if (alerts.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _alertsCard(alerts),
+                    ],
                   ],
                 ),
               ),
@@ -221,137 +218,72 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     final attendanceRate = summary.attendanceRate.clamp(0, 100).toDouble();
     final hasAttendance = summary.totalStudents > 0;
     final concerns = summary.studentsNeedingAttention;
-    final termLabel = widget.term?.trim().isNotEmpty == true
-        ? widget.term!.trim()
-        : 'Current term';
-
-    final statusColor = !hasAttendance
-        ? AppColors.muted
-        : concerns == 0
-        ? AppColors.green
-        : AppColors.amber;
-    final statusIcon = !hasAttendance
-        ? Icons.info_outline_rounded
-        : concerns == 0
-        ? Icons.check_circle_outline_rounded
-        : Icons.warning_amber_rounded;
+    final statusColor = hasAttendance && concerns > 0
+        ? AppColors.amber
+        : AppColors.muted;
     final statusText = !hasAttendance
         ? 'No term attendance recorded yet'
         : concerns == 0
         ? 'No attendance concerns'
         : '$concerns ${concerns == 1 ? 'student needs' : 'students need'} follow-up';
 
-    final heading = Row(
+    final metric = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 12,
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            color: AppColors.blue.withValues(alpha: .1),
-            borderRadius: BorderRadius.circular(11),
-          ),
-          child: const Icon(Icons.fact_check_outlined, color: AppColors.blue),
+        const Text(
+          'Term attendance',
+          style: TextStyle(fontWeight: FontWeight.w700),
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Term attendance summary',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              Text(
-                termLabel,
-                style: const TextStyle(color: AppColors.muted, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-
-    final metric = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
         Text(
-          '${attendanceRate.toStringAsFixed(1)}%',
+          hasAttendance ? '${attendanceRate.toStringAsFixed(1)}%' : '—',
           key: const ValueKey('term-attendance-rate'),
           style: const TextStyle(
             color: AppColors.text,
-            fontSize: 24,
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-        const Text(
-          'Term-to-date attendance',
-          style: TextStyle(color: AppColors.muted, fontSize: 11),
-        ),
-        const SizedBox(height: 7),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: LinearProgressIndicator(
-            minHeight: 6,
-            value: attendanceRate / 100,
-            backgroundColor: const Color(0xFFE8EEEC),
-            valueColor: const AlwaysStoppedAnimation(AppColors.green),
+            fontSize: 22,
+            fontWeight: FontWeight.w800,
           ),
         ),
       ],
     );
-
-    final status = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: statusColor.withValues(alpha: .08),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: statusColor.withValues(alpha: .2)),
+    final status = Text(
+      statusText,
+      style: TextStyle(
+        color: statusColor,
+        fontSize: 13,
+        fontWeight: concerns > 0 ? FontWeight.w700 : FontWeight.w400,
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(statusIcon, size: 17, color: statusColor),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(
-              statusText,
-              style: TextStyle(
-                color: statusColor,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-        ],
+    );
+    final reports = TextButton.icon(
+      onPressed: () => setState(() => _showReports = true),
+      icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+      iconAlignment: IconAlignment.end,
+      label: Text(_teacherView ? 'My reports' : 'View reports'),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
       ),
     );
 
     return Card(
       key: const ValueKey('term-attendance-summary'),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth < 700) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  heading,
-                  const SizedBox(height: 14),
-                  metric,
-                  const SizedBox(height: 12),
-                  Align(alignment: Alignment.centerLeft, child: status),
-                ],
+            if (constraints.maxWidth < 620) {
+              return Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 16,
+                runSpacing: 4,
+                children: [metric, status, if (!_subjectTeacherView) reports],
               );
             }
             return Row(
               children: [
-                SizedBox(width: 260, child: heading),
+                metric,
                 const SizedBox(width: 24),
-                Expanded(child: metric),
-                const SizedBox(width: 24),
-                status,
+                Expanded(child: status),
+                if (!_subjectTeacherView) reports,
               ],
             );
           },
@@ -361,41 +293,87 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
   }
 
   Widget _nonSchoolDayBanner() {
-    return Container(
+    final reason = _nonSchoolDayReason();
+    final details = Row(
+      children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: AppColors.greenSoft,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(Icons.event_busy_outlined, color: AppColors.green),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Non-school day',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                [
+                  if (reason.isNotEmpty) reason,
+                  'No class registers are expected.',
+                ].join(' · '),
+                style: const TextStyle(color: AppColors.muted),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final calendarButton = TextButton.icon(
+      key: const ValueKey('dashboard-view-non-school-days'),
+      onPressed: widget.onOpenCalendar,
+      icon: const Icon(Icons.calendar_month_outlined, size: 18),
+      label: const Text('View non-school days'),
+    );
+    return Card(
       key: const ValueKey('attendance-dashboard-non-school-day'),
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF0F0),
-        border: Border.all(color: AppColors.red.withValues(alpha: .3)),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Wrap(
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          const Icon(Icons.event_busy_outlined, color: AppColors.red),
-          Text(
-            _overview?.calendarMessage.trim().isNotEmpty == true
-                ? _overview!.calendarMessage.replaceFirst(
-                    'This date',
-                    _isShowingToday ? 'Today' : 'This date',
-                  )
-                : _isShowingToday
-                ? 'Today is not an official school day per the school calendar.'
-                : 'This date is not an official school day per the school calendar.',
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-          TextButton.icon(
-            key: const ValueKey('dashboard-view-non-school-days'),
-            onPressed: widget.onOpenCalendar,
-            icon: const Icon(Icons.calendar_month_outlined, size: 18),
-            label: const Text('View non-school days'),
-          ),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (widget.onOpenCalendar == null) return details;
+            if (constraints.maxWidth < 600) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [details, const SizedBox(height: 8), calendarButton],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: details),
+                const SizedBox(width: 16),
+                calendarButton,
+              ],
+            );
+          },
+        ),
       ),
     );
+  }
+
+  String _nonSchoolDayReason() {
+    const calendarStatement =
+        'This date is not an official school day per the school calendar';
+    final message = _overview!.calendarMessage.trim();
+    if (message == '$calendarStatement because it is a weekend.') {
+      return 'Weekend';
+    }
+    if (message == '$calendarStatement.') return '';
+    const eventPrefix = '$calendarStatement: ';
+    if (message.startsWith(eventPrefix)) {
+      return message
+          .substring(eventPrefix.length)
+          .replaceFirst(RegExp(r'\.$'), '');
+    }
+    return message;
   }
 
   List<_ClassAttendanceSummary>
@@ -418,7 +396,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
           percentage: item.totalStudents == 0
               ? 0
               : ((item.present + item.late) / item.totalStudents) * 100,
-          status: _overview?.schoolDay == false
+          status:
+              _overview?.schoolDay == false ||
+                  item.registerStatus == AttendanceRegisterStatus.nonSchoolDay
               ? AttendanceRegisterStatus.nonSchoolDay
               : (!item.submitted ||
                     item.present + item.absent + item.late < item.totalStudents)
@@ -433,158 +413,176 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
       .toList();
 
   Widget _header() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final schoolDay = _overview!.schoolDay;
+    final title = Text(
+      _teacherView ? 'My Class Attendance' : 'School Attendance',
+      style: Theme.of(context).textTheme.headlineSmall,
+    );
+    final registerKey = ValueKey(
+      _subjectTeacherView
+          ? 'take-authorized-class-attendance'
+          : 'mark-attendance',
+    );
+    final openRegister = _subjectTeacherView
+        ? _openAuthorizedClassRegister
+        : _openClassChooser;
+    final registerLabel = Text(
+      !schoolDay
+          ? 'View registers'
+          : _subjectTeacherView
+          ? 'Take attendance'
+          : _teacherView
+          ? 'Mark my class'
+          : 'Mark attendance',
+    );
+    final registerIcon = const Icon(Icons.fact_check_outlined);
+    final actions = Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _teacherView ? 'My Class Attendance' : 'School Attendance',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: 5),
-              Text(
-                '${_teacherView ? 'Assigned class registers and authorized cover' : 'Track and manage attendance'}${_termScope.isEmpty ? '' : ' · $_termScope'}',
-                style: const TextStyle(color: AppColors.muted),
-              ),
-            ],
+        if (widget.canAcknowledge &&
+            _liveClasses.any((item) => item.awaitingAcknowledgment))
+          OutlinedButton.icon(
+            key: const ValueKey('acknowledge-attendance-registers'),
+            onPressed: _acknowledging ? null : _openAcknowledgmentDialog,
+            icon: const Icon(Icons.verified_outlined),
+            label: const Text('Acknowledge registers'),
           ),
-        ),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            if (widget.canAcknowledge &&
-                _liveClasses.any((item) => item.awaitingAcknowledgment))
-              OutlinedButton.icon(
-                key: const ValueKey('acknowledge-attendance-registers'),
-                onPressed: _acknowledging ? null : _openAcknowledgmentDialog,
-                icon: const Icon(Icons.verified_outlined),
-                label: const Text('Acknowledge registers'),
-              ),
-            FilledButton.icon(
-              key: const ValueKey('mark-attendance'),
-              onPressed: _openClassChooser,
-              icon: const Icon(Icons.fact_check_outlined),
-              label: Text(_teacherView ? 'Mark my class' : 'Mark attendance'),
-            ),
-            if (_teacherView)
-              OutlinedButton.icon(
-                key: const ValueKey('take-authorized-class-attendance'),
-                onPressed: _openAuthorizedClassRegister,
-                icon: const Icon(Icons.add_moderator_outlined),
-                label: const Text('Take another class'),
-              ),
-          ],
-        ),
+        if (_teacherView && !_subjectTeacherView)
+          OutlinedButton.icon(
+            key: const ValueKey('take-authorized-class-attendance'),
+            onPressed: _openAuthorizedClassRegister,
+            icon: const Icon(Icons.add_moderator_outlined),
+            label: Text(schoolDay ? 'Take another class' : 'Another class'),
+          ),
+        if (schoolDay)
+          FilledButton.icon(
+            key: registerKey,
+            onPressed: openRegister,
+            icon: registerIcon,
+            label: registerLabel,
+          )
+        else
+          OutlinedButton.icon(
+            key: registerKey,
+            onPressed: openRegister,
+            icon: registerIcon,
+            label: registerLabel,
+          ),
       ],
     );
-  }
-
-  Widget _submissionBanner() {
-    final pending = _liveClasses.where((item) => item.pending).toList();
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF7E8),
-        border: Border.all(color: AppColors.amber.withValues(alpha: .35)),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: AppColors.amber.withValues(alpha: .15),
-              borderRadius: BorderRadius.circular(10),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 780) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, const SizedBox(height: 12), actions],
+          );
+        }
+        return Row(
+          children: [
+            title,
+            const SizedBox(width: 16),
+            Expanded(
+              child: Align(alignment: Alignment.centerRight, child: actions),
             ),
-            child: const Icon(
-              Icons.warning_amber_rounded,
-              color: AppColors.amber,
-            ),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Text(
-              '${pending.length} classes have not submitted attendance ${_isShowingToday ? 'today' : 'for this date'}',
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ),
-          TextButton(
-            key: const ValueKey('view-pending-attendance-classes'),
-            onPressed: () => _showPendingClasses(pending),
-            child: const Text('View classes'),
-          ),
-          IconButton(
-            tooltip: 'Dismiss',
-            onPressed: () => setState(() => _showSubmissionBanner = false),
-            icon: const Icon(Icons.close_rounded, size: 19),
-          ),
-        ],
-      ),
+          ],
+        );
+      },
     );
   }
 
   Widget _workflowSummary() {
-    if (_overview?.schoolDay == false) {
-      return Container(
-        key: const ValueKey('attendance-workflow-non-school-day'),
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3F6F5),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border),
-        ),
-        child: const Row(
-          children: [
-            Icon(Icons.event_busy_outlined, color: AppColors.muted),
-            SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Non-school day · no class registers are expected',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
     final classes = _liveClasses;
-    final notSubmitted = classes.where((item) => item.pending).length;
+    final notSubmitted = classes.where((item) => item.pending).toList();
     final awaiting = classes
         .where((item) => item.awaitingAcknowledgment)
         .length;
     final complete = classes
         .where((item) => item.status == AttendanceRegisterStatus.complete)
         .length;
+    final nonSchool = classes
+        .where((item) => item.status == AttendanceRegisterStatus.nonSchoolDay)
+        .length;
+    final expected = classes.length - nonSchool;
     return Wrap(
       key: const ValueKey('attendance-workflow-summary'),
       spacing: 10,
       runSpacing: 10,
       children: [
-        _workflowCount('Not submitted', notSubmitted, AppColors.amber),
-        _workflowCount('Awaiting acknowledgment', awaiting, AppColors.blue),
-        _workflowCount('Complete', complete, AppColors.green),
+        if (expected > 0) ...[
+          _workflowCount(
+            'Not submitted',
+            notSubmitted.length,
+            AppColors.amber,
+            total: expected,
+            onPressed: notSubmitted.isEmpty
+                ? null
+                : () => _showPendingClasses(notSubmitted),
+          ),
+          _workflowCount(
+            'Awaiting acknowledgment',
+            awaiting,
+            AppColors.blue,
+            total: expected,
+          ),
+          _workflowCount(
+            'Acknowledged',
+            complete,
+            AppColors.green,
+            total: expected,
+          ),
+        ] else
+          const Text('No registers expected'),
+        if (nonSchool > 0)
+          _workflowCount('Non-school day', nonSchool, AppColors.muted),
       ],
     );
   }
 
-  Widget _workflowCount(String label, int count, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .08),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: .22)),
+  Widget _workflowCount(
+    String label,
+    int count,
+    Color color, {
+    int? total,
+    VoidCallback? onPressed,
+  }) {
+    final statusColor = count == 0 ? AppColors.muted : color;
+    final text = Text(
+      total == null ? '$label · $count' : '$label ($count/$total)',
+      style: TextStyle(color: statusColor, fontWeight: FontWeight.w700),
+    );
+    final shape = StadiumBorder(
+      side: BorderSide(color: statusColor.withValues(alpha: .22)),
+    );
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: text),
+          if (onPressed != null) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, size: 17, color: statusColor),
+          ],
+        ],
       ),
-      child: Text(
-        '$label · $count',
-        style: TextStyle(color: color, fontWeight: FontWeight.w800),
-      ),
+    );
+    return Material(
+      color: statusColor.withValues(alpha: .08),
+      shape: shape,
+      child: onPressed == null
+          ? content
+          : Tooltip(
+              message: 'View pending classes',
+              child: InkWell(
+                key: const ValueKey('view-pending-attendance-classes'),
+                customBorder: shape,
+                onTap: onPressed,
+                child: content,
+              ),
+            ),
     );
   }
 
@@ -929,159 +927,149 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
 
   Widget _stats() {
     final summary = _overview!.today;
-    final periodDetail = _isShowingToday ? 'Today' : 'Selected date';
-    final displayedAttendanceRate = summary.totalStudents == 0
-        ? 0.0
-        : ((summary.present + summary.late) / summary.totalStudents) * 100;
-    final items = [
-      _DashboardStat(
-        label: 'Overall attendance',
-        value: '${displayedAttendanceRate.toStringAsFixed(1)}%',
-        detail: periodDetail,
-        icon: Icons.insights_rounded,
-        color: AppColors.green,
-        accent: true,
-      ),
-      _DashboardStat(
-        label: 'Present',
-        value: '${summary.present}',
-        detail: _isShowingToday
-            ? 'of ${summary.totalStudents} students'
-            : periodDetail,
-        icon: Icons.check_circle_outline_rounded,
-        color: AppColors.green,
-      ),
-      _DashboardStat(
-        label: 'Absent',
-        value: '${summary.absent}',
-        detail: 'Requires follow-up',
-        icon: Icons.person_off_outlined,
-        color: AppColors.red,
-      ),
-      _DashboardStat(
-        label: 'Late',
-        value: '${summary.late}',
-        detail: 'Arrived after roll call',
-        icon: Icons.schedule_outlined,
-        color: AppColors.amber,
-      ),
-    ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth < 760 ? 2 : 4;
-        final width = (constraints.maxWidth - ((columns - 1) * 12)) / columns;
-        return Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: items
-              .map((item) => SizedBox(width: width, child: _statCard(item)))
-              .toList(),
-        );
-      },
-    );
-  }
-
-  Widget _statCard(_DashboardStat item) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        gradient: item.accent
-            ? const LinearGradient(colors: [AppColors.green, Color(0xFF18786D)])
-            : null,
-        color: item.accent ? null : Colors.white,
-        border: Border.all(
-          color: item.accent ? Colors.transparent : AppColors.border,
-        ),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: item.accent
-                  ? Colors.white.withValues(alpha: .16)
-                  : item.color.withValues(alpha: .1),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(
-              item.icon,
-              color: item.accent ? Colors.white : item.color,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final recorded = summary.present + summary.absent + summary.late;
+    final coverage = '$recorded of ${summary.totalStudents} students recorded';
+    if (recorded == 0) {
+      return Card(
+        key: const ValueKey('attendance-daily-summary'),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 16,
+              runSpacing: 4,
               children: [
-                Text(
-                  item.label,
-                  style: TextStyle(
-                    color: item.accent
-                        ? Colors.white.withValues(alpha: .75)
-                        : AppColors.muted,
-                    fontSize: 12,
-                  ),
+                const Text(
+                  'Attendance pending',
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
-                Text(
-                  item.value,
-                  style: TextStyle(
-                    color: item.accent ? Colors.white : item.color,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                Text(
-                  item.detail,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: item.accent
-                        ? Colors.white.withValues(alpha: .65)
-                        : AppColors.muted,
-                    fontSize: 11,
-                  ),
-                ),
+                Text(coverage, style: const TextStyle(color: AppColors.muted)),
               ],
             ),
           ),
-        ],
+        ),
+      );
+    }
+
+    final complete = recorded == summary.totalStudents;
+    final attendanceRate = (summary.present + summary.late) * 100 / recorded;
+    final metrics = [
+      (
+        complete ? 'Overall attendance' : 'Recorded attendance',
+        '${attendanceRate.toStringAsFixed(1)}%',
+        AppColors.green,
+        complete ? null : coverage,
+      ),
+      ('Present', '${summary.present} / $recorded', AppColors.text, null),
+      (
+        'Absent',
+        '${summary.absent}',
+        summary.absent > 0 ? AppColors.red : AppColors.text,
+        null,
+      ),
+      (
+        'Late',
+        '${summary.late}',
+        summary.late > 0 ? AppColors.amber : AppColors.text,
+        null,
+      ),
+    ];
+    return Card(
+      key: const ValueKey('attendance-daily-summary'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth < 560 ? 2 : 4;
+            final width =
+                (constraints.maxWidth - ((columns - 1) * 16)) / columns;
+            return Wrap(
+              spacing: 16,
+              runSpacing: 12,
+              children: [
+                for (final metric in metrics)
+                  SizedBox(
+                    width: width,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          metric.$1,
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 13,
+                          ),
+                        ),
+                        Text(
+                          metric.$2,
+                          style: TextStyle(
+                            color: metric.$3,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (metric.$4 != null)
+                          Text(
+                            metric.$4!,
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
 
   Widget _classesCard() {
     final classes = _filteredClasses;
+    final classCount = _liveClasses.length;
     return Card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _cardHeader(
-            icon: Icons.menu_book_outlined,
-            title: 'Attendance by grade and stream',
-            action: _smallPill(
-              '${classes.length} of ${_liveClasses.length} classes',
-              AppColors.green,
+            title: 'Class registers',
+            action: Text(
+              classes.length == classCount
+                  ? '$classCount ${classCount == 1 ? 'class' : 'classes'}'
+                  : '${classes.length} of $classCount classes',
+              style: const TextStyle(color: AppColors.muted, fontSize: 12),
             ),
           ),
-          _classTableFilters(),
-          if (_selectedClassIds.isNotEmpty) _selectedClassesBar(),
-          const Divider(height: 1),
+          if (classCount > 0) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+              child: _workflowSummary(),
+            ),
+            _classTableFilters(),
+            if (_selectedClassIds.isNotEmpty) _selectedClassesBar(),
+            const Divider(height: 1),
+          ],
           if (classes.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(32),
+            Padding(
+              padding: const EdgeInsets.all(32),
               child: Column(
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.search_off_rounded,
                     size: 34,
                     color: AppColors.muted,
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: 8),
                   Text(
-                    'No classes match these filters.',
-                    style: TextStyle(
+                    classCount == 0
+                        ? 'No classes require a register for this date.'
+                        : 'No classes match these filters.',
+                    style: const TextStyle(
                       color: AppColors.muted,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1367,6 +1355,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
   DataRow _classTableRow(_ClassAttendanceSummary item, int index) {
     final selected = _selectedClassIds.contains(item.streamId);
     final canSelect = widget.canAcknowledge && item.awaitingAcknowledgment;
+    final hasAttendance =
+        item.status != AttendanceRegisterStatus.nonSchoolDay &&
+        item.present + item.absent + item.late > 0;
     void open() => _openRegister(item);
     return DataRow(
       selected: selected,
@@ -1443,9 +1434,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
           onTap: open,
         ),
         DataCell(Text('${item.totalStudents}'), onTap: open),
-        DataCell(Text('${item.present}'), onTap: open),
-        DataCell(Text('${item.absent}'), onTap: open),
-        DataCell(Text('${item.late}'), onTap: open),
+        DataCell(Text(hasAttendance ? '${item.present}' : '—'), onTap: open),
+        DataCell(Text(hasAttendance ? '${item.absent}' : '—'), onTap: open),
+        DataCell(Text(hasAttendance ? '${item.late}' : '—'), onTap: open),
         DataCell(
           _smallPill(_statusLabel(item.status), _statusColor(item.status)),
           onTap: open,
@@ -1524,7 +1515,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
             ? '${item.present} present · ${item.absent} absent · ${item.late} late · acknowledged'
             : 'Acknowledged by ${item.acknowledgedBy}',
       AttendanceRegisterStatus.nonSchoolDay =>
-        'No attendance is required for this date',
+        _overview?.schoolDay == true
+            ? 'Class-only non-school day'
+            : 'No attendance is required for this date',
     };
   }
 
@@ -1532,7 +1525,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     AttendanceRegisterStatus.notSubmitted => 'Not submitted',
     AttendanceRegisterStatus.awaitingAcknowledgment =>
       'Awaiting acknowledgment',
-    AttendanceRegisterStatus.complete => 'Complete',
+    AttendanceRegisterStatus.complete => 'Acknowledged',
     AttendanceRegisterStatus.nonSchoolDay => 'Non-school day',
   };
 
@@ -1543,28 +1536,16 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     AttendanceRegisterStatus.nonSchoolDay => AppColors.muted,
   };
 
-  Widget _alertsCard() {
-    final alerts = (_overview?.alerts ?? const <AttendanceAlert>[])
-        .where((alert) => !_isSubmissionAlert(alert))
-        .toList();
+  Widget _alertsCard(List<AttendanceAlert> alerts) {
     final visibleAlerts = alerts.take(3).toList();
     return Card(
       key: const ValueKey('attendance-alerts-card'),
       child: Column(
         children: [
           _cardHeader(
-            icon: Icons.notifications_none_rounded,
             title: 'Recent alerts',
             action: _smallPill('${alerts.length} active', AppColors.red),
           ),
-          if (alerts.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'No attendance alerts for this period.',
-                style: TextStyle(color: AppColors.muted),
-              ),
-            ),
           for (final alert in visibleAlerts) _alertRow(alert),
           if (alerts.length > visibleAlerts.length)
             TextButton(
@@ -1725,134 +1706,11 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     );
   }
 
-  Widget _quickActions() {
-    final actions = _teacherView
-        ? [
-            (
-              _subjectTeacherView ? 'Take attendance' : 'My class attendance',
-              _subjectTeacherView
-                  ? 'Use confirmed authorization'
-                  : 'Open an assigned class register',
-              Icons.fact_check_outlined,
-              AppColors.green,
-              _subjectTeacherView
-                  ? _openAuthorizedClassRegister
-                  : _openClassChooser,
-            ),
-            (
-              'Another class',
-              'Confirm authorization before submitting',
-              Icons.add_moderator_outlined,
-              AppColors.amber,
-              _openAuthorizedClassRegister,
-            ),
-            if (!_subjectTeacherView)
-              (
-                'My reports',
-                'Assigned-class attendance only',
-                Icons.bar_chart_rounded,
-                AppColors.blue,
-                () => setState(() => _showReports = true),
-              ),
-          ]
-        : [
-            (
-              'Take attendance',
-              'Mark a class register',
-              Icons.fact_check_outlined,
-              AppColors.green,
-              _openClassChooser,
-            ),
-            (
-              'View reports',
-              'Detailed analytics',
-              Icons.bar_chart_rounded,
-              AppColors.blue,
-              () => setState(() => _showReports = true),
-            ),
-            (
-              'Absent students',
-              'Review and contact guardians',
-              Icons.person_off_outlined,
-              AppColors.red,
-              () => _message('Absent students view opened.'),
-            ),
-            (
-              'Trends',
-              'Review attendance patterns',
-              Icons.trending_up_rounded,
-              AppColors.amber,
-              () => _message('Attendance trends view opened.'),
-            ),
-          ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth < 720 ? 2 : 4;
-        final width = (constraints.maxWidth - (12 * (columns - 1))) / columns;
-        return Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: actions
-              .map(
-                (item) => SizedBox(
-                  width: width,
-                  child: Card(
-                    child: InkWell(
-                      onTap: item.$5,
-                      borderRadius: BorderRadius.circular(16),
-                      child: Padding(
-                        padding: const EdgeInsets.all(18),
-                        child: Column(
-                          children: [
-                            Container(
-                              width: 42,
-                              height: 42,
-                              decoration: BoxDecoration(
-                                color: item.$4.withValues(alpha: .1),
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              child: Icon(item.$3, color: item.$4),
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              item.$1,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              item.$2,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              )
-              .toList(),
-        );
-      },
-    );
-  }
-
-  Widget _cardHeader({
-    required IconData icon,
-    required String title,
-    required Widget action,
-  }) {
+  Widget _cardHeader({required String title, required Widget action}) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       child: Row(
         children: [
-          Icon(icon, color: AppColors.green, size: 20),
-          const SizedBox(width: 9),
           Expanded(
             child: Text(
               title,
@@ -1894,7 +1752,10 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     }
     final selected = await showDialog<_ClassAttendanceSummary>(
       context: context,
-      builder: (context) => _ClassChooserDialog(classes: _liveClasses),
+      builder: (context) => _ClassChooserDialog(
+        classes: _liveClasses,
+        schoolDay: _overview!.schoolDay,
+      ),
     );
     if (selected != null) _openRegister(selected);
   }
@@ -1907,6 +1768,14 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     setState(() => _openClass = selected);
   }
 
+  void _returnFromRegister() {
+    setState(() {
+      _openClass = null;
+      _openAuthorizedClass = false;
+    });
+    _reloadOverview();
+  }
+
   void _message(String message) {
     ScaffoldMessenger.of(
       context,
@@ -1917,8 +1786,6 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
     widget.term,
     widget.academicYear,
   ].where((value) => value?.trim().isNotEmpty == true).join(' · ');
-
-  bool get _isShowingToday => _sameDate(_selectedDate, _todayDate);
 
   bool get _teacherView {
     final role = widget.viewerRole?.trim().toUpperCase();
@@ -2112,9 +1979,10 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen> {
 }
 
 class _ClassChooserDialog extends StatefulWidget {
-  const _ClassChooserDialog({required this.classes});
+  const _ClassChooserDialog({required this.classes, required this.schoolDay});
 
   final List<_ClassAttendanceSummary> classes;
+  final bool schoolDay;
 
   @override
   State<_ClassChooserDialog> createState() => _ClassChooserDialogState();
@@ -2131,7 +1999,7 @@ class _ClassChooserDialogState extends State<_ClassChooserDialog> {
         ? const <_ClassAttendanceSummary>[]
         : widget.classes.where((item) => item.group == _group).toList();
     return AlertDialog(
-      title: const Text('Take attendance'),
+      title: Text(widget.schoolDay ? 'Take attendance' : 'View class register'),
       content: SizedBox(
         width: 480,
         child: Column(
@@ -4350,22 +4218,4 @@ class _AttendanceAcknowledgmentDialogState
       ],
     );
   }
-}
-
-class _DashboardStat {
-  const _DashboardStat({
-    required this.label,
-    required this.value,
-    required this.detail,
-    required this.icon,
-    required this.color,
-    this.accent = false,
-  });
-
-  final String label;
-  final String value;
-  final String detail;
-  final IconData icon;
-  final Color color;
-  final bool accent;
 }

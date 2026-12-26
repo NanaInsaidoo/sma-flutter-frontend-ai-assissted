@@ -833,47 +833,93 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
   Future<void> _resolveNonSchoolDay(
     AttendanceDaySummary day,
     int termId,
+    bool classOnly,
   ) async {
-    final name = TextEditingController(text: 'No school');
-    final description = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    var name = classOnly ? 'Class non-school day' : 'No school';
+    var description = '';
     var type = 'Holiday';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialog) => AlertDialog(
-          title: const Text('Resolve as non-school day'),
+          title: Text(
+            classOnly
+                ? 'Class-only non-school day'
+                : 'Whole-school non-school day',
+          ),
+          scrollable: true,
           content: SizedBox(
             width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('Date: ${_attendanceDate(day.date)}'),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: name,
-                  decoration: const InputDecoration(labelText: 'Event name'),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: type,
-                  decoration: const InputDecoration(labelText: 'Event type'),
-                  items: const ['Holiday', 'Other']
-                      .map(
-                        (value) =>
-                            DropdownMenuItem(value: value, child: Text(value)),
-                      )
-                      .toList(),
-                  onChanged: (value) => setDialog(() => type = value ?? type),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: description,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Reason / description',
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${classOnly ? widget.streamName : 'All classes and staff'} · ${_attendanceDate(day.date)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 8),
+                  Text(
+                    classOnly
+                        ? 'This class will have no required attendance for this date.'
+                        : 'This date will be marked as a non-school day for the entire school.',
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+                  const SizedBox(height: 18),
+                  TextFormField(
+                    initialValue: name,
+                    onChanged: (value) => name = value,
+                    decoration: const InputDecoration(
+                      labelText: 'Event name *',
+                    ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    validator: (value) => (value ?? '').trim().isEmpty
+                        ? 'Enter an event name.'
+                        : (value ?? '').trim().length > 150
+                        ? 'Use 150 characters or fewer.'
+                        : null,
+                  ),
+                  if (!classOnly) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: type,
+                      decoration: const InputDecoration(
+                        labelText: 'Event type',
+                      ),
+                      items: const ['Holiday', 'Other']
+                          .map(
+                            (value) => DropdownMenuItem(
+                              value: value,
+                              child: Text(value),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) =>
+                          setDialog(() => type = value ?? type),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    onChanged: (value) => description = value,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      labelText: classOnly
+                          ? 'Reason *'
+                          : 'Reason / description',
+                    ),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
+                    validator: (value) =>
+                        classOnly && (value ?? '').trim().isEmpty
+                        ? 'Enter a reason.'
+                        : (value ?? '').trim().length > 1000
+                        ? 'Use 1000 characters or fewer.'
+                        : null,
+                  ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -882,26 +928,59 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Mark as non-school day'),
+              onPressed: () {
+                if (formKey.currentState?.validate() == true) {
+                  Navigator.pop(context, true);
+                }
+              },
+              child: Text(
+                classOnly ? 'Resolve for class' : 'Resolve for school',
+              ),
             ),
           ],
         ),
       ),
     );
-    if (confirmed != true || name.text.trim().isEmpty) return;
-    await _attendanceRepository.markNonSchoolDay(
-      customSchoolId: widget.customSchoolId,
-      termId: termId,
-      date: day.date,
-      name: name.text.trim(),
-      type: type,
-      description: description.text,
-    );
+    if (confirmed != true || !mounted) return;
+    try {
+      if (classOnly) {
+        await _attendanceRepository.markClassNonSchoolDay(
+          customSchoolId: widget.customSchoolId,
+          termId: termId,
+          streamId: widget.streamId,
+          date: day.date,
+          name: name.trim(),
+          reason: description.trim(),
+        );
+      } else {
+        await _attendanceRepository.markNonSchoolDay(
+          customSchoolId: widget.customSchoolId,
+          termId: termId,
+          date: day.date,
+          name: name.trim(),
+          type: type,
+          description: description.trim(),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$error')));
+      return;
+    }
     if (!mounted) return;
-    setState(() => _attendanceHistoryFuture = _loadAttendanceHistory());
+    setState(() {
+      _attendanceHistoryFuture = _loadAttendanceHistory();
+    });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Date resolved as a non-school day.')),
+      SnackBar(
+        content: Text(
+          classOnly
+              ? 'Class non-school day recorded.'
+              : 'Whole-school non-school day recorded.',
+        ),
+      ),
     );
   }
 
@@ -1990,7 +2069,8 @@ class _StreamAttendanceTab extends StatefulWidget {
   final Future<AttendanceTermHistory> historyFuture;
   final VoidCallback? onTakeAttendance;
   final ValueChanged<DateTime> onOpenDay;
-  final void Function(AttendanceDaySummary day, int termId) onResolveDay;
+  final void Function(AttendanceDaySummary day, int termId, bool classOnly)
+  onResolveDay;
   final VoidCallback onRetry;
   final bool canResolveNonSchoolDay;
 
@@ -2241,7 +2321,9 @@ class _StreamAttendanceTabState extends State<_StreamAttendanceTab> {
                           summary: completed
                               ? '${day.present + day.late}/${day.expectedStudents} present · ${day.absent} absent · ${day.late} late'
                               : nonSchool
-                              ? '${day.eventName}${day.eventDescription.isEmpty ? '' : ' · ${day.eventDescription}'}'
+                              ? '${day.classOnlyNonSchoolDay ? 'Class only' : 'Whole school'} · ${day.eventName}${day.eventDescription.isEmpty ? '' : ' · ${day.eventDescription}'}'
+                              : day.markedStudents > 0
+                              ? '${day.markedStudents} of ${day.expectedStudents} students marked'
                               : 'No register submitted for ${day.expectedStudents} students',
                           action: completed
                               ? (widget.onTakeAttendance != null
@@ -2301,52 +2383,171 @@ class _StreamAttendanceTabState extends State<_StreamAttendanceTab> {
   }
 
   Future<void> _showMissingActions(AttendanceDaySummary day, int termId) async {
-    if (!widget.canResolveNonSchoolDay) {
+    if (!widget.canResolveNonSchoolDay || day.markedStudents > 0) {
       widget.onOpenDay(day.date);
       return;
     }
-    final action = await showModalBottomSheet<String>(
+    final action = await showDialog<_MissingAttendanceAction>(
       context: context,
-      builder: (context) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.fact_check_outlined),
-              title: const Text('Take attendance'),
-              subtitle: Text(_attendanceDate(day.date)),
-              onTap: () => Navigator.pop(context, 'take'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.event_busy_outlined),
-              title: const Text('Resolve as non-school day'),
-              subtitle: const Text(
-                'Creates a school calendar event for this date',
+      builder: (context) => AlertDialog(
+        title: const Text('Resolve attendance'),
+        scrollable: true,
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${widget.streamName} · ${_attendanceDate(day.date)}',
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              onTap: () => Navigator.pop(context, 'resolve'),
-            ),
-          ],
+              const SizedBox(height: 16),
+              _AttendanceResolutionOption(
+                icon: Icons.fact_check_outlined,
+                title: 'Take attendance',
+                subtitle: 'Complete the register for this class.',
+                onTap: () => Navigator.pop(
+                  context,
+                  _MissingAttendanceAction.takeAttendance,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _AttendanceResolutionOption(
+                icon: Icons.groups_outlined,
+                title: 'Class-only non-school day',
+                subtitle: 'Excuse attendance for this class only.',
+                onTap: () =>
+                    Navigator.pop(context, _MissingAttendanceAction.classOnly),
+              ),
+              const SizedBox(height: 8),
+              _AttendanceResolutionOption(
+                icon: Icons.school_outlined,
+                title: 'Whole-school non-school day',
+                subtitle: 'Apply to every class and staff member.',
+                onTap: () => Navigator.pop(
+                  context,
+                  _MissingAttendanceAction.wholeSchool,
+                ),
+              ),
+            ],
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
       ),
     );
-    if (action == 'take') widget.onOpenDay(day.date);
-    if (action == 'resolve') widget.onResolveDay(day, termId);
+    if (!mounted) return;
+    switch (action) {
+      case _MissingAttendanceAction.takeAttendance:
+        widget.onOpenDay(day.date);
+      case _MissingAttendanceAction.classOnly:
+        widget.onResolveDay(day, termId, true);
+      case _MissingAttendanceAction.wholeSchool:
+        widget.onResolveDay(day, termId, false);
+      case null:
+        break;
+    }
   }
 
-  Future<void> _showNonSchoolDay(AttendanceDaySummary day) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      icon: const Icon(Icons.event_busy_outlined, color: AppColors.green),
-      title: Text(day.eventName.isEmpty ? 'Non-school day' : day.eventName),
-      content: Text(
-        '${_attendanceDate(day.date)}${day.eventDescription.isEmpty ? '' : '\n\n${day.eventDescription}'}',
-      ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
+  Future<void> _showNonSchoolDay(AttendanceDaySummary day) {
+    final eventName = day.eventName.trim();
+    final reason = day.eventDescription.trim();
+    final showEventName =
+        eventName.isNotEmpty &&
+        eventName != reason &&
+        !const {
+          'class non-school day',
+          'class-only non-school day',
+          'whole-school non-school day',
+          'non-school day',
+          'no school',
+        }.contains(eventName.toLowerCase());
+
+    return showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Non-school day'),
+        scrollable: true,
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                day.classOnlyNonSchoolDay
+                    ? '${_attendanceDate(day.date)} has been marked as a non-school day for ${widget.streamName} only. Attendance is not required.'
+                    : '${_attendanceDate(day.date)} has been marked as a non-school day for the whole school. Attendance is not required.',
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                'Reason',
+                style: TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                !showEventName && reason.isEmpty
+                    ? 'No reason recorded'
+                    : [
+                        if (showEventName) eventName,
+                        if (reason.isNotEmpty) reason,
+                      ].join('\n'),
+              ),
+              const Divider(height: 28, color: AppColors.border),
+              Text(
+                'Recorded by ${day.recordedBy.trim().isEmpty ? 'Unknown user' : day.recordedBy.trim()}'
+                '${day.recordedAt == null ? '' : ' on ${_attendanceDate(day.recordedAt!)}'}',
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+            ],
+          ),
         ),
-      ],
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _MissingAttendanceAction { takeAttendance, classOnly, wholeSchool }
+
+class _AttendanceResolutionOption extends StatelessWidget {
+  const _AttendanceResolutionOption({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+      side: const BorderSide(color: AppColors.border),
     ),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+    leading: Icon(icon, color: AppColors.green),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    subtitle: Text(subtitle),
+    trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+    onTap: onTap,
   );
 }
 

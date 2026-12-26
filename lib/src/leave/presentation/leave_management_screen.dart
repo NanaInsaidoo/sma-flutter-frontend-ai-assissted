@@ -45,6 +45,7 @@ const _leaveTableFields = [
   'endDate',
   'days',
   'status',
+  'periodStatus',
   'createdAt',
 ];
 
@@ -55,6 +56,7 @@ Future<bool?> showLeaveRequestDetails({
   required int requestId,
   LeaveJson? contextData,
   VoidCallback? onChanged,
+  bool readOnly = false,
 }) => showDialog<bool>(
   context: context,
   barrierDismissible: false,
@@ -63,12 +65,45 @@ Future<bool?> showLeaveRequestDetails({
     id: requestId,
     contextData: contextData,
     onChanged: onChanged,
+    readOnly: readOnly,
   ),
 );
 String _date(DateTime date) => date.toIso8601String().split('T').first;
 List<LeaveJson> _maps(dynamic value) => (value as List? ?? [])
     .map((e) => Map<String, dynamic>.from(e as Map))
     .toList();
+
+class _LeavePeriodIndicator extends StatelessWidget {
+  const _LeavePeriodIndicator({required this.period});
+
+  final Object? period;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = leavePeriodLabel(period);
+    if (label == null) return const SizedBox.shrink();
+    final color = switch (period) {
+      'UPCOMING' => AppColors.blue,
+      'ONGOING' => AppColors.green,
+      _ => AppColors.muted,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        border: Border.all(color: color.withValues(alpha: .35)),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
 
 class LeaveManagementScreen extends StatefulWidget {
   const LeaveManagementScreen({
@@ -91,11 +126,11 @@ class LeaveManagementScreen extends StatefulWidget {
 class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
   LeaveJson? _context, _result;
   List<LeaveJson> _balances = [];
-  String? _error, _status;
+  String? _error, _status, _periodStatus;
   int? _staff;
   int _page = 0, _year = DateTime.now().year, _loadId = 0;
   bool _loading = true;
-  int _sortColumn = 7;
+  int _sortColumn = _leaveTableFields.indexOf('createdAt');
   bool _sortAscending = false;
   DateTimeRange? _range;
   bool _calendarView = false;
@@ -122,6 +157,7 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
       _staff = widget.staffUserId;
       _page = 0;
       _status = null;
+      _periodStatus = null;
       _range = null;
       _load();
     }
@@ -151,10 +187,12 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
               month: _calendarMonth,
               staffId: staffId,
               status: _status,
+              periodStatus: _periodStatus,
             )
           : await widget.api.list(
               staffId: staffId,
               status: _status,
+              periodStatus: _periodStatus,
               from: _range == null ? null : _date(_range!.start),
               to: _range == null ? null : _date(_range!.end),
               page: _page,
@@ -306,6 +344,7 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
             onSelected: (status) {
               setState(() {
                 _status = status;
+                _periodStatus = null;
                 _page = 0;
               });
               _load();
@@ -391,6 +430,7 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
                           ),
                         ),
                       SizedBox(
+                        key: const ValueKey('leave-status-filter'),
                         width: 215,
                         child: DropdownButtonFormField<String>(
                           isExpanded: true,
@@ -424,6 +464,42 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
                               : (v) {
                                   setState(() {
                                     _status = v == '' ? null : v;
+                                    _page = 0;
+                                  });
+                                  _load();
+                                },
+                        ),
+                      ),
+                      SizedBox(
+                        key: const ValueKey('leave-period-filter'),
+                        width: 180,
+                        child: DropdownButtonFormField<String>(
+                          key: ValueKey('leave-period-$_periodStatus'),
+                          isExpanded: true,
+                          value: _periodStatus ?? '',
+                          decoration: const InputDecoration(
+                            labelText: 'Leave period',
+                          ),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('All periods'),
+                            ),
+                            for (final period in [
+                              'UPCOMING',
+                              'ONGOING',
+                              'PAST',
+                            ])
+                              DropdownMenuItem(
+                                value: period,
+                                child: Text(leavePeriodLabel(period)!),
+                              ),
+                          ],
+                          onChanged: _loading
+                              ? null
+                              : (value) {
+                                  setState(() {
+                                    _periodStatus = value == '' ? null : value;
                                     _page = 0;
                                   });
                                   _load();
@@ -603,7 +679,7 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    'Inclusive calendar days, including weekends. No automatic carry-over.',
+                    'Leave balances count weekdays. No automatic carry-over.',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -819,6 +895,7 @@ class _LeaveRequestsTableState extends State<_LeaveRequestsTable> {
     'End date',
     'Days',
     'Status',
+    'Leave period',
     'Requested',
   ];
 
@@ -985,11 +1062,24 @@ class _LeaveRequestsTableState extends State<_LeaveRequestsTable> {
                             ),
                             DataCell(
                               Tooltip(
-                                message: 'Inclusive calendar days',
+                                message: 'Leave days (Monday to Friday)',
                                 child: Text('${widget.rows[i]['days']}'),
                               ),
                             ),
                             DataCell(_status(widget.rows[i])),
+                            DataCell(
+                              leavePeriodLabel(
+                                        widget.rows[i]['periodStatus'],
+                                      ) ==
+                                      null
+                                  ? const Text(
+                                      '—',
+                                      style: TextStyle(color: AppColors.muted),
+                                    )
+                                  : _LeavePeriodIndicator(
+                                      period: widget.rows[i]['periodStatus'],
+                                    ),
+                            ),
                             DataCell(
                               Tooltip(
                                 message: formatLeaveDateTime(
@@ -1014,13 +1104,21 @@ class _LeaveRequestsTableState extends State<_LeaveRequestsTable> {
   );
 }
 
-Widget _errorPanel(String message, VoidCallback retry) => Padding(
-  padding: const EdgeInsets.symmetric(vertical: 12),
+Widget _errorPanel(String message, VoidCallback retry) => Container(
+  margin: const EdgeInsets.symmetric(vertical: 12),
+  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+  decoration: BoxDecoration(
+    color: AppColors.red.withValues(alpha: .05),
+    border: Border.all(color: AppColors.red.withValues(alpha: .25)),
+    borderRadius: BorderRadius.circular(12),
+  ),
   child: Row(
+    mainAxisSize: MainAxisSize.min,
     children: [
       const Icon(Icons.error_outline, color: AppColors.red),
       const SizedBox(width: 8),
-      Expanded(child: Text(message)),
+      Flexible(child: Text(message)),
+      const SizedBox(width: 12),
       TextButton(onPressed: retry, child: const Text('Retry')),
     ],
   ),
@@ -1068,8 +1166,8 @@ class _LeaveFormState extends State<_LeaveForm> {
                 widget.contextData['currentUserId'])
             as int;
     _type = _saved?['typeCode'];
-    _start = DateTime.tryParse('${_saved?['startDate']}');
-    _end = DateTime.tryParse('${_saved?['endDate']}');
+    _start = parseLeaveDate(_saved?['startDate']);
+    _end = parseLeaveDate(_saved?['endDate']);
     final savedNotes = '${_saved?['notes'] ?? ''}'.trim();
     _notes = TextEditingController(
       text: savedNotes.isNotEmpty ? savedNotes : '${_saved?['reason'] ?? ''}',
@@ -1202,7 +1300,7 @@ class _LeaveFormState extends State<_LeaveForm> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Dates count as inclusive calendar days, including weekends. Another authorised leave approver reviews the request.',
+                  'Leave days exclude weekends. Another authorised leave approver reviews the request.',
                 ),
                 const SizedBox(height: 18),
                 if (widget.lockStaff)
@@ -1253,6 +1351,7 @@ class _LeaveFormState extends State<_LeaveForm> {
                       )
                       .toList(),
                   onChanged: _busy ? null : (v) => setState(() => _type = v),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (v) => v == null ? 'Select a leave type' : null,
                 ),
                 const SizedBox(height: 14),
@@ -1282,7 +1381,7 @@ class _LeaveFormState extends State<_LeaveForm> {
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      '${_end!.difference(_start!).inDays + 1} calendar days',
+                      formatLeaveDayCount(countLeaveDays(_start!, _end!)),
                     ),
                   ),
                 const SizedBox(height: 14),
@@ -1293,6 +1392,7 @@ class _LeaveFormState extends State<_LeaveForm> {
                   maxLines: 3,
                   maxLength: 2000,
                   decoration: const InputDecoration(labelText: 'Notes'),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: (v) =>
                       v?.trim().isNotEmpty == true ? null : 'Enter notes',
                 ),
@@ -1374,11 +1474,13 @@ class _LeaveDetail extends StatefulWidget {
     required this.id,
     this.contextData,
     this.onChanged,
+    required this.readOnly,
   });
   final LeaveApiClient api;
   final int id;
   final LeaveJson? contextData;
   final VoidCallback? onChanged;
+  final bool readOnly;
   @override
   State<_LeaveDetail> createState() => _LeaveDetailState();
 }
@@ -1401,7 +1503,9 @@ class _LeaveDetailState extends State<_LeaveDetail> {
     });
     try {
       final r = await widget.api.detail(widget.id);
-      final ctx = widget.contextData ?? _context ?? await widget.api.context();
+      final ctx = widget.readOnly
+          ? null
+          : widget.contextData ?? _context ?? await widget.api.context();
       if (mounted) {
         setState(() {
           _request = r;
@@ -1488,7 +1592,12 @@ class _LeaveDetailState extends State<_LeaveDetail> {
               autofocus: true,
               maxLines: 3,
               maxLength: 2000,
-              onChanged: (value) => enteredReason = value,
+              onChanged: (value) {
+                enteredReason = value;
+                if (validation != null && value.trim().isNotEmpty) {
+                  setLocal(() => validation = null);
+                }
+              },
               decoration: InputDecoration(
                 labelText: label,
                 errorText: validation,
@@ -1573,6 +1682,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
   @override
   Widget build(BuildContext context) {
     final r = _request;
+    final showActions = !widget.readOnly && !_actionsLocked;
     final pending = r?['status'] == 'PENDING_APPROVAL';
     final changePending = r?['changeStatus'] == 'PENDING_APPROVAL';
     final canWithdraw =
@@ -1612,15 +1722,23 @@ class _LeaveDetailState extends State<_LeaveDetail> {
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
-                  Chip(label: Text(leaveLabel(r['status']))),
+                  Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Chip(label: Text(leaveLabel(r['status']))),
+                      if (leavePeriodLabel(r['periodStatus']) != null)
+                        _LeavePeriodIndicator(period: r['periodStatus']),
+                    ],
+                  ),
                   const SizedBox(height: 8),
                   Text(
-                    '${formatLeaveDateRange(r['startDate'], r['endDate'])} · ${r['requestedDays'] ?? r['days']} calendar days',
+                    '${formatLeaveDateRange(r['startDate'], r['endDate'])} · ${formatLeaveDayCount(r['requestedDays'] ?? r['days'])}',
                   ),
                   if (r['actualEndDate'] != null) ...[
                     const SizedBox(height: 6),
                     Text(
-                      'Actual leave: ${formatLeaveDateRange(r['startDate'], r['actualEndDate'])} · ${r['days']} days taken',
+                      'Actual leave: ${formatLeaveDateRange(r['startDate'], r['actualEndDate'])} · ${formatLeaveDayCount(r['days'])} taken',
                       style: const TextStyle(
                         color: AppColors.green,
                         fontWeight: FontWeight.w700,
@@ -1735,7 +1853,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
             onPressed: _busy ? null : () => Navigator.pop(context, _changed),
             child: const Text('Close'),
           ),
-          if (!_actionsLocked && canWithdraw)
+          if (showActions && canWithdraw)
             TextButton(
               onPressed: _busy
                   ? null
@@ -1750,7 +1868,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
                 changePending ? 'Withdraw leave change' : 'Withdraw request',
               ),
             ),
-          if (!_actionsLocked && canRevoke)
+          if (showActions && canRevoke)
             OutlinedButton(
               onPressed: _busy
                   ? null
@@ -1761,7 +1879,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
                     ),
               child: const Text('Revoke approval'),
             ),
-          if (!_actionsLocked &&
+          if (showActions &&
               r?['canRequestEarlyReturn'] == true &&
               r?['canEdit'] != true)
             OutlinedButton(
@@ -1770,7 +1888,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
                   : () => _requestLeaveChange('EARLY_RETURN'),
               child: const Text('Request early return'),
             ),
-          if (!_actionsLocked && r?['canEdit'] == true)
+          if (showActions && r?['canEdit'] == true)
             FilledButton(
               onPressed: _busy ? null : _edit,
               child: Text(
@@ -1779,7 +1897,7 @@ class _LeaveDetailState extends State<_LeaveDetail> {
                     : 'Edit request',
               ),
             ),
-          if (!_actionsLocked && r?['canReview'] == true) ...[
+          if (showActions && r?['canReview'] == true) ...[
             OutlinedButton(
               onPressed: _busy
                   ? null
@@ -2008,7 +2126,7 @@ class _AllowanceDialogState extends State<_AllowanceDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                'Use the school’s agreed allowance in calendar days. Changes are audited. Approved and pending days cannot be removed.',
+                'Use the school’s agreed allowance in leave days. Changes are audited. Approved and pending days cannot be removed.',
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
@@ -2029,7 +2147,7 @@ class _AllowanceDialogState extends State<_AllowanceDialog> {
                 enabled: !_busy,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  labelText: 'Annual allowance (calendar days)',
+                  labelText: 'Annual allowance (leave days)',
                 ),
               ),
               const SizedBox(height: 12),

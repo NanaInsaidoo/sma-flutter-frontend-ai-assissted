@@ -6,6 +6,38 @@ import 'package:http/testing.dart';
 import 'package:school_management_app/src/staff/data/staff_api_client.dart';
 
 void main() {
+  test(
+    'sends completed onboarding references together and skips an empty list',
+    () async {
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        return http.Response('', 204);
+      });
+      final api = StaffApiClient(accessToken: 'token', client: client);
+      await api.saveOnboardingEmploymentReferences(
+        staffId: 'STAFF-1',
+        references: [],
+      );
+      expect(requests, isEmpty);
+
+      final references = <Map<String, dynamic>>[
+        {'referenceName': 'Ama'},
+        {'referenceName': 'Kojo'},
+      ];
+      await api.saveOnboardingEmploymentReferences(
+        staffId: 'STAFF-1',
+        references: references,
+      );
+      expect(requests.single.method, 'POST');
+      expect(
+        requests.single.url.path,
+        endsWith('/staff-management/STAFF-1/employment-reference/batch'),
+      );
+      expect(jsonDecode(requests.single.body), {'references': references});
+    },
+  );
+
   test('loads class and subject assignments by staff profile id', () async {
     final client = MockClient((request) async {
       final path = request.url.path;

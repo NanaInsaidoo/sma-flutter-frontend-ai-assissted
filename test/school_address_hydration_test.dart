@@ -7,6 +7,45 @@ import 'package:school_management_app/src/platform/presentation/school_creation_
 import 'support/fake_platform_repository.dart';
 
 void main() {
+  testWidgets('fee approvals note does not block school onboarding', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SchoolCreationScreen(
+            accessToken: 'preview',
+            onRefreshAccessToken: () async => null,
+            repository: _AddressRepository(),
+            existingSchool: _school,
+            initialStep: 8,
+            initialLookups: _addressLookups,
+            initialRecord: _addressRecord,
+            onBack: () {},
+            onCreated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Set up two users for fee approvals'), findsOneWidget);
+    expect(find.textContaining('invite the second user later'), findsOneWidget);
+    final confirm = find.textContaining('I confirm that all the information');
+    await tester.ensureVisible(confirm);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Submit'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('School submitted successfully'), findsOneWidget);
+    await tester.tap(find.text('Back to Schools'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('hydrates the live district and address response', (
     tester,
   ) async {

@@ -45,6 +45,8 @@ void main() {
       search: 'Ama',
       page: 0,
       size: 20,
+      sortBy: 'totalFees',
+      ascending: false,
     );
     await api.getFeeManagementClasses(customSchoolId: 'SCH-001', termId: 44);
     await api.getFeeManagementArrears(customSchoolId: 'SCH-001', termId: 44);
@@ -59,6 +61,8 @@ void main() {
     expect(requests[1].url.queryParameters['gradeLevelId'], '9');
     expect(requests[1].url.queryParameters['paymentStatus'], 'NO_FEES');
     expect(requests[1].url.queryParameters['search'], 'Ama');
+    expect(requests[1].url.queryParameters['sortBy'], 'totalFees');
+    expect(requests[1].url.queryParameters['ascending'], 'false');
   });
 
   test(

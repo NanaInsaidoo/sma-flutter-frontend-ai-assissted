@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../common/display_formatters.dart';
+import '../../common/approver_picker.dart';
 import '../../theme/app_theme.dart';
 import '../data/incident_api_client.dart';
 import '../domain/incident_models.dart';
@@ -2614,6 +2614,7 @@ class _CloseIncidentDialogState extends State<_CloseIncidentDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Close incident'),
+    scrollable: true,
     content: SizedBox(
       width: 470,
       child: Form(
@@ -2654,25 +2655,25 @@ class _CloseIncidentDialogState extends State<_CloseIncidentDialog> {
                 labelText: 'Closing note *',
                 hintText: 'Summarize the outcome and any outstanding concern.',
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) => value?.trim().isEmpty != false
                   ? 'Enter a closing note'
                   : null,
             ),
             const SizedBox(height: 14),
-            DropdownButtonFormField<int>(
+            ApproverFormField<int>(
               key: const Key('incident-closure-approver'),
               value: _approverId,
               decoration: const InputDecoration(
                 labelText: 'Closure approver *',
                 hintText: 'Select another authorized person',
               ),
-              items: widget.approvers
+              options: widget.approvers
                   .map(
-                    (approver) => DropdownMenuItem(
+                    (approver) => ApproverOption(
                       value: approver.id,
-                      child: Text(
-                        '${approver.name} · ${displayRoleName(approver.role)}',
-                      ),
+                      name: approver.name,
+                      role: approver.role,
                     ),
                   )
                   .toList(growable: false),
@@ -2755,6 +2756,7 @@ class _ReopenIncidentDialogState extends State<_ReopenIncidentDialog> {
                 labelText: 'Reopening comment *',
                 hintText: 'Explain why this incident needs more work.',
               ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) => value?.trim().isEmpty != false
                   ? 'Enter a reopening comment'
                   : null,
@@ -3113,12 +3115,14 @@ class _EditIncidentDialogState extends State<_EditIncidentDialog> {
               TextFormField(
                 controller: _title,
                 decoration: const InputDecoration(labelText: 'Title'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const SizedBox(height: 10),
               TextFormField(
                 controller: _location,
                 decoration: const InputDecoration(labelText: 'Location'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const SizedBox(height: 10),
@@ -3142,6 +3146,7 @@ class _EditIncidentDialogState extends State<_EditIncidentDialog> {
                 minLines: 4,
                 maxLines: 7,
                 decoration: const InputDecoration(labelText: 'Description'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const SizedBox(height: 10),
@@ -3174,6 +3179,7 @@ class _EditIncidentDialogState extends State<_EditIncidentDialog> {
                   decoration: const InputDecoration(
                     labelText: 'Other party notified *',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: _required,
                 ),
               ],
@@ -3197,6 +3203,7 @@ class _EditIncidentDialogState extends State<_EditIncidentDialog> {
                   decoration: const InputDecoration(
                     labelText: 'Follow-up notes',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: _required,
                 ),
               ],
@@ -3339,6 +3346,7 @@ class _EscalationDialogState extends State<_EscalationDialog> {
                 prefixIcon: Icon(Icons.search_rounded),
               ),
               onChanged: _searchStaff,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (_) =>
                   _selectedStaff == null ? 'Select a staff member' : null,
             ),
@@ -3613,6 +3621,7 @@ class _CreateIncidentDialogState extends State<_CreateIncidentDialog> {
                     )
                     .toList(),
                 onChanged: (value) => setState(() => _type = value),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) =>
                     value == null ? 'Select an incident type' : null,
               ),
@@ -3635,12 +3644,14 @@ class _CreateIncidentDialogState extends State<_CreateIncidentDialog> {
               TextFormField(
                 controller: _title,
                 decoration: const InputDecoration(labelText: 'Incident title'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _location,
                 decoration: const InputDecoration(labelText: 'Location'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const SizedBox(height: 12),
@@ -3649,6 +3660,7 @@ class _CreateIncidentDialogState extends State<_CreateIncidentDialog> {
                 minLines: 4,
                 maxLines: 6,
                 decoration: const InputDecoration(labelText: 'Description'),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: _required,
               ),
               const Align(
@@ -3686,6 +3698,7 @@ class _CreateIncidentDialogState extends State<_CreateIncidentDialog> {
                   decoration: const InputDecoration(
                     labelText: 'Other party notified *',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   validator: _required,
                 ),
               ],

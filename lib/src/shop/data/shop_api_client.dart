@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
+import '../../expenses/data/finance_api_client.dart';
 
 typedef ShopJson = Map<String, dynamic>;
 
@@ -17,6 +18,11 @@ class ShopApiClient {
   String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
+  FinanceApiClient get refundFinanceApi => FinanceApiClient(
+    accessToken: accessToken,
+    onRefreshAccessToken: onRefreshAccessToken,
+    client: _client,
+  );
   String get _base =>
       '${ApiConfig.baseUrl}/api/schools/${Uri.encodeComponent(schoolId)}/shop';
 
@@ -124,6 +130,10 @@ class ShopApiClient {
           body: body,
         ),
       );
+  Future<ShopJson> changeSellingPrice(int id, ShopJson body) async =>
+      Map<String, dynamic>.from(
+        await _send('PUT', '/items/$id/selling-price', body: body),
+      );
   Future<List<ShopJson>> purchases() async =>
       (await _send('GET', '/purchases') as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
@@ -132,6 +142,10 @@ class ShopApiClient {
       Map<String, dynamic>.from(await _send('POST', '/purchases', body: body));
   Future<ShopJson> recordStock(ShopJson body) async =>
       Map<String, dynamic>.from(await _send('POST', '/stock', body: body));
+  Future<ShopJson> transferQuarantine(int itemId, ShopJson body) async =>
+      Map<String, dynamic>.from(
+        await _send('POST', '/quarantine/$itemId/transfer', body: body),
+      );
   Future<List<ShopJson>> stockMovements() async =>
       (await _send('GET', '/stock-movements') as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
@@ -159,11 +173,19 @@ class ShopApiClient {
     ShopJson row,
     String action, {
     String? reason,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
   }) async => Map<String, dynamic>.from(
     await _send(
       'POST',
       '/consignments/${row['id']}/acceptance',
-      body: {'action': action, 'reason': reason, 'version': row['version']},
+      body: {
+        'action': action,
+        'reason': reason,
+        'version': row['version'],
+        'receivedQuantity': receivedQuantity,
+        'itemsInRecipientPossession': itemsInRecipientPossession,
+      },
     ),
   );
   Future<ShopJson> returnStock(
@@ -187,6 +209,7 @@ class ShopApiClient {
     int? receivedQuantity,
     String? condition,
     String? note,
+    bool? itemsInRecipientPossession,
   }) async => Map<String, dynamic>.from(
     await _send(
       'POST',
@@ -194,6 +217,7 @@ class ShopApiClient {
       body: {
         'action': action,
         'receivedQuantity': receivedQuantity,
+        'itemsInRecipientPossession': itemsInRecipientPossession,
         'condition': condition,
         'note': note,
         'version': row['version'],
@@ -228,6 +252,24 @@ class ShopApiClient {
       (await _send('GET', '/returns') as List)
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
+  Future<List<ShopJson>> replacementStock(int itemId) async =>
+      (await _send('GET', '/returns/replacement-stock?itemId=$itemId') as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+
+  Future<ShopJson> releaseReplacement(ShopJson row, String token) async =>
+      Map<String, dynamic>.from(
+        await _send(
+          'POST',
+          '/returns/${row['id']}/release-replacement',
+          body: {
+            'version': row['version'],
+            'token': token,
+            'itemsHandedOver': true,
+          },
+        ),
+      );
+
   Future<ShopJson> requestCustomerReturn(ShopJson body) async =>
       Map<String, dynamic>.from(await _send('POST', '/returns', body: body));
   Future<ShopJson> decideCustomerReturn(
@@ -259,17 +301,27 @@ class ShopApiClient {
 
   Future<ShopJson> issueReceipt(ShopJson body) async =>
       Map<String, dynamic>.from(await _send('POST', '/receipts', body: body));
-  Future<List<ShopJson>> receipts({String? status, String? query}) async {
+  Future<List<ShopJson>> receipts({
+    String? status,
+    String? query,
+    bool forRelease = false,
+  }) async {
     final q = Uri(
       queryParameters: {
         if (status?.isNotEmpty == true) 'status': status,
         if (query?.isNotEmpty == true) 'q': query,
+        if (forRelease) 'forRelease': 'true',
       },
     ).query;
     return (await _send('GET', '/receipts${q.isEmpty ? '' : '?$q'}') as List)
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
   }
+
+  Future<List<ShopJson>> releasedReceipts() async =>
+      (await _send('GET', '/receipts/released') as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
 
   Future<ShopJson> redeem(ShopJson receipt) async => Map<String, dynamic>.from(
     await _send(
@@ -332,13 +384,22 @@ class ShopApiClient {
       (await _send('GET', '/period-reconciliations') as List)
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+  Future<ShopJson> requestReconciliation(String reason, int managerId) async =>
+      Map<String, dynamic>.from(
+        await _send(
+          'POST',
+          '/period-reconciliations/request',
+          body: {'reason': reason, 'managerId': managerId},
+        ),
+      );
   Future<ShopJson> startPeriod({
     required int staffId,
     bool refresh = false,
+    int? requestId,
   }) async => Map<String, dynamic>.from(
     await _send(
       'POST',
-      '/period-reconciliations/start?staffId=$staffId&refresh=$refresh',
+      '/period-reconciliations/start?staffId=$staffId&refresh=$refresh${requestId == null ? '' : '&requestId=$requestId'}',
     ),
   );
   Future<ShopJson> period(int id) async => Map<String, dynamic>.from(
@@ -363,6 +424,9 @@ class ShopApiClient {
       (await _send('GET', '/period-reconciliations/cash-handovers') as List)
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+  Future<ShopJson> availableRemittanceCash() async => Map<String, dynamic>.from(
+    await _send('GET', '/period-reconciliations/cash-handovers/available'),
+  );
   Future<ShopJson> handOverCash(ShopJson body) async =>
       Map<String, dynamic>.from(
         await _send(

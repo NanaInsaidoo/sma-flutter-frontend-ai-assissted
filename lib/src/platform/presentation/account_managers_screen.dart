@@ -893,6 +893,7 @@ class _CreateAccountManagerDialogState
                   child: DropdownButtonFormField<PlatformRole>(
                     value: _accountType,
                     hint: const Text('Select account type'),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) =>
                         value == null ? 'Select account type' : null,
                     decoration: const InputDecoration(
@@ -985,6 +986,7 @@ class _CreateAccountManagerDialogState
                   child: DropdownButtonFormField<String>(
                     value: _inviteMethod,
                     hint: const Text('Select invite method'),
+                    autovalidateMode: AutovalidateMode.onUserInteraction,
                     validator: (value) =>
                         value == null ? 'Select invite method' : null,
                     decoration: const InputDecoration(
@@ -1041,6 +1043,7 @@ class _DialogField extends StatelessWidget {
       child: TextFormField(
         controller: controller,
         keyboardType: keyboardType,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         validator:
             validator ??
             (value) => value == null || value.trim().isEmpty

@@ -647,6 +647,7 @@ class FeeClassStructure {
     this.changePending = false,
     this.createdBy = '',
     this.creatorOwned = false,
+    this.updatedAt = '',
   });
 
   final int structureId;
@@ -675,6 +676,7 @@ class FeeClassStructure {
   final bool changePending;
   final String createdBy;
   final bool creatorOwned;
+  final String updatedAt;
 
   factory FeeClassStructure.fromJson(Map<String, dynamic> json) {
     return FeeClassStructure(
@@ -713,6 +715,7 @@ class FeeClassStructure {
       changePending: json['changePending'] == true,
       createdBy: '${json['createdBy'] ?? ''}',
       creatorOwned: json['creatorOwned'] == true,
+      updatedAt: _approvalTimestamp(json['updatedAt']),
     );
   }
 }
@@ -1048,6 +1051,8 @@ class FeeWaiverType {
     required this.defaultValue,
     required this.scope,
     required this.active,
+    this.feeMasterItemIds = const [],
+    this.adjustmentType = 'DISCOUNT',
   });
 
   final int id;
@@ -1057,9 +1062,13 @@ class FeeWaiverType {
   final double defaultValue;
   final String scope;
   final bool active;
+  final List<int> feeMasterItemIds;
+  final String adjustmentType;
 
   bool get isPercentage => valueType == 'PERCENTAGE';
   bool get appliesToAllFees => scope == 'ALL_FEES';
+  bool get isSurcharge => adjustmentType == 'SURCHARGE';
+  String get adjustmentLabel => isSurcharge ? 'Surcharge' : 'Discount';
 
   factory FeeWaiverType.fromJson(Map<String, dynamic> json) => FeeWaiverType(
     id: _intValue(json['id']),
@@ -1069,6 +1078,10 @@ class FeeWaiverType {
     defaultValue: _doubleValue(json['defaultValue']),
     scope: '${json['scope'] ?? ''}'.toUpperCase(),
     active: json['active'] != false,
+    adjustmentType: '${json['adjustmentType'] ?? 'DISCOUNT'}'.toUpperCase(),
+    feeMasterItemIds: (json['feeMasterItemIds'] as List? ?? [])
+        .map(_intValue)
+        .toList(),
   );
 }
 
@@ -1110,6 +1123,7 @@ class FeeWaiverAssignment {
     required this.assessments,
     required this.createdAt,
     this.createdById,
+    this.applicationId,
     this.createdByName = '',
     this.assignedApproverId,
     this.assignedApproverName = '',
@@ -1121,6 +1135,7 @@ class FeeWaiverAssignment {
     this.reviewedAt,
     this.creatorOwned = false,
     this.canApprove = false,
+    this.adjustmentType = 'DISCOUNT',
   });
 
   final int id;
@@ -1140,6 +1155,7 @@ class FeeWaiverAssignment {
   final List<FeeWaiverAssessment> assessments;
   final DateTime? createdAt;
   final int? createdById;
+  final int? applicationId;
   final String createdByName;
   final int? assignedApproverId;
   final String assignedApproverName;
@@ -1151,10 +1167,13 @@ class FeeWaiverAssignment {
   final DateTime? reviewedAt;
   final bool creatorOwned;
   final bool canApprove;
+  final String adjustmentType;
 
   bool get isDraft => status == 'DRAFT';
   bool get isPending => status == 'PENDING_APPROVAL';
   bool get isActive => status == 'ACTIVE';
+  bool get isSurcharge => adjustmentType == 'SURCHARGE';
+  double get adjustmentAmount => waivedAmount.abs();
 
   factory FeeWaiverAssignment.fromJson(Map<String, dynamic> json) =>
       FeeWaiverAssignment(
@@ -1170,6 +1189,7 @@ class FeeWaiverAssignment {
         scope: '${json['scope'] ?? ''}'.toUpperCase(),
         eligibleAmount: _doubleValue(json['eligibleAmount']),
         waivedAmount: _doubleValue(json['waivedAmount']),
+        adjustmentType: '${json['adjustmentType'] ?? 'DISCOUNT'}'.toUpperCase(),
         reason: '${json['reason'] ?? ''}',
         status: '${json['status'] ?? ''}'.toUpperCase(),
         assessments:
@@ -1180,6 +1200,9 @@ class FeeWaiverAssignment {
                 .map(FeeWaiverAssessment.fromJson)
                 .toList(),
         createdAt: _dateValue(json['createdAt']),
+        applicationId: json['applicationId'] == null
+            ? null
+            : _intValue(json['applicationId']),
         createdById: json['createdById'] == null
             ? null
             : _intValue(json['createdById']),
@@ -1220,6 +1243,14 @@ class FeePaymentMethod {
     );
   }
 }
+
+bool canCollectFeesForRole(String? role) => const {
+  'ADMIN',
+  'ADMINISTRATOR',
+  'HEAD_TEACHER',
+  'HEADMASTER',
+  'BURSAR',
+}.contains(role?.trim().toUpperCase());
 
 class HouseholdPaymentOptions {
   const HouseholdPaymentOptions({required this.termId, required this.students});
@@ -1505,32 +1536,39 @@ class FeeStudentAccount {
 class FeeAssessmentLine {
   const FeeAssessmentLine({
     required this.assessmentId,
+    this.feeMasterItemId = 0,
     required this.itemKey,
     required this.feeName,
     required this.categoryName,
     required this.description,
     required this.amount,
+    this.adjustedAmount,
     required this.dueDate,
     required this.status,
   });
 
-  final int assessmentId;
+  final int assessmentId, feeMasterItemId;
   final String itemKey;
   final String feeName;
   final String categoryName;
   final String description;
   final double amount;
+  final double? adjustedAmount;
   final DateTime? dueDate;
   final String status;
 
   factory FeeAssessmentLine.fromJson(Map<String, dynamic> json) {
     return FeeAssessmentLine(
       assessmentId: _intValue(json['assessmentId']),
+      feeMasterItemId: _intValue(json['feeMasterItemId']),
       itemKey: '${json['itemKey'] ?? ''}',
       feeName: '${json['feeName'] ?? 'Fee item'}',
       categoryName: '${json['categoryName'] ?? ''}',
       description: '${json['description'] ?? ''}',
       amount: _doubleValue(json['amount']),
+      adjustedAmount: json['adjustedAmount'] == null
+          ? null
+          : _doubleValue(json['adjustedAmount']),
       dueDate: _dateValue(json['dueDate']),
       status: '${json['status'] ?? ''}',
     );
@@ -1546,6 +1584,7 @@ class FeeAccountAdjustment {
     required this.amount,
     required this.status,
     required this.createdDate,
+    this.assessmentAmounts = const {},
   });
 
   final int adjustmentId;
@@ -1555,6 +1594,12 @@ class FeeAccountAdjustment {
   final double amount;
   final String status;
   final DateTime? createdDate;
+  final Map<int, double> assessmentAmounts;
+
+  bool get isTemplateAdjustment {
+    final type = adjustmentType.trim().toUpperCase();
+    return type.startsWith('WAIVER:') || type.startsWith('GROUP SURCHARGE:');
+  }
 
   factory FeeAccountAdjustment.fromJson(Map<String, dynamic> json) {
     return FeeAccountAdjustment(
@@ -1565,8 +1610,25 @@ class FeeAccountAdjustment {
       amount: _doubleValue(json['amount']),
       status: '${json['status'] ?? ''}',
       createdDate: _dateValue(json['createdDate']),
+      assessmentAmounts: {
+        if (json['assessmentAmounts'] is Map)
+          for (final entry in (json['assessmentAmounts'] as Map).entries)
+            _intValue(entry.key): _doubleValue(entry.value),
+      },
     );
   }
+}
+
+class FeePaymentAllocation {
+  const FeePaymentAllocation({
+    required this.assessmentId,
+    required this.amount,
+    required this.appliedAmount,
+  });
+
+  final int assessmentId;
+  final double amount;
+  final double appliedAmount;
 }
 
 class FeeStudentPayment {
@@ -1587,6 +1649,7 @@ class FeeStudentPayment {
     required this.chequeDate,
     required this.overpaymentAmount,
     required this.overpaymentReason,
+    this.allocations = const [],
   });
 
   final int id;
@@ -1605,6 +1668,7 @@ class FeeStudentPayment {
   final DateTime? chequeDate;
   final double overpaymentAmount;
   final String overpaymentReason;
+  final List<FeePaymentAllocation> allocations;
 
   factory FeeStudentPayment.fromJson(Map<String, dynamic> json) {
     return FeeStudentPayment(
@@ -1625,6 +1689,16 @@ class FeeStudentPayment {
       chequeDate: _dateValue(json['chequeDate']),
       overpaymentAmount: _doubleValue(json['overpaymentAmount']),
       overpaymentReason: '${json['overpaymentReason'] ?? ''}',
+      allocations: (json['allocations'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (line) => FeePaymentAllocation(
+              assessmentId: _intValue(line['assessmentId']),
+              amount: _doubleValue(line['amount']),
+              appliedAmount: _doubleValue(line['appliedAmount']),
+            ),
+          )
+          .toList(growable: false),
     );
   }
 }
@@ -1718,6 +1792,23 @@ DateTime? _dateValue(Object? value) {
     }
   }
   return null;
+}
+
+String _approvalTimestamp(Object? value) {
+  if (value is String) return value.trim();
+  if (value is! List ||
+      value.length < 5 ||
+      value.length > 7 ||
+      value.any((part) => part is! int)) {
+    return '';
+  }
+
+  // Preserve the nanoseconds from a Java LocalDateTime array for exact comparison.
+  String part(int index, [int width = 2]) =>
+      (index < value.length ? value[index] : 0).toString().padLeft(width, '0');
+  final fraction = value.length == 7 ? '.${part(6, 9)}' : '';
+  return '${part(0, 4)}-${part(1)}-${part(2)}'
+      'T${part(3)}:${part(4)}:${part(5)}$fraction';
 }
 
 int _intValue(Object? value) {

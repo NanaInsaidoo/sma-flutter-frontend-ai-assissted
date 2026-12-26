@@ -3,12 +3,21 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../common/active_view_refresh.dart';
+import 'package:flutter/services.dart';
+
 import '../../fees/presentation/fee_management_screen.dart'
     show showHouseholdFeeCollection;
 import 'package:file_picker/file_picker.dart';
 
+import '../../auth/data/auth_api_client.dart';
 import '../data/admissions_api_client.dart';
+import '../domain/admission_finances.dart';
 import '../domain/admission_medical_vitals.dart';
+import '../domain/guardian_birth_date.dart';
+import '../domain/student_health_answers.dart';
+import 'admission_finance_panel.dart';
+import 'admission_approver_dialog.dart';
 import 'student_record_changes.dart';
 import 'guardian_directory_search.dart';
 import '../domain/guardian_directory.dart';
@@ -23,18 +32,24 @@ import '../../theme/app_theme.dart';
 
 const _allClassesFilter = 'All classes';
 
+class _AdmissionDraftChanged extends Notification {
+  const _AdmissionDraftChanged();
+}
+
 Future<void> openStudentHousehold({
   required BuildContext context,
   required AdmissionsApiClient api,
   required String school,
   required String studentId,
+  int? householdId,
 }) async {
-  final student = await api.getStudentDetails(
-    customSchoolId: school,
-    customStudentId: studentId,
-  );
-  final householdId = student.householdId;
-  if (householdId == null) {
+  final linkedHouseholdId =
+      householdId ??
+      (await api.getStudentDetails(
+        customSchoolId: school,
+        customStudentId: studentId,
+      )).householdId;
+  if (linkedHouseholdId == null) {
     throw const AdmissionsApiException(
       'This student has no household linked yet.',
     );
@@ -46,10 +61,12 @@ Future<void> openStudentHousehold({
         api: api,
         customSchoolId: school,
         household: _HouseholdRecord(
-          householdId: householdId,
-          householdName: 'Household $householdId',
+          householdId: linkedHouseholdId,
+          householdName: 'Household $linkedHouseholdId',
           primaryGuardian: '',
           phone: '',
+          status: 'Active',
+          statusColor: AppColors.green,
           students: 0,
           pendingGuardians: 0,
           started: '',
@@ -81,18 +98,101 @@ Future<void> openGuardianProfile({
   );
 }
 
+Future<void> openStudentAdmissionProfile({
+  required BuildContext context,
+  required AdmissionsApiClient api,
+  required String school,
+  required String studentId,
+  DateTime? appliedAt,
+  DateTime? submittedAt,
+}) async {
+  final student = await api.getStudentDetails(
+    customSchoolId: school,
+    customStudentId: studentId,
+  );
+  if (!context.mounted) return;
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => _ApplicantDetailScreen(
+        application: _studentApplicationFromAdmission(
+          student,
+          null,
+          appliedAt: appliedAt,
+          submittedAt: submittedAt,
+        ),
+        customSchoolId: school,
+        api: api,
+      ),
+    ),
+  );
+}
+
 Future<bool> showStudentRecordEditor({
   required BuildContext context,
   required AdmissionsApiClient api,
   required String school,
   required String studentId,
   int initialStep = 0,
+  bool editApplication = false,
+  Map<String, dynamic>? resumeNavigation,
 }) async {
   final recordContext = await api.getStudentRecordContext(school, studentId);
   if (!context.mounted) return false;
   final student = AdmissionStudent.fromJson(
     Map<String, dynamic>.from(recordContext['student'] as Map),
   );
+  if (recordContext['canEditApplication'] == false) {
+    throw AdmissionsApiException(
+      student.status.toUpperCase() == 'DRAFT'
+          ? 'Only the sender can edit the returned application.'
+          : 'Rejected applications are retained in History.',
+    );
+  }
+  final pending = _isSubmittedAdmission(student.status);
+  if (pending) {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Withdraw this application to edit it?'),
+        content: const Text(
+          'This will take the application out of the approval queue so you can make changes.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Back'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Withdraw and edit'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return false;
+    await api.withdrawStudentApplication(
+      customSchoolId: school,
+      customStudentId: studentId,
+      reviewVersion: student.rawJson['admissionReviewVersion'] as String?,
+    );
+    if (!context.mounted) return true;
+  }
+  final draft =
+      pending || (editApplication && student.status.toUpperCase() == 'DRAFT');
+  final editorContext = pending
+      ? await api.getStudentRecordContext(school, studentId)
+      : recordContext;
+  if (!context.mounted) return pending;
+  final editorStudent = pending
+      ? AdmissionStudent.fromJson(
+          Map<String, dynamic>.from(editorContext['student'] as Map),
+        )
+      : student;
+  if (draft && editorStudent.status.toUpperCase() != 'DRAFT') {
+    throw const AdmissionsApiException(
+      'The application status changed. Reopen it to view the latest version.',
+    );
+  }
   var saved = false;
   await showGeneralDialog<void>(
     context: context,
@@ -104,17 +204,19 @@ Future<bool> showStudentRecordEditor({
       child: _AdmissionSideDrawer(
         flow: _AdmissionFlowKind.student,
         householdName: 'Student household',
-        householdId: student.householdId,
+        householdId: editorStudent.householdId,
         customSchoolId: school,
         api: api,
-        existingStudent: student,
+        existingStudent: editorStudent,
         initialStep: initialStep,
-        recordContext: recordContext,
+        recordContext: editorContext,
+        editApplicationDraft: draft,
+        resumeNavigation: draft ? resumeNavigation : null,
         onSaved: (_) => saved = true,
       ),
     ),
   );
-  return saved;
+  return pending || saved;
 }
 
 enum AdmissionStatusFilter {
@@ -139,6 +241,8 @@ enum StudentApplicationStatus {
   const StudentApplicationStatus(this.label, this.color);
   final String label;
   final Color color;
+
+  bool get isAdmitted => this == approved || this == active;
 }
 
 class AdmissionsScreen extends StatefulWidget {
@@ -225,8 +329,9 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
     for (var page = 0; ; page++) {
       final batch = await _api.getAdmissions(
         customSchoolId: widget.customSchoolId,
-        startDate: term.startDate,
-        endDate: term.endDate,
+        termId: term.id,
+        startDate: term.id == null ? term.startDate : null,
+        endDate: term.id == null ? term.endDate : null,
         page: page,
       );
       items.addAll(batch);
@@ -252,8 +357,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                 ? 'Class not provided'
                 : item.gradeLevelName,
             type: _titleCase(item.personType),
-            appliedDate: _formatDateText(item.createdAt),
-            createdAt: item.createdAt,
+            appliedAt: _parseBackendDate(item.createdAt),
             rawStatus: item.status,
             status: _studentStatusFromApi(item.status),
           ),
@@ -298,21 +402,11 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
       _ => item.status.label,
     };
     visible.sort((a, b) {
-      final int comparison;
-      if (_sortColumn == 4) {
-        final firstDate = DateTime.tryParse(a.createdAt);
-        final secondDate = DateTime.tryParse(b.createdAt);
-        if (firstDate == null || secondDate == null) {
-          if (firstDate != secondDate) return firstDate == null ? 1 : -1;
-          comparison = 0;
-        } else {
-          comparison = firstDate.compareTo(secondDate);
-        }
-      } else {
-        comparison = sortValue(a).toLowerCase().compareTo(
-          sortValue(b).toLowerCase(),
-        );
-      }
+      final comparison = _sortColumn == 4
+          ? (a.appliedAt ?? DateTime(1900)).compareTo(
+              b.appliedAt ?? DateTime(1900),
+            )
+          : sortValue(a).toLowerCase().compareTo(sortValue(b).toLowerCase());
       final stable = comparison == 0
           ? a.studentId.compareTo(b.studentId)
           : comparison;
@@ -344,8 +438,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                 children: [
                   _AdmissionsHeader(
                     title: 'Admissions',
-                    subtitle:
-                        'Student applications for the current academic year.',
+                    subtitle: 'Student applications for the current term.',
                     primaryAction: 'Start Admission',
                     onPrimaryAction: _showStartAdmissionSheet,
                   ),
@@ -447,7 +540,6 @@ class HouseholdsGuardiansScreen extends StatefulWidget {
 
 class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
   String _search = '';
-  GuardianSetupStatus? _setupFilter;
   late final AdmissionsApiClient _api;
   late Future<List<_HouseholdRecord>> _householdsFuture;
 
@@ -470,12 +562,9 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
 
   List<_HouseholdRecord> _visibleHouseholds(List<_HouseholdRecord> households) {
     final query = _search.trim().toLowerCase();
+    if (query.isEmpty) return households;
     return households.where((household) {
-      if (_setupFilter != null && household.guardianSetup != _setupFilter) {
-        return false;
-      }
-      return query.isEmpty ||
-          (household.directoryHousehold?.matches(query) ?? false) ||
+      return (household.directoryHousehold?.matches(query) ?? false) ||
           household.householdName.toLowerCase().contains(query) ||
           household.primaryGuardian.toLowerCase().contains(query) ||
           household.phone.toLowerCase().contains(query);
@@ -517,9 +606,6 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                         _HouseholdFilters(
                           onSearchChanged: (value) =>
                               setState(() => _search = value),
-                          setupFilter: _setupFilter,
-                          onSetupChanged: (value) =>
-                              setState(() => _setupFilter = value),
                         ),
                         const SizedBox(height: 12),
                         if (snapshot.connectionState == ConnectionState.waiting)
@@ -735,12 +821,17 @@ class _HouseholdSummaryCards extends StatelessWidget {
   Widget build(BuildContext context) {
     final incomplete = households
         .where(
-          (item) => item.guardianSetup == GuardianSetupStatus.detailsIncomplete,
+          (item) =>
+              item.status == 'Guardian incomplete' ||
+              item.status == 'No student added',
         )
         .length;
-    final pendingGuardians = households.fold<int>(
+    final pendingReviews = households.fold<int>(
       0,
-      (sum, item) => sum + item.pendingGuardians,
+      (sum, item) =>
+          sum +
+          (item.directoryHousehold?.pendingReviewCount ??
+              item.pendingGuardians),
     );
     final guardianCount = households.fold<int>(
       0,
@@ -764,9 +855,9 @@ class _HouseholdSummaryCards extends StatelessWidget {
           color: AppColors.amber,
         ),
         _SummaryCard(
-          title: 'Pending Guardians',
-          value: pendingGuardians.toString(),
-          subtitle: 'Awaiting approval',
+          title: 'Pending Reviews',
+          value: pendingReviews.toString(),
+          subtitle: 'Guardians and students',
           color: AppColors.blue,
         ),
       ],
@@ -922,15 +1013,29 @@ class _AdmissionsFilters extends StatelessWidget {
 }
 
 class _HouseholdFilters extends StatelessWidget {
-  const _HouseholdFilters({
+  const _HouseholdFilters({required this.onSearchChanged});
+  final ValueChanged<String> onSearchChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return _FilterBar(
+      searchHint: 'Search by guardian name, phone, or household',
+      onSearchChanged: onSearchChanged,
+      filters: const ['All statuses', 'All guardians'],
+    );
+  }
+}
+
+class _FilterBar extends StatelessWidget {
+  const _FilterBar({
+    required this.searchHint,
     required this.onSearchChanged,
-    required this.setupFilter,
-    required this.onSetupChanged,
+    required this.filters,
   });
 
+  final String searchHint;
   final ValueChanged<String> onSearchChanged;
-  final GuardianSetupStatus? setupFilter;
-  final ValueChanged<GuardianSetupStatus?> onSetupChanged;
+  final List<String> filters;
 
   @override
   Widget build(BuildContext context) {
@@ -946,27 +1051,22 @@ class _HouseholdFilters extends StatelessWidget {
               width: 420,
               child: TextField(
                 onChanged: onSearchChanged,
-                decoration: const InputDecoration(
-                  hintText: 'Search by guardian name, phone, or household',
-                  prefixIcon: Icon(Icons.search_rounded),
-                  contentPadding: EdgeInsets.symmetric(vertical: 13),
+                decoration: InputDecoration(
+                  hintText: searchHint,
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 13),
                 ),
               ),
             ),
-            SizedBox(
-              width: 216,
-              child: DropdownButtonFormField<GuardianSetupStatus>(
-                key: const Key('guardian-setup-filter'),
-                value: setupFilter,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Guardian setup'),
-                hint: const Text('All statuses'),
-                items: [
-                  const DropdownMenuItem(child: Text('All statuses')),
-                  for (final status in GuardianSetupStatus.values)
-                    DropdownMenuItem(value: status, child: Text(status.label)),
-                ],
-                onChanged: onSetupChanged,
+            ...filters.map(
+              (filter) => SizedBox(
+                width: 170,
+                child: DropdownButtonFormField<String>(
+                  value: filter,
+                  isExpanded: true,
+                  items: [DropdownMenuItem(value: filter, child: Text(filter))],
+                  onChanged: (_) {},
+                ),
               ),
             ),
           ],
@@ -1058,16 +1158,16 @@ class _HouseholdsTable extends StatelessWidget {
               'Household',
               'Primary guardian',
               'Students',
-              'Pending guardians',
+              'Pending reviews',
               'Started',
-              'Guardian setup',
+              'Status',
             ],
           );
         }
         if (households.isEmpty) {
           return const _EmptyState(
             title: 'No households found',
-            subtitle: 'Try another search or guardian setup filter.',
+            subtitle: 'Try another search term.',
           );
         }
         final household = households[index - 1];
@@ -1165,7 +1265,8 @@ class _ApplicationRow extends StatelessWidget {
   final VoidCallback onChanged;
 
   Future<void> _openApplication(BuildContext context) async {
-    if (application.status == StudentApplicationStatus.pendingApproval) {
+    if (application.status == StudentApplicationStatus.pendingApproval ||
+        application.status == StudentApplicationStatus.rejected) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => _ApplicantDetailScreen(
@@ -1179,8 +1280,7 @@ class _ApplicationRow extends StatelessWidget {
       return;
     }
 
-    if (application.status == StudentApplicationStatus.approved ||
-        application.status == StudentApplicationStatus.active) {
+    if (application.status.isAdmitted) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => _StudentProfileScreen(
@@ -1216,6 +1316,8 @@ class _ApplicationRow extends StatelessWidget {
             phone: application.guardianPhone.isEmpty
                 ? 'No phone yet'
                 : application.guardianPhone,
+            status: application.status.label,
+            statusColor: application.status.color,
             students: 1,
             pendingGuardians: 0,
             started: application.appliedDate,
@@ -1261,30 +1363,6 @@ class _ApplicationRow extends StatelessWidget {
   }
 }
 
-Future<void> showGuardianAdmissionReview({
-  required BuildContext context,
-  required String schoolId,
-  required String guardianId,
-  required String? accessToken,
-  Future<String?> Function()? onRefreshAccessToken,
-}) => Navigator.of(context).push<void>(
-  MaterialPageRoute(
-    builder: (_) => _GuardianDetailScreen(
-      guardian: AdmissionGuardian.fromJson({'customGuardianId': guardianId}),
-      householdId: null,
-      customSchoolId: schoolId,
-      admissionsApi: AdmissionsApiClient(
-        accessToken: accessToken,
-        onRefreshAccessToken: onRefreshAccessToken,
-      ),
-      feeApi: FeeApiClient(
-        accessToken: accessToken,
-        onRefreshAccessToken: onRefreshAccessToken,
-      ),
-    ),
-  ),
-);
-
 class _GuardianDetailScreen extends StatefulWidget {
   const _GuardianDetailScreen({
     required this.guardian,
@@ -1306,7 +1384,7 @@ class _GuardianDetailScreen extends StatefulWidget {
 
 class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
   late Future<_GuardianDetailData> _detailFuture;
-  bool _approving = false;
+  bool _reviewing = false;
 
   @override
   void initState() {
@@ -1367,9 +1445,6 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
     AdmissionStudent student,
     AdmissionGuardian guardian,
   ) async {
-    final createdAt = _admissionText(
-      student.rawJson['createdAt'] ?? student.rawJson['appliedDate'],
-    );
     final status = _studentStatusFromApi(student.status);
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -1386,8 +1461,7 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                 ? 'Class pending'
                 : student.gradeLevel,
             type: 'Student',
-            appliedDate: _formatDateText(createdAt),
-            createdAt: createdAt,
+            appliedAt: _studentAppliedAt(student),
             rawStatus: student.status,
             status: status,
           ),
@@ -1398,51 +1472,19 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
     );
   }
 
-  Future<void> _enableParentAccess(AdmissionGuardian guardian) async {
-    final raw = guardian.rawJson;
-    final emailController = TextEditingController(text: guardian.email);
-    final phoneController = TextEditingController(text: guardian.phone);
-    final dobController = TextEditingController(
-      text: _admissionText(raw['dob'] ?? raw['dateOfBirth']),
-    );
-    final submitted = await showDialog<bool>(
+  Future<void> _decideGuardianReview(
+    AdmissionGuardian guardian, {
+    required bool approve,
+  }) async {
+    if (_reviewing) return;
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Enable parent login'),
-        content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'The guardian uses the invitation to verify their details and set up their login.',
-              ),
-              const SizedBox(height: 18),
-              TextField(
-                key: const Key('guardian-access-email'),
-                controller: emailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'Email address (optional)',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: phoneController,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: 'Phone number *'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('guardian-access-dob'),
-                controller: dobController,
-                decoration: const InputDecoration(
-                  labelText: 'Date of birth (optional)',
-                  hintText: 'YYYY-MM-DD',
-                ),
-              ),
-            ],
-          ),
+        title: Text(approve ? 'Approve guardian?' : 'Reject guardian?'),
+        content: Text(
+          approve
+              ? 'Confirm that you reviewed the information for ${guardian.displayName}.'
+              : 'This will mark ${guardian.displayName}’s admission as rejected.',
         ),
         actions: [
           TextButton(
@@ -1450,17 +1492,119 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            key: const Key('enable-guardian-login-confirm'),
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Send invitation'),
+            style: approve
+                ? null
+                : FilledButton.styleFrom(backgroundColor: AppColors.red),
+            child: Text(approve ? 'Confirm approval' : 'Confirm rejection'),
           ),
         ],
+      ),
+    );
+    if (confirmed != true || !mounted || _reviewing) return;
+    setState(() => _reviewing = true);
+    try {
+      await widget.admissionsApi.decideAdmissionReview(
+        customSchoolId: widget.customSchoolId,
+        personId: guardian.customGuardianId,
+        guardian: true,
+        status: approve ? 'APPROVED' : 'REJECTED',
+      );
+      if (mounted) {
+        _reload();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              approve ? 'Guardian approved.' : 'Guardian rejected.',
+            ),
+          ),
+        );
+      }
+    } on AdmissionsApiException catch (error) {
+      if (mounted) {
+        _reload();
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _reviewing = false);
+    }
+  }
+
+  Future<void> _enableParentAccess(AdmissionGuardian guardian) async {
+    final raw = guardian.rawJson;
+    final emailController = TextEditingController(text: guardian.email);
+    final phoneController = TextEditingController(text: guardian.phone);
+    final dob = _GuardianBirthDateDraft()
+      ..hydrate(raw['dob'] ?? raw['dateOfBirth']);
+    String? dobError;
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Enable parent login'),
+          scrollable: true,
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'We will send a restricted SMS invitation. The guardian verifies their own details and chooses their permanent username and password.',
+                ),
+                const SizedBox(height: 18),
+                TextField(
+                  key: const Key('guardian-access-email'),
+                  controller: emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Email address (optional)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneController,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Phone number *',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _GuardianBirthDateField(
+                  key: const Key('guardian-access-dob'),
+                  draft: dob,
+                  optional: true,
+                  errorText: dobError,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('enable-guardian-login-confirm'),
+              onPressed: () {
+                final error = dob.validationError(optional: true);
+                if (error != null) {
+                  setDialogState(() => dobError = error);
+                  return;
+                }
+                Navigator.pop(dialogContext, true);
+              },
+              child: const Text('Send invitation'),
+            ),
+          ],
+        ),
       ),
     );
     if (submitted != true || !mounted) {
       emailController.dispose();
       phoneController.dispose();
-      dobController.dispose();
+      dob.dispose();
       return;
     }
     try {
@@ -1469,16 +1613,15 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
         customGuardianId: guardian.customGuardianId,
         email: emailController.text,
         phoneNumber: phoneController.text,
-        dateOfBirth: dobController.text,
+        dateOfBirth: dob.payload(optional: true),
       );
       if (!mounted) return;
-      final deliveryFailed = result.invitationDeliveryStatus == 'FAILED';
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text(
-            deliveryFailed
-                ? 'Parent invitation could not be delivered'
+            result.invitationDeliveryStatus == 'FAILED'
+                ? 'Parent invitation delivery failed'
                 : result.newlyCreated
                 ? 'Parent invitation sent'
                 : 'Parent access already enabled',
@@ -1491,7 +1634,8 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
               children: [
                 Text(result.message),
                 const SizedBox(height: 16),
-                if (!deliveryFailed && result.invitationMaskedPhone.isNotEmpty) ...[
+                if (result.invitationDeliveryStatus != 'FAILED' &&
+                    result.invitationMaskedPhone.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   const Text(
                     'Sent to',
@@ -1517,7 +1661,7 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
           ],
         ),
       );
-      if (mounted) _reload();
+      _reload();
     } on AdmissionsApiException catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -1526,48 +1670,7 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
     } finally {
       emailController.dispose();
       phoneController.dispose();
-      dobController.dispose();
-    }
-  }
-
-  Future<void> _approveGuardian(AdmissionGuardian guardian) async {
-    if (_approving) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Approve guardian?'),
-        content: Text('Approve the guardian record for ${guardian.displayName}?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Approve guardian'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    setState(() => _approving = true);
-    try {
-      await widget.admissionsApi.approveGuardianAdmission(
-        customSchoolId: widget.customSchoolId,
-        customGuardianId: guardian.customGuardianId,
-      );
-      if (!mounted) return;
-      _reload();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Guardian approved.')),
-      );
-    } on AdmissionsApiException catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
-    } finally {
-      if (mounted) setState(() => _approving = false);
+      dob.dispose();
     }
   }
 
@@ -1605,12 +1708,13 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                   final data = snapshot.data!;
                   return _GuardianDetailOverview(
                     data: data,
+                    reviewing: _reviewing,
+                    onApprove: () =>
+                        _decideGuardianReview(data.guardian, approve: true),
+                    onReject: () =>
+                        _decideGuardianReview(data.guardian, approve: false),
                     onOpenStudent: (student) =>
                         _openStudent(student, data.guardian),
-                    approving: _approving,
-                    onApprove: data.guardian.rawJson['canApproveAdmission'] == true
-                        ? () => _approveGuardian(data.guardian)
-                        : null,
                     onEnableParentAccess: () =>
                         _enableParentAccess(data.guardian),
                   );
@@ -1641,15 +1745,17 @@ class _GuardianDetailOverview extends StatelessWidget {
     required this.data,
     required this.onOpenStudent,
     required this.onEnableParentAccess,
-    required this.approving,
     required this.onApprove,
+    required this.onReject,
+    required this.reviewing,
   });
 
   final _GuardianDetailData data;
   final ValueChanged<AdmissionStudent> onOpenStudent;
   final VoidCallback onEnableParentAccess;
-  final bool approving;
-  final VoidCallback? onApprove;
+  final VoidCallback onApprove;
+  final VoidCallback onReject;
+  final bool reviewing;
 
   @override
   Widget build(BuildContext context) {
@@ -1670,22 +1776,37 @@ class _GuardianDetailOverview extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _GuardianProfileHeader(guardian: guardian),
-              if (onApprove != null) ...[
+              if (_isSubmittedAdmission(guardian.status)) ...[
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: approving ? null : onApprove,
-                    icon: const Icon(Icons.check_circle_outline),
-                    label: Text(approving ? 'Approving…' : 'Approve guardian'),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: reviewing ? null : onReject,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.red,
+                        ),
+                        child: const Text('Reject guardian'),
+                      ),
+                      FilledButton.icon(
+                        onPressed: reviewing ? null : onApprove,
+                        icon: const Icon(Icons.check_rounded),
+                        label: Text(
+                          reviewing ? 'Saving decision…' : 'Approve guardian',
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
               const SizedBox(height: 16),
               _GuardianPortalAccessCard(
+                approved: guardian.status.trim().toUpperCase() == 'APPROVED',
                 enabled:
                     raw['portalAccessEnabled'] == true || raw['userId'] != null,
-                approved: guardian.status.trim().toUpperCase() == 'APPROVED',
                 onEnable: onEnableParentAccess,
               ),
               const SizedBox(height: 16),
@@ -1698,7 +1819,9 @@ class _GuardianDetailOverview extends StatelessWidget {
                   ('Gender', _guardianNamedValue(raw['gender'])),
                   (
                     'Date of birth',
-                    _guardianDate(raw['dob'] ?? raw['dateOfBirth']),
+                    guardianBirthDateLabel(
+                      _admissionDate(raw['dob'] ?? raw['dateOfBirth']),
+                    ),
                   ),
                   ('Relationship', _guardianValue(guardian.relationship)),
                   ('Nationality', _guardianListValue(raw['nationality'])),
@@ -1762,10 +1885,7 @@ class _GuardianDetailOverview extends StatelessWidget {
                   ('Issue date', _guardianDate(proof?['issueDate'])),
                   ('Expiry date', _guardianDate(proof?['expirationDate'])),
                   ('Country of issue', _guardianNamedValue(proof?['country'])),
-                  (
-                    'City of issue',
-                    _guardianNamedValue(proof?['city'] ?? proof?['cityName']),
-                  ),
+                  ('City of issue', _guardianNamedValue(proof?['city'])),
                 ],
               ),
               const SizedBox(height: 16),
@@ -1796,12 +1916,12 @@ class _GuardianDetailOverview extends StatelessWidget {
 
 class _GuardianPortalAccessCard extends StatelessWidget {
   const _GuardianPortalAccessCard({
-    required this.enabled,
     required this.approved,
+    required this.enabled,
     required this.onEnable,
   });
-  final bool enabled;
   final bool approved;
+  final bool enabled;
   final VoidCallback onEnable;
 
   @override
@@ -1832,16 +1952,16 @@ class _GuardianPortalAccessCard extends StatelessWidget {
                 Text(
                   enabled
                       ? 'Parent portal access is enabled'
-                      : 'Give this guardian parent portal access',
+                      : 'Parent portal access',
                   style: const TextStyle(fontWeight: FontWeight.w900),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  enabled
+                  !approved && !enabled
+                      ? 'Approve this guardian before enabling portal access.'
+                      : enabled
                       ? 'They can see household children, fees, attendance and published report cards.'
-                      : approved
-                      ? 'Send an invitation for the guardian to set up their login.'
-                      : 'Approve the guardian before enabling login.',
+                      : 'Send an invitation to set up a parent login.',
                   style: const TextStyle(color: AppColors.muted),
                 ),
               ],
@@ -1850,7 +1970,7 @@ class _GuardianPortalAccessCard extends StatelessWidget {
           const SizedBox(width: 12),
           OutlinedButton.icon(
             key: const Key('enable-guardian-login'),
-            onPressed: enabled || approved ? onEnable : null,
+            onPressed: approved || enabled ? onEnable : null,
             icon: Icon(
               enabled ? Icons.manage_accounts_outlined : Icons.add_rounded,
             ),
@@ -2361,6 +2481,15 @@ class _StudentProfileScreenState extends State<_StudentProfileScreen> {
               );
             }
             final data = snapshot.data!;
+            final householdId =
+                data.student.householdRecordId ??
+                widget.application.householdId;
+            final status = data.admissionStudent.status.trim().toUpperCase();
+            final canCollectFees =
+                const {'APPROVED', 'ACTIVE'}.contains(status) &&
+                AuthSession.fromJson({
+                  'accessToken': widget.api.accessToken,
+                }).effectiveRoles.any(canCollectFeesForRole);
             return StudentProfileView(
               student: data.student,
               admissionsApi: widget.api,
@@ -2371,6 +2500,18 @@ class _StudentProfileScreenState extends State<_StudentProfileScreen> {
               onOpenStudent: (studentId) =>
                   _openHouseholdStudent(data, studentId),
               onOpenHousehold: () => _openStudentHousehold(data),
+              onCollectPayment: householdId != null && canCollectFees
+                  ? (context, student) => showHouseholdFeeCollection(
+                      context: context,
+                      api: FeeApiClient(
+                        accessToken: widget.api.accessToken,
+                        onRefreshAccessToken: widget.api.onRefreshAccessToken,
+                      ),
+                      customSchoolId: widget.customSchoolId,
+                      householdId: householdId,
+                      studentId: student.id,
+                    )
+                  : null,
               repository: _studentsRepository,
             );
           },
@@ -2417,10 +2558,12 @@ class _StudentProfileScreenState extends State<_StudentProfileScreen> {
                 : '${guardian.displayName} Household',
             primaryGuardian: guardian?.displayName ?? 'Guardian',
             phone: guardian?.phone ?? 'No phone yet',
+            status: 'Active household',
+            statusColor: AppColors.green,
             students: data.householdStudents.length,
             pendingGuardians: 0,
             started: _formatDateText(
-              _admissionText(data.admissionStudent.rawJson['createdAt']),
+              data.admissionStudent.rawJson['createdAt'],
             ),
           ),
           customSchoolId: widget.customSchoolId,
@@ -2449,25 +2592,31 @@ class _LiveStudentProfileData {
 
 _StudentApplication _studentApplicationFromAdmission(
   AdmissionStudent student,
-  AdmissionGuardian? guardian,
-) {
-  final createdAt = _admissionText(student.rawJson['createdAt']);
+  AdmissionGuardian? guardian, {
+  int? householdId,
+  DateTime? appliedAt,
+  DateTime? submittedAt,
+}) {
   return _StudentApplication(
-    id: null,
-    householdId: student.householdId,
+    id: _admissionInt(student.rawJson['id']),
+    householdId: student.householdId ?? householdId,
     admissionId: student.admissionId,
     studentName: student.displayName,
     studentId: student.customStudentId,
     guardianName: guardian?.displayName ?? 'Guardian details pending',
     guardianPhone: guardian?.phone ?? '',
-    applyingFor: student.gradeLevel,
+    applyingFor: student.classAndSectionLabel,
     type: 'Student',
-    appliedDate: _formatDateText(createdAt),
-    createdAt: createdAt,
+    appliedAt: appliedAt ?? _studentAppliedAt(student) ?? submittedAt,
+    submittedAt: submittedAt,
     rawStatus: student.status,
     status: _studentStatusFromApi(student.status),
   );
 }
+
+DateTime? _studentAppliedAt(AdmissionStudent student) =>
+    _parseBackendDate(student.rawJson['appliedDate']) ??
+    _parseBackendDate(student.rawJson['createdAt']);
 
 class _StudentProfileValueCard extends StatelessWidget {
   const _StudentProfileValueCard({required this.label, required this.value});
@@ -2525,6 +2674,9 @@ class _HouseholdRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final match = household.directoryHousehold?.contactFor(searchQuery);
+    final pending =
+        household.directoryHousehold?.pendingReviewCount ??
+        household.pendingGuardians;
     return InkWell(
       onTap: () async {
         await Navigator.of(context).push(
@@ -2538,6 +2690,12 @@ class _HouseholdRow extends StatelessWidget {
       child: _ResponsiveRow(
         leadingTitle: household.householdName,
         leadingSubtitle: household.phone,
+        leadingBadge: pending > 0
+            ? _StatusPill(
+                label: _pendingReviewLabel(pending),
+                color: AppColors.blue,
+              )
+            : null,
         cells: [
           Text(
             match != null &&
@@ -2546,11 +2704,14 @@ class _HouseholdRow extends StatelessWidget {
                 : household.primaryGuardian,
           ),
           Text('${household.students}'),
-          Text('${household.pendingGuardians}'),
+          Text('$pending'),
           Text(household.started),
           Align(
             alignment: Alignment.centerLeft,
-            child: _GuardianSetupPill(status: household.guardianSetup),
+            child: _StatusPill(
+              label: household.status,
+              color: household.statusColor,
+            ),
           ),
         ],
       ),
@@ -2563,17 +2724,29 @@ class _ResponsiveRow extends StatelessWidget {
     required this.leadingTitle,
     required this.leadingSubtitle,
     required this.cells,
+    this.leadingBadge,
   });
 
   final String leadingTitle;
   final String leadingSubtitle;
   final List<Widget> cells;
+  final Widget? leadingBadge;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 760;
+        final leading = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _TwoLine(leadingTitle, leadingSubtitle),
+            if (leadingBadge != null) ...[
+              const SizedBox(height: 5),
+              leadingBadge!,
+            ],
+          ],
+        );
         if (compact) {
           return Container(
             padding: const EdgeInsets.all(16),
@@ -2583,7 +2756,7 @@ class _ResponsiveRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _TwoLine(leadingTitle, leadingSubtitle),
+                leading,
                 const SizedBox(height: 12),
                 Wrap(spacing: 18, runSpacing: 10, children: cells),
               ],
@@ -2597,7 +2770,7 @@ class _ResponsiveRow extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Expanded(child: _TwoLine(leadingTitle, leadingSubtitle)),
+              Expanded(child: leading),
               ...cells.map((cell) => Expanded(child: cell)),
             ],
           ),
@@ -2634,28 +2807,6 @@ class _TwoLine extends StatelessWidget {
   }
 }
 
-class _GuardianSetupPill extends StatelessWidget {
-  const _GuardianSetupPill({required this.status});
-
-  final GuardianSetupStatus? status;
-
-  @override
-  Widget build(BuildContext context) {
-    final setup = status;
-    if (setup == null) return const SizedBox.shrink();
-    return _StatusPill(
-      label: setup.label,
-      color: switch (setup) {
-        GuardianSetupStatus.complete => AppColors.green,
-        GuardianSetupStatus.awaitingApproval => AppColors.blue,
-        GuardianSetupStatus.detailsIncomplete ||
-        GuardianSetupStatus.noHouseholdLinked ||
-        GuardianSetupStatus.needsAttention => AppColors.amber,
-      },
-    );
-  }
-}
-
 class _StatusPill extends StatelessWidget {
   const _StatusPill({required this.label, required this.color});
   final String label;
@@ -2685,84 +2836,72 @@ enum _AdmissionStartMode { newHousehold, existingHousehold }
 
 enum _AdmissionFlowKind { primaryGuardian, additionalGuardian, student }
 
-class _StartAdmissionDialog extends StatelessWidget {
+class _StartAdmissionDialog extends StatefulWidget {
   const _StartAdmissionDialog();
 
   @override
+  State<_StartAdmissionDialog> createState() => _StartAdmissionDialogState();
+}
+
+class _StartAdmissionDialogState extends State<_StartAdmissionDialog> {
+  _AdmissionStartMode? _selected;
+  bool _showHelp = false;
+
+  @override
   Widget build(BuildContext context) {
-    return Dialog(
-      insetPadding: const EdgeInsets.all(24),
-      backgroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(26, 24, 26, 26),
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      title: const Text('Start admission'),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: 360,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: AppColors.greenSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: const Icon(
-                      Icons.assignment_ind_rounded,
-                      color: AppColors.green,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Start admission',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'A student application must belong to a household.',
-                          style: TextStyle(color: AppColors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 22),
-              _StartAdmissionOption(
-                icon: Icons.home_work_rounded,
-                title: 'Create new household',
-                subtitle:
-                    'Add the primary guardian, then start the student application.',
-                onTap: () =>
-                    Navigator.pop(context, _AdmissionStartMode.newHousehold),
-              ),
-              const SizedBox(height: 12),
-              _StartAdmissionOption(
-                icon: Icons.manage_search_rounded,
-                title: 'Use existing household',
-                subtitle:
-                    'Search for the existing guardian or household, then start a student application from that household.',
-                onTap: () => Navigator.pop(
-                  context,
-                  _AdmissionStartMode.existingHousehold,
+              const Text('Select one option'),
+              const SizedBox(height: 8),
+              for (final (mode, label) in const [
+                (_AdmissionStartMode.newHousehold, 'New household'),
+                (_AdmissionStartMode.existingHousehold, 'Existing household'),
+              ])
+                RadioListTile<_AdmissionStartMode>(
+                  title: Text(label),
+                  value: mode,
+                  groupValue: _selected,
+                  onChanged: (value) => setState(() => _selected = value),
+                  contentPadding: EdgeInsets.zero,
                 ),
+              TextButton.icon(
+                onPressed: () => setState(() => _showHelp = !_showHelp),
+                icon: const Icon(Icons.info_outline_rounded, size: 18),
+                label: Text(_showHelp ? 'Hide info' : 'More info'),
               ),
+              if (_showHelp)
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text(
+                    '• New household: Add the guardian first, then add the student.\n'
+                    '• Existing household: Find the household, then add the student.',
+                    style: TextStyle(color: AppColors.muted, height: 1.5),
+                  ),
+                ),
             ],
           ),
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _selected == null
+              ? null
+              : () => Navigator.pop(context, _selected),
+          child: const Text('Continue'),
+        ),
+      ],
     );
   }
 }
@@ -2794,24 +2933,44 @@ class _HouseholdPickerScreenState extends State<_HouseholdPickerScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: const Color(0xFFF5F8F7),
+    backgroundColor: AppColors.background,
     body: SafeArea(
-      child: Column(
-        children: [
-          _AdmissionFlowTopBar(
-            title: 'Select household',
-            subtitle: 'Search the complete school guardian directory.',
-            onClose: () => Navigator.pop(context),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 860),
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 600;
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 840),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 16 : 24,
+                  compact ? 14 : 32,
+                  compact ? 16 : 24,
+                  16,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                        label: const Text('Back to admissions'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Select household',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(
+                            color: AppColors.navy,
+                            fontSize: compact ? 24 : 30,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    SizedBox(height: compact ? 14 : 20),
+                    Expanded(
                       child: FutureBuilder<SchoolGuardianDirectory>(
                         future: _directoryFuture,
                         builder: (context, snapshot) {
@@ -2843,12 +3002,12 @@ class _HouseholdPickerScreenState extends State<_HouseholdPickerScreen> {
                         },
                       ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
-          ),
-        ],
+          );
+        },
       ),
     ),
   );
@@ -2876,8 +3035,8 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   late _HouseholdRecord _household;
   String? _primaryGuardianKey;
   String? _settingPrimaryGuardianKey;
-  bool _approvingHousehold = false;
   bool _deletingHousehold = false;
+  int _dashboardLoadGeneration = 0;
 
   @override
   void initState() {
@@ -2891,6 +3050,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   }
 
   Future<_HouseholdDashboardData> _loadDashboard() async {
+    final generation = ++_dashboardLoadGeneration;
     final householdId = _household.householdId;
     if (householdId == null) {
       return const _HouseholdDashboardData(
@@ -2920,28 +3080,41 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
         ),
       ),
     );
-    final guardianStatuses = guardians.map((guardian) => guardian.status);
-    _household = _household.copyWith(
-      students: students.length,
-      pendingGuardians: guardianStatuses
-          .where(GuardianSetupStatus.isAwaitingApproval)
-          .length,
-      guardianSetup: GuardianSetupStatus.fromGuardians(
-        householdId: householdId,
-        guardianStatuses: guardianStatuses,
-      ),
-    );
-    if (guardians.isNotEmpty) {
+    if (guardians.isNotEmpty &&
+        generation == _dashboardLoadGeneration &&
+        mounted) {
       final primary = guardians.firstWhere(
         (guardian) => guardian.isPrimary,
         orElse: () => guardians.first,
       );
+      final incompleteGuardians = guardians.where((guardian) {
+        return _isIncompleteGuardian(guardian.status);
+      }).length;
+      final pendingGuardians = guardians.where((guardian) {
+        return _isSubmittedAdmission(guardian.status);
+      }).length;
+      final pendingStudents = students.any(
+        (student) => _isSubmittedAdmission(student.status),
+      );
+      final pendingReview = pendingGuardians > 0 || pendingStudents;
       _household = _household.copyWith(
         householdName:
             _household.directoryHousehold?.name ??
             '${primary.displayName} Household',
         primaryGuardian: primary.displayName,
         phone: primary.phone.isEmpty ? 'No phone yet' : primary.phone,
+        students: students.length,
+        pendingGuardians: pendingGuardians,
+        status: pendingReview
+            ? 'Pending review'
+            : incompleteGuardians > 0
+            ? 'Guardian incomplete'
+            : 'Ready for student',
+        statusColor: pendingReview
+            ? AppColors.blue
+            : incompleteGuardians > 0
+            ? AppColors.amber
+            : AppColors.green,
       );
     }
     final feeAccounts = <String, FeeStudentAccount>{};
@@ -3001,6 +3174,18 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
     });
   }
 
+  Future<void> _refreshVisibleHousehold() async {
+    final previous = _dashboardFuture;
+    final dashboard = await _loadDashboard();
+    if (mounted &&
+        _dashboardFuture == previous &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      setState(() {
+        _dashboardFuture = Future.value(dashboard);
+      });
+    }
+  }
+
   Future<void> _openDrawer(
     _AdmissionFlowKind flow, {
     AdmissionGuardian? existingGuardian,
@@ -3027,6 +3212,8 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
               if (_household.householdId == null && savedHouseholdId != null) {
                 _household = _household.copyWith(
                   householdId: savedHouseholdId,
+                  status: 'Ready for student',
+                  statusColor: AppColors.green,
                 );
               }
               final nextDashboard = _loadDashboard();
@@ -3037,7 +3224,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
                 SnackBar(
                   content: Text(
                     flow == _AdmissionFlowKind.student
-                        ? 'Student application saved to this household.'
+                        ? 'Student application submitted for review.'
                         : 'Guardian saved to this household.',
                   ),
                 ),
@@ -3094,51 +3281,71 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
         ),
       ),
     );
-    if (mounted && _isPendingReviewGuardian(guardian.status)) {
-      _reloadDashboard();
-    }
-  }
-
-  Future<void> _editStudent(AdmissionStudent student) async {
-    try {
-      await showStudentRecordEditor(
-        context: context,
-        api: widget.api,
-        school: widget.customSchoolId,
-        studentId: student.customStudentId,
-      );
-      if (mounted) _reloadDashboard();
-    } on AdmissionsApiException catch (error) {
-      if (!mounted) return;
-      _showHouseholdMessage(error.message);
-    }
+    if (mounted) _reloadDashboard();
   }
 
   Future<void> _openStudentProfile(AdmissionStudent student) async {
-    final createdAt = _admissionText(
-      student.rawJson['createdAt'] ?? student.rawJson['appliedDate'],
+    if (student.status.toUpperCase() == 'DRAFT') {
+      try {
+        final details = await widget.api.getStudentDetails(
+          customSchoolId: widget.customSchoolId,
+          customStudentId: student.customStudentId,
+        );
+        if (!mounted) return;
+        if (_isSubmittedAdmission(details.status)) {
+          await openStudentAdmissionProfile(
+            context: context,
+            api: widget.api,
+            school: widget.customSchoolId,
+            studentId: student.customStudentId,
+          );
+        } else if (details.status.toUpperCase() == 'DRAFT') {
+          if (details.rawJson['admissionReviewVersion'] == null) {
+            await _openDrawer(
+              _AdmissionFlowKind.student,
+              existingStudent: details,
+            );
+          } else {
+            await showStudentRecordEditor(
+              context: context,
+              api: widget.api,
+              school: widget.customSchoolId,
+              studentId: student.customStudentId,
+              editApplication: true,
+              resumeNavigation: _admissionMap(details.rawJson['navigation']),
+            );
+          }
+        }
+      } on AdmissionsApiException catch (error) {
+        if (mounted) _showHouseholdMessage(error.message);
+      }
+      if (mounted) _reloadDashboard();
+      return;
+    }
+    final application = _studentApplicationFromAdmission(
+      student,
+      AdmissionGuardian.fromJson({
+        'firstName': _household.primaryGuardian,
+        'phone': _household.phone,
+      }),
+      householdId: _household.householdId,
     );
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => _StudentProfileScreen(
-          application: _StudentApplication(
-            id: _admissionInt(student.rawJson['id']),
-            householdId: student.householdId ?? _household.householdId,
-            admissionId: student.admissionId,
-            studentName: student.displayName,
-            studentId: student.customStudentId,
-            guardianName: _household.primaryGuardian,
-            guardianPhone: _household.phone,
-            applyingFor: student.classAndSectionLabel,
-            type: 'Student',
-            appliedDate: _formatDateText(createdAt),
-            createdAt: createdAt,
-            rawStatus: student.status,
-            status: _studentStatusFromApi(student.status),
-          ),
-          customSchoolId: widget.customSchoolId,
-          api: widget.api,
-        ),
+        builder: (_) =>
+            _isSubmittedAdmission(student.status) ||
+                _studentStatusFromApi(student.status) ==
+                    StudentApplicationStatus.rejected
+            ? _ApplicantDetailScreen(
+                application: application,
+                customSchoolId: widget.customSchoolId,
+                api: widget.api,
+              )
+            : _StudentProfileScreen(
+                application: application,
+                customSchoolId: widget.customSchoolId,
+                api: widget.api,
+              ),
       ),
     );
     if (mounted) _reloadDashboard();
@@ -3248,36 +3455,6 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
     }
   }
 
-  Future<void> _approvePendingHousehold() async {
-    final householdId = _household.householdId;
-    if (householdId == null || _approvingHousehold) return;
-    final confirmed = await _confirmMemberDeletion(
-      title: 'Approve pending household members?',
-      message:
-          'This will mark all pending guardians and student applications in this household as approved.',
-      confirmLabel: 'Approve members',
-      confirmColor: AppColors.green,
-    );
-    if (!confirmed || !mounted) return;
-    setState(() => _approvingHousehold = true);
-    try {
-      await widget.api.updateHouseholdStatus(
-        customSchoolId: widget.customSchoolId,
-        householdId: householdId,
-        status: 'APPROVED',
-        reason: 'Approved from household dashboard',
-      );
-      if (!mounted) return;
-      _reloadDashboard();
-      _showHouseholdMessage('Pending household members approved.');
-    } on AdmissionsApiException catch (error) {
-      if (!mounted) return;
-      _showHouseholdMessage(error.message);
-    } finally {
-      if (mounted) setState(() => _approvingHousehold = false);
-    }
-  }
-
   Future<void> _deleteEmptyHousehold() async {
     final householdId = _household.householdId;
     if (householdId == null || _deletingHousehold) return;
@@ -3339,141 +3516,83 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final needsPrimaryGuardian = _household.householdId == null;
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5F8F7),
-      body: SafeArea(
-        child: Column(
-          children: [
-            _AdmissionFlowTopBar(
-              title: _household.householdName,
-              subtitle: needsPrimaryGuardian
-                  ? null
-                  : 'Household dashboard · Guardians and student applications',
-              onClose: () => Navigator.pop(context),
-            ),
-            Expanded(
-              child: FutureBuilder<_HouseholdDashboardData>(
-                future: _dashboardFuture,
-                builder: (context, snapshot) {
-                  if (needsPrimaryGuardian) {
-                    return _NewHouseholdSetup(
-                      onAddGuardian: () =>
-                          _openDrawer(_AdmissionFlowKind.primaryGuardian),
-                    );
-                  }
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: _AdmissionsLoadingCard(),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: _AdmissionsErrorCard(
-                        message: snapshot.error.toString(),
-                        onRetry: _reloadDashboard,
+    return ActiveViewRefresh(
+      onRefresh: _refreshVisibleHousehold,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF5F8F7),
+        body: SafeArea(
+          child: Column(
+            children: [
+              _AdmissionFlowTopBar(
+                title: 'Household dashboard',
+                onClose: () => Navigator.pop(context),
+              ),
+              Expanded(
+                child: FutureBuilder<_HouseholdDashboardData>(
+                  future: _dashboardFuture,
+                  builder: (context, snapshot) {
+                    if (!snapshot.hasData && !snapshot.hasError) {
+                      return const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: _AdmissionsLoadingCard(),
+                      );
+                    }
+                    if (snapshot.hasError) {
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: _AdmissionsErrorCard(
+                          message: snapshot.error.toString(),
+                          onRetry: _reloadDashboard,
+                        ),
+                      );
+                    }
+                    final dashboard =
+                        snapshot.data ??
+                        const _HouseholdDashboardData(
+                          guardians: [],
+                          students: [],
+                          feeAccounts: {},
+                          financeAvailable: false,
+                          financeMessage: 'Household data is not available.',
+                        );
+                    return _HouseholdWorkspace(
+                      household: _household,
+                      dashboard: dashboard,
+                      primaryGuardianKey: _primaryGuardianKey,
+                      settingPrimaryGuardianKey: _settingPrimaryGuardianKey,
+                      onSetPrimaryGuardian: (guardian) {
+                        _setPrimaryGuardian(guardian);
+                      },
+                      onAddGuardian: () => _openDrawer(
+                        dashboard.guardians.isEmpty
+                            ? _AdmissionFlowKind.primaryGuardian
+                            : _AdmissionFlowKind.additionalGuardian,
                       ),
+                      onAddStudent: () =>
+                          _openDrawer(_AdmissionFlowKind.student),
+                      onOpenGuardian: _openGuardianProfile,
+                      onOpenStudent: _openStudentProfile,
+                      onEditGuardian: _editGuardian,
+                      onDeleteGuardian: _deleteGuardian,
+                      onDeleteStudent: _deleteStudent,
+                      deletingHousehold: _deletingHousehold,
+                      onDeleteEmptyHousehold: _deleteEmptyHousehold,
+                      onReceivePayment: (student) async {
+                        if (_household.householdId == null) return;
+                        final saved = await showHouseholdFeeCollection(
+                          context: context,
+                          customSchoolId: widget.customSchoolId,
+                          householdId: _household.householdId!,
+                          studentId: student?.customStudentId,
+                          api: _feeApi,
+                        );
+                        if (saved == true && mounted) _reloadDashboard();
+                      },
                     );
-                  }
-                  final dashboard =
-                      snapshot.data ??
-                      const _HouseholdDashboardData(
-                        guardians: [],
-                        students: [],
-                        feeAccounts: {},
-                        financeAvailable: false,
-                        financeMessage: 'Household data is not available.',
-                      );
-                  return _HouseholdWorkspace(
-                    household: _household,
-                    dashboard: dashboard,
-                    primaryGuardianKey: _primaryGuardianKey,
-                    settingPrimaryGuardianKey: _settingPrimaryGuardianKey,
-                    onSetPrimaryGuardian: (guardian) {
-                      _setPrimaryGuardian(guardian);
-                    },
-                    onAddGuardian: () => _openDrawer(
-                      dashboard.guardians.isEmpty
-                          ? _AdmissionFlowKind.primaryGuardian
-                          : _AdmissionFlowKind.additionalGuardian,
-                    ),
-                    onAddStudent: () => _openDrawer(_AdmissionFlowKind.student),
-                    onOpenGuardian: _openGuardianProfile,
-                    onOpenStudent: _openStudentProfile,
-                    onEditGuardian: _editGuardian,
-                    onDeleteGuardian: _deleteGuardian,
-                    onEditStudent: _editStudent,
-                    onDeleteStudent: _deleteStudent,
-                    approvingHousehold: _approvingHousehold,
-                    deletingHousehold: _deletingHousehold,
-                    onApprovePendingHousehold: _approvePendingHousehold,
-                    onDeleteEmptyHousehold: _deleteEmptyHousehold,
-                    onSplitPayment: () async {
-                      if (_household.householdId == null ||
-                          !dashboard.hasPayableStudents) {
-                        return;
-                      }
-                      await showHouseholdFeeCollection(
-                        context: context,
-                        customSchoolId: widget.customSchoolId,
-                        householdId: _household.householdId!,
-                        api: _feeApi,
-                      );
-                      if (mounted) _reloadDashboard();
-                    },
-                  );
-                },
+                  },
+                ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _NewHouseholdSetup extends StatelessWidget {
-  const _NewHouseholdSetup({required this.onAddGuardian});
-
-  final VoidCallback onAddGuardian;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 32, 20, 32),
-      child: Center(
-        child: SizedBox(
-          width: 520,
-          child: Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Add the primary guardian',
-                    style: theme.textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Save their details to create the household, then add a child to start an application.',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: AppColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton.icon(
-                    onPressed: onAddGuardian,
-                    icon: const Icon(Icons.person_add_alt_1_rounded),
-                    label: const Text('Add guardian'),
-                  ),
-                ],
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -3494,13 +3613,10 @@ class _HouseholdWorkspace extends StatelessWidget {
     required this.onOpenStudent,
     required this.onEditGuardian,
     required this.onDeleteGuardian,
-    required this.onEditStudent,
     required this.onDeleteStudent,
-    required this.approvingHousehold,
     required this.deletingHousehold,
-    required this.onApprovePendingHousehold,
     required this.onDeleteEmptyHousehold,
-    required this.onSplitPayment,
+    required this.onReceivePayment,
   });
 
   final _HouseholdRecord household;
@@ -3514,13 +3630,10 @@ class _HouseholdWorkspace extends StatelessWidget {
   final ValueChanged<AdmissionStudent> onOpenStudent;
   final ValueChanged<AdmissionGuardian> onEditGuardian;
   final ValueChanged<AdmissionGuardian> onDeleteGuardian;
-  final ValueChanged<AdmissionStudent> onEditStudent;
   final ValueChanged<AdmissionStudent> onDeleteStudent;
-  final bool approvingHousehold;
   final bool deletingHousehold;
-  final VoidCallback onApprovePendingHousehold;
   final VoidCallback onDeleteEmptyHousehold;
-  final VoidCallback onSplitPayment;
+  final ValueChanged<AdmissionStudent?> onReceivePayment;
 
   List<AdmissionGuardian> get guardians => dashboard.guardians;
   List<AdmissionStudent> get students => dashboard.students;
@@ -3532,6 +3645,31 @@ class _HouseholdWorkspace extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 1080;
+        final hasUnapprovedStudent = students.any(
+          (student) =>
+              student.status.toUpperCase() == 'DRAFT' ||
+              _isSubmittedAdmission(student.status),
+        );
+        final pending = [
+          ...guardians
+              .where((guardian) => _isSubmittedAdmission(guardian.status))
+              .map(
+                (guardian) => (
+                  name: guardian.displayName,
+                  role: 'Guardian',
+                  open: () => onOpenGuardian(guardian),
+                ),
+              ),
+          ...students
+              .where((student) => _isSubmittedAdmission(student.status))
+              .map(
+                (student) => (
+                  name: student.displayName,
+                  role: 'Student',
+                  open: () => onOpenStudent(student),
+                ),
+              ),
+        ];
         final main = Column(
           children: [
             _HouseholdProfileSection(
@@ -3559,11 +3697,8 @@ class _HouseholdWorkspace extends StatelessWidget {
                               feeAccount: dashboard
                                   .feeAccounts[student.customStudentId],
                               onOpen: () => onOpenStudent(student),
-                              onEdit: () => onEditStudent(student),
                               onDelete: () => onDeleteStudent(student),
-                              onPayment: dashboard.canReceivePayment(student)
-                                  ? onSplitPayment
-                                  : null,
+                              onPayment: () => onReceivePayment(student),
                             ),
                           )
                           .toList(),
@@ -3611,10 +3746,11 @@ class _HouseholdWorkspace extends StatelessWidget {
               financeAvailable: dashboard.financeAvailable,
               financeMessage: dashboard.financeMessage,
               unassessedStudents: dashboard.unassessedStudents,
+              pendingAdmissionFees: dashboard.pendingAdmissionFees,
               outstanding: dashboard.totalOutstanding,
               nextDueDate: dashboard.nextDueDate,
               hasStudents: _hasStudent,
-              onPayment: dashboard.hasPayableStudents ? onSplitPayment : null,
+              onPayment: () => onReceivePayment(null),
             ),
             const SizedBox(height: 16),
             _HouseholdRecentActivityCard(items: dashboard.recentActivity),
@@ -3633,6 +3769,38 @@ class _HouseholdWorkspace extends StatelessWidget {
                 onAddStudent: _hasGuardian ? onAddStudent : null,
               ),
               const SizedBox(height: 16),
+              if (hasUnapprovedStudent) ...[
+                const _LookupMessageBox(
+                  icon: Icons.info_outline_rounded,
+                  color: AppColors.amber,
+                  message:
+                      'Class fees are added to a student’s balance when their admission is approved.',
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (household.householdId != null && pending.isNotEmpty) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: _SideCard(
+                    title: _pendingReviewLabel(pending.length),
+                    child: Column(
+                      children: [
+                        for (final person in pending)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(person.name),
+                            subtitle: Text(person.role),
+                            trailing: TextButton(
+                              onPressed: person.open,
+                              child: const Text('Review profile'),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               _HouseholdSummaryStrip(
                 guardians: guardians.length,
                 students: students.length,
@@ -3640,6 +3808,7 @@ class _HouseholdWorkspace extends StatelessWidget {
                 financeAvailable: dashboard.financeAvailable,
                 totalOutstanding: dashboard.totalOutstanding,
                 unassessedStudents: dashboard.unassessedStudents,
+                pendingAdmissionFees: dashboard.pendingAdmissionFees,
                 latestPayment: dashboard.latestPayment,
               ),
               const SizedBox(height: 16),
@@ -3725,7 +3894,10 @@ class _HouseholdProfileHeader extends StatelessWidget {
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          _GuardianSetupPill(status: household.guardianSetup),
+                          _StatusPill(
+                            label: household.status,
+                            color: household.statusColor,
+                          ),
                         ],
                       ),
                       const SizedBox(height: 7),
@@ -3790,6 +3962,7 @@ class _HouseholdSummaryStrip extends StatelessWidget {
     required this.financeAvailable,
     required this.totalOutstanding,
     required this.unassessedStudents,
+    required this.pendingAdmissionFees,
     required this.latestPayment,
   });
 
@@ -3799,10 +3972,18 @@ class _HouseholdSummaryStrip extends StatelessWidget {
   final bool financeAvailable;
   final double totalOutstanding;
   final int unassessedStudents;
+  final int pendingAdmissionFees;
   final _HouseholdPaymentActivity? latestPayment;
 
   @override
   Widget build(BuildContext context) {
+    final missingAssessments = unassessedStudents - pendingAdmissionFees;
+    final unassessedSummary = [
+      if (pendingAdmissionFees > 0)
+        '$pendingAdmissionFees admission${pendingAdmissionFees == 1 ? '' : 's'} pending',
+      if (missingAssessments > 0)
+        '$missingAssessments child${missingAssessments == 1 ? '' : 'ren'} without assessed fees',
+    ].join(' · ');
     final items = [
       _HouseholdSummaryItem(
         icon: Icons.child_care_rounded,
@@ -3824,18 +4005,22 @@ class _HouseholdSummaryStrip extends StatelessWidget {
             ? AppColors.muted
             : totalOutstanding > 0
             ? AppColors.red
+            : unassessedStudents > 0
+            ? AppColors.amber
             : AppColors.green,
         label: 'Outstanding',
         value: financeAvailable
             ? students > 0 &&
                       unassessedStudents == students &&
                       totalOutstanding <= 0
-                  ? 'Not assessed'
+                  ? (pendingAdmissionFees == students
+                        ? 'Pending admission'
+                        : 'Not assessed')
                   : _guardianMoney(totalOutstanding)
             : 'Unavailable',
         supporting: financeAvailable
             ? unassessedStudents > 0
-                  ? '$unassessedStudents child${unassessedStudents == 1 ? '' : 'ren'} without assessed fees'
+                  ? unassessedSummary
                   : totalOutstanding > 0
                   ? 'Across $students child${students == 1 ? '' : 'ren'}'
                   : 'No outstanding balance'
@@ -3996,40 +4181,53 @@ class _HouseholdProfileSection extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            title,
-                            style: const TextStyle(
-                              color: AppColors.text,
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                            ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final heading = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
                           ),
-                          const SizedBox(width: 8),
-                          _CountPill(count: count),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        subtitle,
-                        style: const TextStyle(color: AppColors.muted),
-                      ),
-                    ],
-                  ),
-                ),
-                OutlinedButton.icon(
+                        ),
+                        _CountPill(count: count),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                  ],
+                );
+                final action = OutlinedButton.icon(
                   onPressed: onAction,
                   icon: Icon(actionIcon, size: 18),
                   label: Text(actionLabel),
-                ),
-              ],
+                );
+                if (constraints.maxWidth < 460) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [heading, const SizedBox(height: 8), action],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: heading),
+                    const SizedBox(width: 8),
+                    action,
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 16),
             child,
@@ -4045,7 +4243,6 @@ class _HouseholdChildProfileCard extends StatelessWidget {
     required this.student,
     required this.feeAccount,
     required this.onOpen,
-    required this.onEdit,
     required this.onDelete,
     required this.onPayment,
   });
@@ -4053,12 +4250,50 @@ class _HouseholdChildProfileCard extends StatelessWidget {
   final AdmissionStudent student;
   final FeeStudentAccount? feeAccount;
   final VoidCallback onOpen;
-  final VoidCallback onEdit;
   final VoidCallback onDelete;
-  final VoidCallback? onPayment;
+  final VoidCallback onPayment;
+
+  Widget _feeDetails(bool pending) {
+    const style = TextStyle(color: AppColors.muted, fontSize: 12);
+    final account = feeAccount;
+    if (account == null) {
+      return const Text('Current-term fees could not be loaded.', style: style);
+    }
+    if (!householdHasAssessedFees(account)) {
+      return Text(
+        pending
+            ? 'Fees will be assessed after admission approval.'
+            : 'No fees assessed for this term.',
+        style: style,
+      );
+    }
+    final breakdown = householdFeeAdjustments(account);
+    return Wrap(
+      spacing: 10,
+      runSpacing: 2,
+      children: [
+        Text('Term fees ${_guardianMoney(account.totalFees)}', style: style),
+        if (breakdown.surcharge > 0)
+          Text(
+            'Surcharge ${_guardianMoney(breakdown.surcharge)}',
+            style: style,
+          ),
+        if (breakdown.discount > 0)
+          Text('Discount ${_guardianMoney(breakdown.discount)}', style: style),
+        if (breakdown.waiver > 0)
+          Text('Waiver ${_guardianMoney(breakdown.waiver)}', style: style),
+        Text('Paid ${_guardianMoney(account.totalPaid)}', style: style),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final draft = student.status.toUpperCase() == 'DRAFT';
+    final pending = _isSubmittedAdmission(student.status);
+    final rejected =
+        _studentStatusFromApi(student.status) ==
+        StudentApplicationStatus.rejected;
     final feeState = householdFeeState(feeAccount);
     final accountColor = switch (feeState) {
       HouseholdFeeState.unavailable => AppColors.muted,
@@ -4068,7 +4303,8 @@ class _HouseholdChildProfileCard extends StatelessWidget {
     };
     final accountValue = switch (feeState) {
       HouseholdFeeState.unavailable => 'Unavailable',
-      HouseholdFeeState.notAssessed => 'Fees not assessed',
+      HouseholdFeeState.notAssessed =>
+        draft || pending ? 'Pending admission' : 'Fees not assessed',
       HouseholdFeeState.due => '${_guardianMoney(feeAccount!.balance)} due',
       HouseholdFeeState.credit =>
         '${_guardianMoney(-feeAccount!.balance)} credit',
@@ -4137,25 +4373,25 @@ class _HouseholdChildProfileCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 5),
                           Text(
-                            '${student.customStudentId.isEmpty ? 'Student ID pending' : student.customStudentId}  ·  ${student.classAndSectionLabel}',
-                            style: const TextStyle(color: AppColors.muted),
+                            student.classAndSectionLabel,
+                            style: const TextStyle(
+                              color: AppColors.text,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                          const SizedBox(height: 5),
                           Text(
-                            feeAccount == null
-                                ? 'Current-term fees could not be loaded.'
-                                : !householdHasAssessedFees(feeAccount!)
-                                ? _isPendingReviewGuardian(student.status)
-                                      ? 'Fees will be assessed after admission approval.'
-                                      : 'No fees assessed for this term.'
-                                : 'Term fees ${_guardianMoney(feeAccount!.totalFees)}'
-                                      '${feeAccount!.totalAdjustments == 0 ? '' : ' · Adjustments ${_guardianMoney(feeAccount!.totalAdjustments)}'}'
-                                      ' · Paid ${_guardianMoney(feeAccount!.totalPaid)}',
+                            student.customStudentId.isEmpty
+                                ? 'Student ID pending'
+                                : student.customStudentId,
                             style: const TextStyle(
                               color: AppColors.muted,
                               fontSize: 12,
                             ),
                           ),
+                          if (!draft) ...[
+                            const SizedBox(height: 5),
+                            _feeDetails(pending),
+                          ],
                         ],
                       ),
                     ),
@@ -4192,31 +4428,38 @@ class _HouseholdChildProfileCard extends StatelessWidget {
                     ],
                   ),
                 );
-                final actions = Row(
-                  mainAxisSize: MainAxisSize.min,
+                final actions = Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 4,
                   children: [
-                    TextButton(
-                      onPressed: onEdit,
-                      child: const Text('Edit record'),
-                    ),
-                    PopupMenuButton<String>(
-                      tooltip: 'More child actions',
-                      onSelected: (value) {
-                        if (value == 'payment') onPayment?.call();
-                        if (value == 'delete') onDelete();
-                      },
-                      itemBuilder: (_) => [
-                        if (onPayment != null)
-                          const PopupMenuItem(
-                            value: 'payment',
-                            child: Text('Receive payment'),
-                          ),
-                        const PopupMenuItem(
-                          value: 'delete',
-                          child: Text('Delete student application'),
+                    if (draft || pending || rejected)
+                      TextButton(
+                        onPressed: onOpen,
+                        child: Text(
+                          draft ? 'Continue application' : 'View application',
                         ),
-                      ],
-                    ),
+                      ),
+                    if (!draft &&
+                        !pending &&
+                        !rejected &&
+                        feeState == HouseholdFeeState.due)
+                      OutlinedButton(
+                        key: ValueKey('pay-student-${student.customStudentId}'),
+                        onPressed: onPayment,
+                        child: const Text('Pay'),
+                      ),
+                    if (!rejected && !pending)
+                      PopupMenuButton<String>(
+                        tooltip: 'More child actions',
+                        onSelected: (_) => onDelete(),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Delete student application'),
+                          ),
+                        ],
+                      ),
                   ],
                 );
                 if (compact) {
@@ -4316,6 +4559,11 @@ class _HouseholdGuardianContactCard extends StatelessWidget {
                         color: AppColors.green,
                         filled: true,
                       ),
+                    if (_isSubmittedAdmission(guardian.status))
+                      const _StatusPill(
+                        label: 'Pending review',
+                        color: AppColors.blue,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 5),
@@ -4330,9 +4578,11 @@ class _HouseholdGuardianContactCard extends StatelessWidget {
           ),
           TextButton(
             onPressed: onOpen,
-            child: Text(_isPendingReviewGuardian(guardian.status)
-                ? 'Review guardian'
-                : 'View profile'),
+            child: Text(
+              _isSubmittedAdmission(guardian.status)
+                  ? 'Review profile'
+                  : 'View profile',
+            ),
           ),
           if (!isPrimary)
             TextButton.icon(
@@ -4374,6 +4624,7 @@ class _HouseholdAttentionCard extends StatelessWidget {
     required this.financeAvailable,
     required this.financeMessage,
     required this.unassessedStudents,
+    required this.pendingAdmissionFees,
     required this.outstanding,
     required this.nextDueDate,
     required this.hasStudents,
@@ -4383,10 +4634,11 @@ class _HouseholdAttentionCard extends StatelessWidget {
   final bool financeAvailable;
   final String? financeMessage;
   final int unassessedStudents;
+  final int pendingAdmissionFees;
   final double outstanding;
   final DateTime? nextDueDate;
   final bool hasStudents;
-  final VoidCallback? onPayment;
+  final VoidCallback onPayment;
 
   @override
   Widget build(BuildContext context) {
@@ -4395,15 +4647,21 @@ class _HouseholdAttentionCard extends StatelessWidget {
         hasStudents &&
         outstanding <= 0 &&
         unassessedStudents == 0;
-    final unassessedMessage = unassessedStudents == 0
-        ? ''
-        : '$unassessedStudents child${unassessedStudents == 1 ? ' has' : 'ren have'} no assessed fees. Check admission approval and the published fees for their class/section.';
+    final missingAssessments = unassessedStudents - pendingAdmissionFees;
+    final unassessedMessage = [
+      if (pendingAdmissionFees > 0)
+        'Fees for $pendingAdmissionFees child${pendingAdmissionFees == 1 ? '' : 'ren'} will be added after admission approval.',
+      if (missingAssessments > 0)
+        '$missingAssessments child${missingAssessments == 1 ? ' has' : 'ren have'} no assessed fees. Check the published fees for their class and section.',
+    ].join(' ');
     final title = !financeAvailable
         ? 'Finance unavailable'
         : !hasStudents
         ? 'Household setup'
         : outstanding <= 0 && unassessedStudents > 0
-        ? 'Fees not yet assessed'
+        ? (missingAssessments == 0
+              ? 'Fees pending admission'
+              : 'Fees not yet assessed')
         : paidUp
         ? 'Accounts are up to date'
         : 'Needs attention';
@@ -4490,7 +4748,7 @@ class _HouseholdAttentionCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (onPayment != null) ...[
+            if (financeAvailable && hasStudents) ...[
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
@@ -4659,7 +4917,10 @@ class _HouseholdIdentityCard extends StatelessWidget {
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            _GuardianSetupPill(status: household.guardianSetup),
+                            _StatusPill(
+                              label: household.status,
+                              color: household.statusColor,
+                            ),
                             Text(
                               '${household.primaryGuardian} · ${household.phone} · Started ${household.started}',
                               style: const TextStyle(color: AppColors.muted),
@@ -5235,133 +5496,6 @@ class _RecordActionButton extends StatelessWidget {
   }
 }
 
-// ignore: unused_element
-class _HouseholdSidebar extends StatelessWidget {
-  const _HouseholdSidebar({
-    required this.household,
-    required this.guardians,
-    required this.students,
-    required this.pendingApplications,
-    required this.hasPendingMembers,
-    required this.canDeleteHousehold,
-    required this.approvingMembers,
-    required this.deletingHousehold,
-    required this.onApprovePendingMembers,
-    required this.onDeleteEmptyHousehold,
-  });
-
-  final _HouseholdRecord household;
-  final int guardians;
-  final int students;
-  final int pendingApplications;
-  final bool hasPendingMembers;
-  final bool canDeleteHousehold;
-  final bool approvingMembers;
-  final bool deletingHousehold;
-  final VoidCallback onApprovePendingMembers;
-  final VoidCallback onDeleteEmptyHousehold;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        _SideCard(
-          title: 'Submission Checklist',
-          child: Column(
-            children: [
-              _ChecklistItem(
-                label: 'Enter household name',
-                done: household.householdName.trim().isNotEmpty,
-              ),
-              _ChecklistItem(
-                label: 'Add at least 1 guardian',
-                done: guardians > 0,
-              ),
-              _ChecklistItem(
-                label: 'Add at least 1 student',
-                done: students > 0,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        _SideCard(
-          title: 'Household Summary',
-          child: Column(
-            children: [
-              _SummaryRow(label: 'Guardians', value: '$guardians'),
-              _SummaryRow(label: 'Students', value: '$students'),
-              _SummaryRow(
-                label: 'Applications',
-                value: pendingApplications == 0
-                    ? '0 pending'
-                    : '$pendingApplications pending',
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        _SideCard(
-          title: 'Actions',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilledButton.icon(
-                onPressed: hasPendingMembers && !approvingMembers
-                    ? onApprovePendingMembers
-                    : null,
-                icon: approvingMembers
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.verified_user_rounded, size: 18),
-                label: Text(
-                  approvingMembers ? 'Approving...' : 'Approve pending members',
-                ),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: canDeleteHousehold && !deletingHousehold
-                    ? onDeleteEmptyHousehold
-                    : null,
-                icon: deletingHousehold
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.delete_outline_rounded, size: 18),
-                label: Text(
-                  deletingHousehold ? 'Deleting...' : 'Delete household',
-                ),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.red,
-                  side: BorderSide(
-                    color: AppColors.red.withValues(alpha: 0.42),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                canDeleteHousehold
-                    ? 'This household has no members and can be deleted.'
-                    : 'Remove all guardians and students before deleting this household.',
-                style: const TextStyle(
-                  color: AppColors.muted,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _SideCard extends StatelessWidget {
   const _SideCard({required this.title, required this.child});
 
@@ -5389,65 +5523,6 @@ class _SideCard extends StatelessWidget {
             child,
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ChecklistItem extends StatelessWidget {
-  const _ChecklistItem({required this.label, required this.done});
-
-  final String label;
-  final bool done;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: 11,
-            backgroundColor: done ? AppColors.green : AppColors.border,
-            child: Icon(
-              done ? Icons.check_rounded : Icons.circle_outlined,
-              color: done ? Colors.white : AppColors.muted,
-              size: 14,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: done ? AppColors.text : AppColors.muted,
-                fontWeight: done ? FontWeight.w800 : FontWeight.w600,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SummaryRow extends StatelessWidget {
-  const _SummaryRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(label, style: const TextStyle(color: AppColors.muted)),
-          ),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.w900)),
-        ],
       ),
     );
   }
@@ -5533,6 +5608,8 @@ class _AdmissionSideDrawer extends StatefulWidget {
     this.existingStudent,
     this.initialStep = 0,
     this.recordContext,
+    this.editApplicationDraft = false,
+    this.resumeNavigation,
   });
 
   final _AdmissionFlowKind flow;
@@ -5545,16 +5622,62 @@ class _AdmissionSideDrawer extends StatefulWidget {
   final AdmissionStudent? existingStudent;
   final int initialStep;
   final Map<String, dynamic>? recordContext;
+  final bool editApplicationDraft;
+  final Map<String, dynamic>? resumeNavigation;
 
   @override
   State<_AdmissionSideDrawer> createState() => _AdmissionSideDrawerState();
+}
+
+class _GuardianBirthDateDraft {
+  int? day;
+  int? month;
+  final year = TextEditingController();
+
+  void hydrate(Object? value) {
+    final birthday = GuardianBirthDate.tryParse(_admissionDate(value));
+    day = birthday?.day;
+    month = birthday?.month;
+    year.text = birthday?.year?.toString().padLeft(4, '0') ?? '';
+  }
+
+  String? validationError({bool optional = false}) {
+    final yearText = year.text.trim();
+    if (optional && day == null && month == null && yearText.isEmpty) {
+      return null;
+    }
+    if (day == null || month == null) {
+      return 'Select the day and month of birth.';
+    }
+    if (yearText.isNotEmpty && !RegExp(r'^\d{4}$').hasMatch(yearText)) {
+      return 'Enter a four-digit year or leave it blank.';
+    }
+    if (GuardianBirthDate.fromParts(day!, month!, int.tryParse(yearText)) ==
+        null) {
+      return 'Enter a valid date of birth.';
+    }
+    return null;
+  }
+
+  String payload({bool optional = false}) {
+    final error = validationError(optional: optional);
+    if (error != null) throw AdmissionsApiException(error);
+    if (day == null || month == null) return '';
+    return GuardianBirthDate.fromParts(
+      day!,
+      month!,
+      int.tryParse(year.text.trim()),
+    )!.apiValue;
+  }
+
+  void dispose() => year.dispose();
 }
 
 class _GuardianAdmissionDraft {
   final title = TextEditingController();
   final firstName = TextEditingController();
   final lastName = TextEditingController();
-  final dob = TextEditingController();
+  final dob = _GuardianBirthDateDraft();
   final religion = TextEditingController();
   final phoneNumbers = <_GuardianPhoneDraft>[
     _GuardianPhoneDraft(isPrimary: true),
@@ -5600,7 +5723,7 @@ class _GuardianAdmissionDraft {
     title.text = _admissionText(json['title']);
     firstName.text = _admissionText(json['firstName']);
     lastName.text = _admissionText(json['lastName']);
-    dob.text = _admissionDate(json['dob'] ?? json['dateOfBirth']);
+    dob.hydrate(json['dob'] ?? json['dateOfBirth']);
     relationship = guardian.relationship.isEmpty
         ? 'Parent'
         : guardian.relationship;
@@ -5785,7 +5908,7 @@ class _GuardianAdmissionDraft {
       'firstName': _requiredText(firstName.text, 'Enter guardian first name.'),
       'lastName': _requiredText(lastName.text, 'Enter guardian last name.'),
       'isPrimary': isPrimary,
-      'dob': _requiredText(dob.text, 'Select guardian date of birth.'),
+      'dob': dob.payload(),
       'languageSpoken': languages,
       'religion': {
         'religionId': '${_requiredId(religionId, 'Select religion.')}',
@@ -5807,6 +5930,11 @@ class _GuardianAdmissionDraft {
     return payload;
   }
 
+  List<String> get enteredEmails => emailAddresses
+      .map((controller) => controller.text.trim())
+      .where((email) => email.isNotEmpty)
+      .toList();
+
   Map<String, dynamic> contactPayload() {
     final completedPhones = phoneNumbers
         .where((phone) => phone.number.text.trim().isNotEmpty)
@@ -5819,13 +5947,7 @@ class _GuardianAdmissionDraft {
         'Enter at least one guardian phone number.',
       );
     }
-    final emails = emailAddresses
-        .map((controller) => controller.text.trim())
-        .where((email) => email.isNotEmpty)
-        .toList();
-    if (emails.isEmpty) {
-      throw const AdmissionsApiException('Enter a guardian email address.');
-    }
+    final emails = enteredEmails;
     for (final email in emails) {
       if (!_isValidEmailAddress(email)) {
         throw AdmissionsApiException('Enter a valid email address: $email');
@@ -5836,7 +5958,7 @@ class _GuardianAdmissionDraft {
       'phoneNetworks': completedPhones.map((phone) => phone.network).toList(),
       'workPhoneNumber': workPhone.text.trim(),
       'workPhoneNetwork': workPhoneNetwork,
-      'email': emails.first,
+      'email': emails.firstOrNull,
       'emails': emails,
       'socialMediaAccount': socialAccounts
           .where(
@@ -5856,8 +5978,19 @@ class _GuardianAdmissionDraft {
 
   Map<String, dynamic> addressPayload() => addressDraft.payload();
 
+  bool get shouldSkipProofOfId =>
+      !hasSavedProofOfId &&
+      (skipProofOfId ||
+          (proofOfIdTypeId == null &&
+              idNumber.text.trim().isEmpty &&
+              issueDate.text.trim().isEmpty &&
+              expiryDate.text.trim().isEmpty &&
+              proofCountryId == null &&
+              proofLocationDraft.cityId == null &&
+              proofLocationDraft.cityName.trim().isEmpty));
+
   Map<String, dynamic> proofOfIdPayload() {
-    if (skipProofOfId && !hasSavedProofOfId) return {'skipped': true};
+    if (shouldSkipProofOfId) return {'skipped': true};
     final idCountry = proofCountryId ?? nationalityId;
     final payload = <String, dynamic>{
       'proofOfIDTypeId': _requiredId(
@@ -5872,9 +6005,9 @@ class _GuardianAdmissionDraft {
       ),
       'countryId': _requiredId(idCountry, 'Select ID country of issue.'),
     };
-    final cityId = proofLocationDraft.cityId;
-    if (cityId != null) {
-      payload['cityId'] = cityId;
+    final idCity = proofLocationDraft.cityId;
+    if (idCity != null) {
+      payload['cityId'] = idCity;
     } else {
       payload['cityName'] = _requiredText(
         proofLocationDraft.cityName,
@@ -6081,13 +6214,15 @@ class _StudentAdmissionDraft {
       final item = _admissionMap(condition);
       final id = _admissionInt(item?['conditionTypeId'] ?? item?['id']);
       if (id == null) continue;
-      final value = _admissionText(item?['value']).toUpperCase();
-      final yes = value == '1' || value == 'YES' || item?['value'] == true;
-      conditionAnswers[id] = yes;
+      final answer = medicalConditionAnswer(
+        item?['value'],
+        item?['valueDescription'],
+      );
+      if (answer != null) conditionAnswers[id] = answer;
       conditionNames[id] = _admissionText(
         item?['conditionName'] ?? item?['name'],
       );
-      if (yes && _admissionText(item?['notes']).isNotEmpty) {
+      if (answer == true && _admissionText(item?['notes']).isNotEmpty) {
         notesForCondition(id).text = _admissionText(item?['notes']);
       }
     }
@@ -6132,14 +6267,13 @@ class _StudentAdmissionDraft {
             item?['id'] ??
             _admissionMap(item?['vaccination'])?['id'],
       );
-      if (id != null) {
-        final status = _admissionText(item?['status']).toUpperCase();
-        vaccinationStatuses[id] = status;
-        vaccinationDateFor(id).text = status == 'YES'
-            ? _admissionDate(item?['dateReceived'])
-            : '';
-        vaccinationNotesFor(id).text = _admissionText(item?['notes']);
+      final answer = vaccinationAnswer(item?['status']);
+      if (id == null || answer == null) continue;
+      vaccinationStatuses[id] = answer ? 'YES' : 'NO';
+      if (answer) {
+        vaccinationDateFor(id).text = _admissionDate(item?['dateReceived']);
       }
+      vaccinationNotesFor(id).text = _admissionText(item?['notes']);
     }
     previousSchoolName.text = _admissionText(json['formerSchoolName']);
     previousSchoolLocation.text = _admissionText(json['formerSchoolLocation']);
@@ -6186,7 +6320,7 @@ class _StudentAdmissionDraft {
     return id;
   }
 
-  Map<String, dynamic> basicInfoPayload() {
+  Map<String, dynamic> basicInfoPayload({required bool includePlacement}) {
     _requireAtLeastOne(selectedLanguages, 'Select at least one language.');
     final payload = <String, dynamic>{
       'firstName': _requiredText(firstName.text, 'Enter student first name.'),
@@ -6196,8 +6330,13 @@ class _StudentAdmissionDraft {
         dateOfBirth.text,
         'Select student date of birth.',
       ),
-      'gradeLevelId': _requiredId(gradeLevelId, 'Select applying grade.'),
-      if (streamId != null) 'streamId': streamId,
+      if (includePlacement) ...{
+        'gradeLevelId': _requiredId(gradeLevelId, 'Select a grade.'),
+        'streamId': _requiredId(
+          streamId,
+          'Select a section in the chosen grade.',
+        ),
+      },
       'genderId': _requiredId(genderId, 'Select student gender.'),
       'religionId': _requiredId(religionId, 'Select student religion.'),
       'languageSpoken': selectedLanguages
@@ -6282,18 +6421,14 @@ class _StudentAdmissionDraft {
   }
 
   List<Map<String, dynamic>> vaccinationPayload() {
-    if (vaccinationStatuses.isEmpty) {
-      throw const AdmissionsApiException(
-        'Select a vaccination status before continuing.',
-      );
-    }
     return vaccinationStatuses.entries.map((entry) {
       final date = vaccinationDateFor(entry.key).text.trim();
       return {
         'vaccinationId': entry.key,
         'status': entry.value,
         if (entry.value == 'YES' && date.isNotEmpty) 'dateReceived': date,
-        'notes': vaccinationNotesFor(entry.key).text.trim(),
+        if (entry.value != 'NOT_ANSWERED')
+          'notes': vaccinationNotesFor(entry.key).text.trim(),
       };
     }).toList();
   }
@@ -6504,38 +6639,84 @@ AdmissionLookupOption _lookupOptionFromValue(Object? value) {
 }
 
 class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
+  static const _feesStep = 6;
+  static const _reviewStep = 7;
+  static const _studentStepCodes = [
+    'PERSONAL_INFO',
+    'ADDRESS',
+    'MEDICAL_INFO',
+    'VACCINATION_INFO',
+    'PREVIOUS_SCHOOL',
+    'DOCUMENTS',
+  ];
   int _step = 0;
   bool _saving = false;
   String? _formError;
   final _fieldErrors = <String, String>{};
+  int? _liveValidationStep;
+  bool _validationUpdateScheduled = false;
   final _contentScrollController = ScrollController();
   late final _GuardianAdmissionDraft _guardianDraft;
   late final _StudentAdmissionDraft _studentDraft;
   final _savedStepStates = <String>[];
+  final _completedStudentSteps = <int>{};
+  final _financeNote = TextEditingController();
+  AdmissionFinances? _finances;
+  _ApplicationReviewData? _applicationReview;
+  List<AdmissionAdjustment> _adjustments = [];
+  bool _financeDirty = false;
+  bool _financeNeedsReload = false;
 
   late final List<_AdmissionFormStep> _steps = switch (widget.flow) {
     _AdmissionFlowKind.primaryGuardian ||
     _AdmissionFlowKind.additionalGuardian => const [
       _AdmissionFormStep('Guardian info', 'Basic details'),
-      _AdmissionFormStep('Guardian contact', 'Phone and email'),
+      _AdmissionFormStep('Guardian contact', 'Phone and optional email'),
       _AdmissionFormStep('Guardian address', 'Household location'),
-      _AdmissionFormStep('Guardian ID', 'Proof of ID'),
+      _AdmissionFormStep('Guardian ID', 'Optional identification details'),
       _AdmissionFormStep('Occupation', 'Work information'),
     ],
-    _AdmissionFlowKind.student => const [
-      _AdmissionFormStep('Basic Info', 'Student and class details'),
-      _AdmissionFormStep('Student Address', 'Where the student lives'),
-      _AdmissionFormStep('Medical', 'Health conditions and allergies'),
-      _AdmissionFormStep('Vaccinations', 'Vaccination records'),
-      _AdmissionFormStep('School History', 'Previous school details'),
-      _AdmissionFormStep('Documents', 'Required documents'),
+    _AdmissionFlowKind.student => [
+      const _AdmissionFormStep('Basic Info', 'Student and class details'),
+      const _AdmissionFormStep('Student Address', 'Where the student lives'),
+      const _AdmissionFormStep('Medical', 'Health conditions and allergies'),
+      const _AdmissionFormStep('Vaccinations', 'Vaccination records'),
+      const _AdmissionFormStep('School History', 'Previous school details'),
+      const _AdmissionFormStep('Documents', 'Required documents'),
+      if (_hasFinanceSteps) ...const [
+        _AdmissionFormStep(
+          'Fees & Requirements',
+          'Published fees and proposed adjustments',
+        ),
+        _AdmissionFormStep(
+          'Review & Submit',
+          'Confirm the application before approval',
+        ),
+      ],
     ],
   };
 
   bool get _isFirst => _step == 0;
   bool get _isLast => _step == _steps.length - 1;
   bool get _isEditing =>
-      widget.existingGuardian != null || widget.existingStudent != null;
+      widget.existingGuardian != null || widget.recordContext != null;
+  bool get _hasFinanceSteps =>
+      widget.flow == _AdmissionFlowKind.student &&
+      (widget.recordContext == null || widget.editApplicationDraft);
+  bool get _isStudentApplicationWizard =>
+      widget.flow == _AdmissionFlowKind.student && widget.recordContext == null;
+
+  int get _firstIncompleteStudentStep {
+    for (var index = 0; index < _reviewStep; index++) {
+      if (!_completedStudentSteps.contains(index)) return index;
+    }
+    return _reviewStep;
+  }
+
+  bool get _placementLocked =>
+      widget.recordContext != null &&
+      !widget.editApplicationDraft &&
+      widget.existingStudent?.status.toUpperCase() != 'DRAFT';
 
   @override
   void initState() {
@@ -6546,15 +6727,51 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     final guardian = widget.existingGuardian;
     if (guardian != null) _guardianDraft.hydrate(guardian);
     final student = widget.existingStudent;
-    if (student != null) _studentDraft.hydrate(student);
-    if (_isEditing) {
+    if (student != null) {
+      _studentDraft.hydrate(student);
+      final navigation = _isStudentApplicationWizard
+          ? _admissionMap(student.rawJson['navigation'])
+          : widget.resumeNavigation;
+      if (navigation != null) {
+        _restoreCompletedStudentSteps(student, navigation);
+        _step = _firstIncompleteStudentStep;
+      }
+    }
+    if (_isEditing || _isStudentApplicationWizard) {
       _savedStepStates.addAll(List.generate(_steps.length, _stepDraftState));
+    }
+    if (_hasFinanceSteps && _step >= _feesStep) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_moveToApplicationReview(_feesStep));
+      });
+    }
+    _financeNote.addListener(() {
+      if (_finances?.note != _financeNote.text) _financeDirty = true;
+    });
+  }
+
+  void _restoreCompletedStudentSteps(
+    AdmissionStudent student,
+    Map<String, dynamic> navigation,
+  ) {
+    final storedSteps = _admissionList(
+      navigation['completedSteps'],
+    ).map(_admissionText).toSet();
+    // The backend marks School History alongside the address. A saved
+    // first-time student has an empty former school name.
+    if (student.rawJson['formerSchoolName'] == null &&
+        !storedSteps.contains('DOCUMENTS')) {
+      storedSteps.remove('PREVIOUS_SCHOOL');
+    }
+    for (final (index, code) in _studentStepCodes.indexed) {
+      if (storedSteps.contains(code)) _completedStudentSteps.add(index);
     }
   }
 
   @override
   void dispose() {
     _contentScrollController.dispose();
+    _financeNote.dispose();
     _guardianDraft.dispose();
     _studentDraft.dispose();
     super.dispose();
@@ -6562,6 +6779,15 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
 
   Future<void> _next() async {
     if (_saving) return;
+    if (_hasFinanceSteps && _step == _feesStep) {
+      if (_financeNeedsReload) return;
+      await _moveToApplicationReview(_reviewStep);
+      return;
+    }
+    if (_hasFinanceSteps && _step == _reviewStep) {
+      await _saveApplicationDraft(submit: true);
+      return;
+    }
     if (widget.recordContext != null) {
       await _submitRecordChanges();
       return;
@@ -6600,14 +6826,29 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         _step = index;
         await _saveCurrentStep();
         if (!mounted) return;
-        if (_isEditing) _savedStepStates[index] = _stepDraftState(index);
+        if (_isStudentApplicationWizard) _completedStudentSteps.add(index);
+        if (_isEditing || _isStudentApplicationWizard) {
+          _savedStepStates[index] = _stepDraftState(index);
+        }
+      }
+      final nextStep = _isStudentApplicationWizard
+          ? (selectedStep + 1).clamp(0, _firstIncompleteStudentStep).toInt()
+          : selectedStep + 1;
+      if (_hasFinanceSteps && nextStep == _feesStep) {
+        final changed = _changedStudentSteps();
+        if (!_validateStudentSteps(changed)) return;
+        await _saveChangedApplicationSections(changed);
+        if (!mounted) return;
+        await _loadApplicationFinances();
+        if (mounted) _showStep(_feesStep);
+        return;
       }
       if (_isEditing || _isLast) {
         widget.onSaved(_guardianDraft.householdId ?? widget.householdId);
         Navigator.of(context).pop();
         return;
       }
-      setState(() => _step++);
+      _showStep(nextStep);
     } on AdmissionsApiException catch (error) {
       if (!mounted) return;
       setState(() => _formError = error.message);
@@ -6631,43 +6872,321 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     }
   }
 
-  Future<void> _submitRecordChanges() async {
+  List<int> _changedStudentSteps() => [
+    for (var index = 0; index < 5; index++)
+      if ((_isEditing || _completedStudentSteps.contains(index)) &&
+          _stepDraftState(index) != _savedStepStates[index])
+        index,
+  ];
+
+  Map<String, dynamic> _studentChangeSections(List<int> changedSteps) => {
+    for (final index in changedSteps)
+      [
+        'basic',
+        'address',
+        'medical',
+        'vaccinations',
+        'schoolHistory',
+      ][index]: switch (index) {
+        0 => _studentDraft.basicInfoPayload(
+          includePlacement: !_placementLocked,
+        ),
+        1 => _studentDraft.addressPayload(),
+        2 => _studentDraft.medicalPayload(),
+        3 => _studentDraft.vaccinationPayload(),
+        _ => _studentDraft.previousSchoolPayload(),
+      },
+  };
+
+  bool _validateStudentSteps(List<int> steps) {
     final selectedStep = _step;
-    final changedSteps = [
-      for (var index = 0; index < 5; index++)
-        if (_stepDraftState(index) != _savedStepStates[index]) index,
-    ];
-    if (changedSteps.isEmpty) {
-      widget.onSaved(widget.householdId);
-      Navigator.pop(context);
-      return;
-    }
-    for (final index in changedSteps) {
+    for (final index in steps) {
       _step = index;
-      if (!_validateStudentStep()) return;
+      if (!_validateStudentStep()) {
+        if (_contentScrollController.hasClients) {
+          _contentScrollController.jumpTo(0);
+        }
+        return false;
+      }
     }
     _step = selectedStep;
+    return true;
+  }
+
+  Future<void> _saveApplicationDraft({required bool submit}) async {
+    if (_saving) return;
+    final changedSteps = _changedStudentSteps();
+    if (!_validateStudentSteps(changedSteps)) return;
+    setState(() {
+      _saving = true;
+      _formError = null;
+      _fieldErrors.clear();
+    });
+    try {
+      final id = _studentDraft.requireStudentId();
+      await _saveChangedApplicationSections(changedSteps);
+      if (!mounted) return;
+      if (changedSteps.contains(0) && _finances != null) {
+        await _loadApplicationFinances();
+        if (!mounted) return;
+      }
+      if (_financeDirty) {
+        await _persistApplicationFinances();
+      }
+      if (submit) {
+        if (_finances == null ||
+            _finances!.draftVersion == null ||
+            _finances!.needsReview) {
+          throw const AdmissionsApiException(
+            'Review Fees & Requirements before submitting.',
+          );
+        }
+        final options = await widget.api.getStudentAdmissionApprovers(
+          widget.customSchoolId,
+          id,
+        );
+        if (!mounted) return;
+        final approvers = await showAdmissionApproverPicker(
+          context: context,
+          options: options,
+        );
+        if (approvers == null || !mounted) return;
+        await _submitStudentApplication(id, approvers);
+      }
+      if (!mounted) return;
+      widget.onSaved(widget.householdId);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            submit ? 'Application submitted for approval.' : 'Draft saved.',
+          ),
+        ),
+      );
+      Navigator.pop(context);
+    } on AdmissionsApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _formError = error.message;
+          if (submit &&
+              _step == _reviewStep &&
+              error.message.contains("Fees & Requirements")) {
+            _step = _feesStep;
+            _financeNeedsReload = true;
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _formError = '$error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _saveChangedApplicationSections(List<int> changedSteps) async {
+    if (changedSteps.isEmpty) return;
+    if (_isStudentApplicationWizard) {
+      for (final index in changedSteps) {
+        await _saveStudentStep(index);
+        if (!mounted) return;
+        _savedStepStates[index] = _stepDraftState(index);
+      }
+      return;
+    }
+    final id = _studentDraft.requireStudentId();
+    final school = widget.customSchoolId;
+    final current = await widget.api.getStudentRecordContext(school, id);
+    final currentStudent = _admissionMap(current['student']);
+    if (_admissionText(currentStudent?['status']).toUpperCase() != 'DRAFT') {
+      throw const AdmissionsApiException(
+        'This application is no longer a draft. Reopen it to continue.',
+      );
+    }
+    // Documents save separately. Check for concurrent changes to the form sections being saved.
+    final savedDraft = _StudentAdmissionDraft()
+      ..hydrate(AdmissionStudent.fromJson(currentStudent!));
+    try {
+      if (changedSteps.any(
+        (index) =>
+            _stepDraftState(index, student: savedDraft) !=
+            _savedStepStates[index],
+      )) {
+        throw const AdmissionsApiException(
+          'This application changed while you were editing. Reopen it before saving.',
+        );
+      }
+    } finally {
+      savedDraft.dispose();
+    }
+    await widget.api.submitStudentRecordChange(school, id, {
+      'baseVersion': current['baseVersion'],
+      'reason': 'Edited student application draft',
+      'draftOnly': true,
+      'sections': _studentChangeSections(changedSteps),
+    });
+    for (final index in changedSteps) {
+      _savedStepStates[index] = _stepDraftState(index);
+    }
+  }
+
+  void _setApplicationFinances(AdmissionFinances finances) {
+    _finances = finances;
+    _adjustments = [...finances.adjustments];
+    _financeNote.text = finances.note;
+    _financeDirty = false;
+    if (finances.draftVersion != null && !finances.needsReview) {
+      _completedStudentSteps.add(_feesStep);
+    } else {
+      _completedStudentSteps.remove(_feesStep);
+    }
+  }
+
+  Future<void> _loadApplicationFinances() async {
+    final loaded = await widget.api.getAdmissionFinances(
+      widget.customSchoolId,
+      _studentDraft.requireStudentId(),
+    );
+    if (mounted &&
+        (_financeNeedsReload ||
+            !_financeDirty ||
+            _finances?.scheduleVersion != loaded.scheduleVersion)) {
+      _setApplicationFinances(loaded);
+      _financeNeedsReload = false;
+    }
+  }
+
+  Future<void> _persistApplicationFinances() async {
+    final current = _finances;
+    if (current == null) return;
+    final saved = await widget.api.saveAdmissionFinances(
+      widget.customSchoolId,
+      _studentDraft.requireStudentId(),
+      current.savePayload(_adjustments, _financeNote.text),
+    );
+    if (mounted) _setApplicationFinances(saved);
+  }
+
+  Future<void> _changeApplicationFinances(
+    List<AdmissionAdjustment> entries, {
+    List<AdmissionGroupExemption>? exemptions,
+  }) async {
+    final current = _finances;
+    if (_saving || current == null) return;
+    if (current.groupAdjustments.isEmpty && exemptions == null) {
+      setState(() {
+        _adjustments = entries;
+        _financeDirty = true;
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _formError = null;
     });
     try {
-      final sections = <String, dynamic>{
-        for (final index in changedSteps)
-          [
-            'basic',
-            'address',
-            'medical',
-            'vaccinations',
-            'schoolHistory',
-          ][index]: switch (index) {
-            0 => _studentDraft.basicInfoPayload(),
-            1 => _studentDraft.addressPayload(),
-            2 => _studentDraft.medicalPayload(),
-            3 => _studentDraft.vaccinationPayload(),
-            _ => _studentDraft.previousSchoolPayload(),
-          },
-      };
+      // The server recalculates every group amount after changes to the breakdown.
+      final saved = await widget.api.saveAdmissionFinances(
+        widget.customSchoolId,
+        _studentDraft.requireStudentId(),
+        current.savePayload(entries, _financeNote.text, exemptions: exemptions),
+      );
+      if (mounted) setState(() => _setApplicationFinances(saved));
+    } on AdmissionsApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _formError = error.message;
+          _financeNeedsReload = true;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _formError = '$error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _moveToApplicationReview(int nextStep) async {
+    if (_saving) return;
+    final changed = _changedStudentSteps();
+    if (!_validateStudentSteps(changed)) return;
+    setState(() {
+      _saving = true;
+      _formError = null;
+      _fieldErrors.clear();
+    });
+    var loadingApplicationReview = false;
+    try {
+      final scheduleVersion = _finances?.scheduleVersion;
+      await _saveChangedApplicationSections(changed);
+      if (!mounted) return;
+      await _loadApplicationFinances();
+      if (!mounted) return;
+      if (nextStep == _reviewStep) {
+        if (scheduleVersion != _finances?.scheduleVersion) {
+          _showStep(_feesStep);
+          return;
+        }
+        if (_financeDirty ||
+            _finances?.draftVersion == null ||
+            _finances!.needsReview) {
+          await _persistApplicationFinances();
+        }
+        if (!mounted) return;
+        loadingApplicationReview = true;
+        _applicationReview = await _loadApplicationReview();
+      }
+      if (mounted) _showStep(nextStep);
+    } on AdmissionsApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _formError = error.message;
+          if (nextStep == _reviewStep && !loadingApplicationReview) {
+            _financeNeedsReload = true;
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _formError = '$error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<_ApplicationReviewData> _loadApplicationReview() async {
+    final studentId = _studentDraft.requireStudentId();
+    final results = await Future.wait([
+      widget.api.getStudentRecordContext(widget.customSchoolId, studentId),
+      widget.api.getDefaultMedicalConditions(),
+      widget.api.getDefaultVaccinations(),
+    ]);
+    final recordContext = results[0] as Map<String, dynamic>;
+    final rawStudent = _admissionMap(recordContext['student']);
+    if (rawStudent == null ||
+        _admissionText(rawStudent['customStudentId']) != studentId) {
+      throw const AdmissionsApiException(
+        'Could not load the saved application details. Try again.',
+      );
+    }
+    return (
+      student: AdmissionStudent.fromJson(rawStudent),
+      conditionOptions: results[1] as List<AdmissionMedicalConditionOption>,
+      vaccinationOptions: results[2] as List<AdmissionVaccinationOption>,
+    );
+  }
+
+  Future<void> _submitRecordChanges() async {
+    final changedSteps = _changedStudentSteps();
+    if (changedSteps.isEmpty) {
+      widget.onSaved(widget.householdId);
+      Navigator.pop(context);
+      return;
+    }
+    if (!_validateStudentSteps(changedSteps)) return;
+    setState(() {
+      _saving = true;
+      _formError = null;
+    });
+    try {
+      final sections = _studentChangeSections(changedSteps);
       final result = await reviewStudentRecordChange(
         context: context,
         api: widget.api,
@@ -6696,9 +7215,13 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     }
   }
 
-  String _stepDraftState(int index) {
+  String _stepDraftState(int index, {_StudentAdmissionDraft? student}) {
     Object options(List<AdmissionLookupOption> values) =>
         values.map((value) => [value.id, value.name]).toList();
+    Object answers(Iterable<MapEntry<int, Object>> values) =>
+        (values.toList()..sort((left, right) => left.key.compareTo(right.key)))
+            .map((entry) => [entry.key, entry.value])
+            .toList();
     Object address(_AddressDraft value) => [
       value.houseNumber.text,
       value.streetName.text,
@@ -6715,7 +7238,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       value.cityName,
     ];
     final g = _guardianDraft;
-    final s = _studentDraft;
+    final s = student ?? _studentDraft;
     final state = widget.flow == _AdmissionFlowKind.student
         ? switch (index) {
             0 => [
@@ -6736,26 +7259,51 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
             1 => address(s.addressDraft),
             2 => [
               s.medicalVitals.toUpdateJson(),
-              s.conditionAnswers.entries
-                  .map((entry) => [entry.key, entry.value])
-                  .toList(),
-              s.conditionNotes.entries
-                  .map((entry) => [entry.key, entry.value.text])
-                  .toList(),
+              answers(s.conditionAnswers.entries),
+              answers(
+                s.conditionNotes.entries
+                    .where(
+                      (entry) =>
+                          s.conditionAnswers[entry.key] == true &&
+                          entry.value.text.trim().isNotEmpty,
+                    )
+                    .map(
+                      (entry) => MapEntry(entry.key, entry.value.text.trim()),
+                    ),
+              ),
               s.medicalAllergies.toList(),
               s.foodAllergies.toList(),
               s.environmentalAllergies.toList(),
             ],
             3 => [
-              s.vaccinationStatuses.entries
-                  .map((entry) => [entry.key, entry.value])
-                  .toList(),
-              s.vaccinationDates.entries
-                  .map((entry) => [entry.key, entry.value.text])
-                  .toList(),
-              s.vaccinationNotes.entries
-                  .map((entry) => [entry.key, entry.value.text])
-                  .toList(),
+              answers(
+                s.vaccinationStatuses.entries.where(
+                  (entry) => entry.value != 'NOT_ANSWERED',
+                ),
+              ),
+              answers(
+                s.vaccinationDates.entries
+                    .where(
+                      (entry) =>
+                          s.vaccinationStatuses[entry.key] == 'YES' &&
+                          entry.value.text.trim().isNotEmpty,
+                    )
+                    .map(
+                      (entry) => MapEntry(entry.key, entry.value.text.trim()),
+                    ),
+              ),
+              answers(
+                s.vaccinationNotes.entries
+                    .where(
+                      (entry) =>
+                          vaccinationAnswer(s.vaccinationStatuses[entry.key]) !=
+                              null &&
+                          entry.value.text.trim().isNotEmpty,
+                    )
+                    .map(
+                      (entry) => MapEntry(entry.key, entry.value.text.trim()),
+                    ),
+              ),
             ],
             4 => [
               s.firstTimeStudent,
@@ -6774,7 +7322,9 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
               g.title.text,
               g.firstName.text,
               g.lastName.text,
-              g.dob.text,
+              g.dob.day,
+              g.dob.month,
+              g.dob.year.text,
               g.genderId,
               g.nationalityId,
               g.religionId,
@@ -6809,12 +7359,33 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     return jsonEncode(state);
   }
 
+  bool _canGoToStep(int index) =>
+      !_saving &&
+      index != _step &&
+      (_isEditing ||
+          (_isStudentApplicationWizard &&
+              (_completedStudentSteps.contains(index) ||
+                  index == _firstIncompleteStudentStep)));
+
   void _goToStep(int index) {
-    if (!_isEditing || _saving || index == _step) return;
+    if (!_canGoToStep(index)) return;
+    if (_hasFinanceSteps && index >= _feesStep) {
+      unawaited(
+        _moveToApplicationReview(
+          index == _reviewStep && _finances == null ? _feesStep : index,
+        ),
+      );
+      return;
+    }
+    _showStep(index);
+  }
+
+  void _showStep(int index) {
     setState(() {
       _step = index;
       _formError = null;
       _fieldErrors.clear();
+      _liveValidationStep = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_contentScrollController.hasClients) {
@@ -6823,12 +7394,60 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     });
   }
 
-  bool _validateStudentStep() {
+  bool _validateStudentStep() => _validateStep(_studentStepErrors());
+
+  bool _validateGuardianStep() => _validateStep(_guardianStepErrors());
+
+  bool _validateStep(Map<String, String> errors) {
+    _liveValidationStep = errors.isEmpty ? null : _step;
+    _updateFieldErrors(errors);
+    return errors.isEmpty;
+  }
+
+  void _updateFieldErrors(Map<String, String> errors) {
+    if (errors.length == _fieldErrors.length &&
+        errors.entries.every(
+          (entry) => _fieldErrors[entry.key] == entry.value,
+        )) {
+      return;
+    }
+    setState(() {
+      _fieldErrors
+        ..clear()
+        ..addAll(errors);
+      _formError = errors.isEmpty ? null : errors.values.first;
+    });
+  }
+
+  void _scheduleStepValidation() {
+    if (_saving || _liveValidationStep != _step || _validationUpdateScheduled) {
+      return;
+    }
+    final step = _step;
+    _validationUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _validationUpdateScheduled = false;
+      if (!mounted || _saving || _step != step || _liveValidationStep != step) {
+        return;
+      }
+      _updateFieldErrors(
+        widget.flow == _AdmissionFlowKind.student
+            ? _studentStepErrors()
+            : _guardianStepErrors(),
+      );
+    });
+  }
+
+  Map<String, String> _studentStepErrors() {
     final errors = <String, String>{};
     switch (_step) {
       case 0:
-        if (_studentDraft.gradeLevelId == null) {
-          errors['grade'] = 'Select the grade the student is applying for.';
+        if (!_placementLocked) {
+          if (_studentDraft.gradeLevelId == null) {
+            errors['grade'] = 'Select the grade the student is applying for.';
+          } else if (_studentDraft.streamId == null) {
+            errors['section'] = 'Select a section in the chosen grade.';
+          }
         }
         if (_studentDraft.firstName.text.trim().isEmpty) {
           errors['firstName'] = 'Enter the student\'s first name.';
@@ -6858,11 +7477,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           errors['admissionSourceOther'] =
               'Enter how the family first heard about the school.';
         }
-      case 3:
-        if (_studentDraft.vaccinationStatuses.isEmpty) {
-          errors['vaccinations'] =
-              'Select a status for at least one vaccination.';
-        }
       case 4:
         if (!_studentDraft.firstTimeStudent) {
           if (_studentDraft.previousSchoolName.text.trim().isEmpty) {
@@ -6889,17 +7503,10 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           }
         }
     }
-    if (errors.isEmpty) return true;
-    setState(() {
-      _fieldErrors
-        ..clear()
-        ..addAll(errors);
-      _formError = errors.values.first;
-    });
-    return false;
+    return errors;
   }
 
-  bool _validateGuardianStep() {
+  Map<String, String> _guardianStepErrors() {
     final errors = <String, String>{};
     switch (_step) {
       case 0:
@@ -6915,9 +7522,8 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         if (_guardianDraft.lastName.text.trim().isEmpty) {
           errors['lastName'] = 'Enter the guardian\'s last name.';
         }
-        if (_guardianDraft.dob.text.trim().isEmpty) {
-          errors['dateOfBirth'] = 'Select the guardian\'s date of birth.';
-        }
+        final dobError = _guardianDraft.dob.validationError();
+        if (dobError != null) errors['dateOfBirth'] = dobError;
         if (_guardianDraft.relationship.trim().isEmpty ||
             _guardianDraft.relationship == 'Select relationship') {
           errors['relationship'] = 'Select the guardian\'s relationship.';
@@ -6942,13 +7548,9 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         if (personalPhones.any((phone) => phone.network.trim().isEmpty)) {
           errors['phones'] = 'Select a network for every phone number.';
         }
-        final emails = _guardianDraft.emailAddresses
-            .map((controller) => controller.text.trim())
-            .where((email) => email.isNotEmpty)
-            .toList();
-        if (emails.isEmpty) {
-          errors['emails'] = 'Enter a guardian email address.';
-        } else if (emails.any((email) => !_isValidEmailAddress(email))) {
+        if (_guardianDraft.enteredEmails.any(
+          (email) => !_isValidEmailAddress(email),
+        )) {
           errors['emails'] = 'Enter a valid email address.';
         }
         final incompleteSocial = _guardianDraft.socialAccounts.any((account) {
@@ -6985,9 +7587,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           errors['duration'] = 'Select how long the guardian has lived here.';
         }
       case 3:
-        if (_guardianDraft.skipProofOfId && !_guardianDraft.hasSavedProofOfId) {
-          break;
-        }
+        if (_guardianDraft.shouldSkipProofOfId) break;
         if (_guardianDraft.proofOfIdTypeId == null) {
           errors['proofOfIdType'] = 'Select the ID type.';
         }
@@ -7014,19 +7614,12 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           errors['occupations'] = 'Select at least one occupation.';
         }
     }
-    if (errors.isEmpty) return true;
-    setState(() {
-      _fieldErrors
-        ..clear()
-        ..addAll(errors);
-      _formError = errors.values.first;
-    });
-    return false;
+    return errors;
   }
 
   Future<void> _saveCurrentStep() async {
     if (widget.flow == _AdmissionFlowKind.student) {
-      await _saveStudentStep();
+      await _saveStudentStep(_step);
     } else {
       await _saveGuardianStep();
     }
@@ -7079,12 +7672,14 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           body: _guardianDraft.addressPayload(),
         );
       case 3:
+        final body = _guardianDraft.proofOfIdPayload();
         await widget.api.updateGuardianStep(
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'proof-of-id',
-          body: _guardianDraft.proofOfIdPayload(),
+          body: body,
         );
+        _guardianDraft.hasSavedProofOfId = body['skipped'] != true;
       case 4:
         final guardianId = _guardianDraft.requireGuardianId();
         await widget.api.updateGuardianStep(
@@ -7100,7 +7695,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     }
   }
 
-  Future<void> _saveStudentStep() async {
+  Future<void> _saveStudentStep(int step) async {
     final householdId = widget.householdId ?? _guardianDraft.householdId;
     if (householdId == null) {
       throw const AdmissionsApiException(
@@ -7108,9 +7703,9 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       );
     }
     final customStudentId = _studentDraft.customStudentId;
-    switch (_step) {
+    switch (step) {
       case 0:
-        final body = _studentDraft.basicInfoPayload();
+        final body = _studentDraft.basicInfoPayload(includePlacement: true);
         final saved = customStudentId == null
             ? await widget.api.createStudent(
                 customSchoolId: widget.customSchoolId,
@@ -7163,24 +7758,44 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           body: _studentDraft.previousSchoolPayload(),
         );
       case 5:
-        final studentId = _studentDraft.requireStudentId();
         await widget.api.completeStudentDocuments(
           customSchoolId: widget.customSchoolId,
-          customStudentId: studentId,
+          customStudentId: _studentDraft.requireStudentId(),
         );
-        await widget.api.completeStudentReview(
-          customSchoolId: widget.customSchoolId,
-          customStudentId: studentId,
-        );
+    }
+  }
+
+  Future<void> _submitStudentApplication(
+    String studentId,
+    List<int> approvers,
+  ) async {
+    await widget.api.completeStudentDocuments(
+      customSchoolId: widget.customSchoolId,
+      customStudentId: studentId,
+    );
+    final submitted = await widget.api.completeStudentReview(
+      customSchoolId: widget.customSchoolId,
+      customStudentId: studentId,
+      financeDraftVersion: _finances!.draftVersion!,
+      approverIds: approvers,
+    );
+    if (!_isSubmittedAdmission(submitted.status)) {
+      throw const AdmissionsApiException(
+        'This application is still a draft. Check the previous steps and submit again.',
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final title = widget.flow == _AdmissionFlowKind.student
-        ? widget.existingStudent == null
+        ? widget.editApplicationDraft
+              ? 'Edit student application'
+              : _isEditing
+              ? 'Edit Student'
+              : widget.existingStudent == null
               ? 'Add Student'
-              : 'Edit Student'
+              : 'Continue student application'
         : widget.existingGuardian == null
         ? 'Add Guardian'
         : 'Edit Guardian';
@@ -7203,18 +7818,33 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                         Text(
                           title,
                           style: const TextStyle(
-                            color: AppColors.text,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 16,
+                            color: AppColors.muted,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
                           ),
                         ),
                         const SizedBox(height: 3),
-                        Text(
-                          'Step ${_step + 1} of ${_steps.length} — ${_steps[_step].title}',
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                        Semantics(
+                          header: true,
+                          child: Text.rich(
+                            TextSpan(
+                              text: 'Step ${_step + 1} of ${_steps.length} — ',
+                              children: [
+                                TextSpan(
+                                  text: _steps[_step].title,
+                                  style: const TextStyle(
+                                    color: AppColors.text,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ],
@@ -7236,8 +7866,14 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
             _DrawerStepStrip(
               steps: _steps,
               current: _step,
-              allStepsAvailable: _isEditing,
-              onStepSelected: _isEditing ? _goToStep : null,
+              completedSteps: widget.flow == _AdmissionFlowKind.student
+                  ? _completedStudentSteps
+                  : {
+                      if (!_isEditing)
+                        for (var i = 0; i < _step; i++) i,
+                    },
+              canSelect: _canGoToStep,
+              onStepSelected: _goToStep,
             ),
             Expanded(
               child: SingleChildScrollView(
@@ -7249,7 +7885,16 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       _LookupErrorBox(message: _formError!),
                       const SizedBox(height: 12),
                     ],
-                    if (widget.recordContext != null) ...[
+                    if (widget.recordContext?['applicationReturnNote']
+                        case final String note when note.isNotEmpty) ...[
+                      _ApplicationReviewNote(
+                        title: 'Returned for changes',
+                        note: note,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (widget.recordContext != null &&
+                        !widget.editApplicationDraft) ...[
                       Container(
                         key: const Key('student-edit-approval-notice'),
                         padding: const EdgeInsets.all(12),
@@ -7276,7 +7921,22 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    _buildStepContent(),
+                    if (widget.flow != _AdmissionFlowKind.student ||
+                        _step == 0 ||
+                        _step == 4)
+                      NotificationListener<_AdmissionDraftChanged>(
+                        onNotification: (_) {
+                          _scheduleStepValidation();
+                          return true;
+                        },
+                        child: Form(
+                          key: ValueKey('admission-step-form-$_step'),
+                          onChanged: _scheduleStepValidation,
+                          child: _buildStepContent(),
+                        ),
+                      )
+                    else
+                      _buildStepContent(),
                   ],
                 ),
               ),
@@ -7314,41 +7974,75 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                           ),
                         if (!_isFirst)
                           OutlinedButton(
-                            onPressed: () => setState(() {
-                              _step--;
-                              _formError = null;
-                              _fieldErrors.clear();
-                            }),
+                            onPressed: _saving
+                                ? null
+                                : () => _showStep(_step - 1),
                             child: const Text('Back'),
                           ),
                         TextButton(
                           onPressed: () => Navigator.of(context).pop(),
                           child: const Text('Cancel'),
                         ),
-                        FilledButton.icon(
-                          onPressed: _saving ? null : _next,
-                          icon: Icon(
-                            _saving
-                                ? Icons.hourglass_top_rounded
-                                : _isEditing || _isLast
-                                ? Icons.check_rounded
-                                : Icons.arrow_forward_rounded,
+                        if (widget.editApplicationDraft) ...[
+                          OutlinedButton(
+                            onPressed: _saving
+                                ? null
+                                : () => _saveApplicationDraft(submit: false),
+                            child: const Text('Save draft'),
                           ),
-                          label: Text(
-                            _saving
-                                ? 'Saving...'
-                                : widget.recordContext != null
-                                ? 'Review changes'
-                                : _isEditing
-                                ? 'Save changes'
-                                : (_isLast
-                                      ? widget.flow ==
-                                                _AdmissionFlowKind.student
-                                            ? 'Submit application'
-                                            : 'Save guardian'
-                                      : 'Continue'),
+                          FilledButton(
+                            onPressed:
+                                _saving ||
+                                    (_step == _feesStep && _financeNeedsReload)
+                                ? null
+                                : _step == _reviewStep
+                                ? () => _saveApplicationDraft(submit: true)
+                                : () => _moveToApplicationReview(
+                                    _step == _feesStep
+                                        ? _reviewStep
+                                        : _feesStep,
+                                  ),
+                            child: Text(
+                              _saving
+                                  ? 'Saving...'
+                                  : _step == _reviewStep
+                                  ? 'Submit for approval'
+                                  : _step == _feesStep
+                                  ? 'Review & Submit'
+                                  : 'Fees & Requirements',
+                            ),
                           ),
-                        ),
+                        ] else
+                          FilledButton.icon(
+                            onPressed:
+                                _saving ||
+                                    (_step == _feesStep && _financeNeedsReload)
+                                ? null
+                                : _next,
+                            icon: Icon(
+                              _saving
+                                  ? Icons.hourglass_top_rounded
+                                  : _isEditing || _isLast
+                                  ? Icons.check_rounded
+                                  : Icons.arrow_forward_rounded,
+                            ),
+                            label: Text(
+                              _saving
+                                  ? 'Saving...'
+                                  : widget.recordContext != null
+                                  ? 'Review changes'
+                                  : _isEditing
+                                  ? 'Save changes'
+                                  : (_step == _feesStep && _hasFinanceSteps
+                                        ? 'Review & Submit'
+                                        : _isLast
+                                        ? widget.flow ==
+                                                  _AdmissionFlowKind.student
+                                              ? 'Submit for approval'
+                                              : 'Save guardian'
+                                        : 'Continue'),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -7398,9 +8092,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         customSchoolId: widget.customSchoolId,
         draft: _studentDraft,
         errors: _fieldErrors,
-        placementLocked:
-            widget.recordContext != null &&
-            widget.existingStudent?.status.toUpperCase() != 'DRAFT',
+        placementLocked: _placementLocked,
       ),
       'Student Address' => _StudentAddressForm(
         school: widget.customSchoolId,
@@ -7412,7 +8104,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       'Vaccinations' => _StudentVaccinationForm(
         api: widget.api,
         draft: _studentDraft,
-        errorText: _fieldErrors['vaccinations'],
       ),
       'School History' => _PreviousSchoolForm(
         api: widget.api,
@@ -7425,8 +8116,233 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         customSchoolId: widget.customSchoolId,
         customStudentId: _studentDraft.requireStudentId(),
       ),
+      'Fees & Requirements' => _buildApplicationFinances(),
+      'Review & Submit' => switch (_applicationReview) {
+        final review? => _StudentApplicationReview(
+          review: review,
+          onEditStep: _saving ? null : _goToStep,
+          fees: _buildApplicationFinances(reviewing: true),
+        ),
+        null => _buildApplicationFinances(),
+      },
       _ => const SizedBox.shrink(),
     };
+  }
+
+  Widget _buildApplicationFinances({bool reviewing = false}) {
+    final finances = _finances;
+    if (finances == null) {
+      return OutlinedButton(
+        onPressed: _saving ? null : () => _moveToApplicationReview(_feesStep),
+        child: const Text('Load fees and requirements'),
+      );
+    }
+    final panel = AdmissionFinancePanel(
+      finances: finances,
+      adjustments: _adjustments,
+      note: _financeNote.text,
+      readOnly: reviewing || _saving,
+      noteController: reviewing || _saving || _financeNeedsReload
+          ? null
+          : _financeNote,
+      onAdjustmentsChanged: reviewing || _financeNeedsReload
+          ? null
+          : (entries) => _changeApplicationFinances(entries),
+      onGroupExemptionsChanged: reviewing || _saving || _financeNeedsReload
+          ? null
+          : (exemptions) => _changeApplicationFinances(
+              _adjustments,
+              exemptions: exemptions,
+            ),
+    );
+    if (reviewing) {
+      return _ApplicantSectionCard(
+        title: 'Fees & Requirements',
+        onEdit: _saving ? null : () => _goToStep(_feesStep),
+        child: panel,
+      );
+    }
+    return _DrawerFormSection(
+      title: 'Fees & Requirements',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          panel,
+          if (_financeNeedsReload)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        setState(() => _financeDirty = false);
+                        await _moveToApplicationReview(_feesStep);
+                      },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reload breakdown'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+typedef _ApplicationReviewData = ({
+  AdmissionStudent student,
+  List<AdmissionMedicalConditionOption> conditionOptions,
+  List<AdmissionVaccinationOption> vaccinationOptions,
+});
+
+class _StudentApplicationReview extends StatelessWidget {
+  const _StudentApplicationReview({
+    required this.review,
+    required this.onEditStep,
+    required this.fees,
+  });
+
+  final _ApplicationReviewData review;
+  final ValueChanged<int>? onEditStep;
+  final Widget fees;
+
+  @override
+  Widget build(BuildContext context) {
+    final student = review.student;
+    final raw = student.rawJson;
+    final documents = _admissionList(raw['documents'])
+        .whereType<Map<String, dynamic>>()
+        .map(AdmissionStudentDocument.fromJson)
+        .where((document) => document.status.toUpperCase() != 'DELETED')
+        .toList();
+    final sections = <(String, Widget)>[
+      ('Basic Info', _basicInfo(student)),
+      ('Student Address', _address(_admissionMap(raw['address']))),
+      (
+        'Medical',
+        _ApplicantMedicalContent(
+          student: student,
+          conditionOptions: review.conditionOptions,
+        ),
+      ),
+      (
+        'Vaccinations',
+        _ApplicantVaccinationContent(
+          student: student,
+          vaccinationOptions: review.vaccinationOptions,
+        ),
+      ),
+      ('School History', _ApplicantSchoolHistory(student: student)),
+      ('Documents', _ApplicantDocuments(documents: documents)),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (index, (title, child)) in sections.indexed) ...[
+          _ApplicantSectionCard(
+            title: title,
+            onEdit: onEditStep == null ? null : () => onEditStep!(index),
+            child: child,
+          ),
+          const SizedBox(height: 10),
+        ],
+        fees,
+      ],
+    );
+  }
+
+  Widget _basicInfo(AdmissionStudent student) {
+    final raw = student.rawJson;
+    final country = _admissionMap(raw['countryOfBirth']);
+    final city = _admissionMap(raw['cityOfBirth']);
+    final religion = _admissionMap(raw['religion']);
+    final languages = _admissionList(raw['languageSpoken'])
+        .map(_lookupOptionFromValue)
+        .map((language) => language.name)
+        .where((name) => name.isNotEmpty)
+        .join(', ');
+    final source = _admissionText(
+      raw['admissionSourceCode'] ?? raw['admissionSource'],
+    );
+    final sourceDetails = _admissionText(raw['admissionSourceOther']);
+    return _ApplicantDetailGrid(
+      minTwoColumnWidth: 360,
+      fields: [
+        ('Student name', _applicationDetailValue(student.displayName)),
+        ('Class and section', student.classAndSectionLabel),
+        ('Date of birth', _formatDateText(student.dateOfBirth)),
+        ('Gender', _applicationDetailValue(student.gender)),
+        (
+          'Country of birth',
+          _applicationDetailValue(country?['countryName'] ?? country?['name']),
+        ),
+        ('City of birth', _applicationDetailValue(city?['name'])),
+        (
+          'Religion',
+          _applicationDetailValue(
+            religion?['religionName'] ?? religion?['name'],
+          ),
+        ),
+        ('Languages spoken', _applicationDetailValue(languages)),
+        (
+          'Admission source',
+          sourceDetails.isNotEmpty
+              ? 'Other · $sourceDetails'
+              : _applicationDetailValue(
+                  _admissionSourceOptions[source] ?? source,
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _address(Map<String, dynamic>? address) {
+    if (address == null || address.isEmpty) {
+      return const Text('No student address recorded.');
+    }
+    final street = _stringList([
+      address['houseNumber'],
+      address['streetName'],
+    ]).join(' ');
+    final gps = _admissionMap(address['gpsLocation']);
+    final latitude = double.tryParse(_admissionText(gps?['latitude']));
+    final longitude = double.tryParse(_admissionText(gps?['longitude']));
+    final city = _admissionMap(address['city']);
+    final district = _admissionMap(address['district']);
+    final region = _admissionMap(address['region']);
+    return _ApplicantDetailGrid(
+      minTwoColumnWidth: 360,
+      fields: [
+        ('Street address', _applicationDetailValue(street)),
+        (
+          'City or town',
+          _applicationDetailValue(city?['name'] ?? address['cityName']),
+        ),
+        (
+          'District',
+          _applicationDetailValue(district?['name'] ?? address['districtName']),
+        ),
+        (
+          'Region',
+          _applicationDetailValue(region?['name'] ?? address['regionName']),
+        ),
+        (
+          'GhanaPost address',
+          _applicationDetailValue(address['ghanaPostAddress']),
+        ),
+        (
+          'Time at this address',
+          _applicationDetailValue(address['howLongStayedInCurrentAddress']),
+        ),
+        (
+          'Additional directions',
+          _applicationDetailValue(address['additionalDirection']),
+        ),
+        if (latitude != null &&
+            longitude != null &&
+            (latitude != 0 || longitude != 0))
+          ('GPS coordinates', '$latitude, $longitude'),
+      ],
+    );
   }
 }
 
@@ -7434,70 +8350,36 @@ class _DrawerStepStrip extends StatelessWidget {
   const _DrawerStepStrip({
     required this.steps,
     required this.current,
-    required this.allStepsAvailable,
-    this.onStepSelected,
+    required this.completedSteps,
+    required this.canSelect,
+    required this.onStepSelected,
   });
 
   final List<_AdmissionFormStep> steps;
   final int current;
-  final bool allStepsAvailable;
-  final ValueChanged<int>? onStepSelected;
+  final Set<int> completedSteps;
+  final bool Function(int) canSelect;
+  final ValueChanged<int> onStepSelected;
 
   @override
   Widget build(BuildContext context) {
-    if (allStepsAvailable) {
-      return Container(
-        width: double.infinity,
-        color: Colors.white,
-        padding: const EdgeInsets.fromLTRB(13, 6, 13, 8),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (var index = 0; index < steps.length; index++)
-              _DrawerStepPill(
-                index: index,
-                label: steps[index].title,
-                active: index == current,
-                done: false,
-                onTap: onStepSelected == null
-                    ? null
-                    : () => onStepSelected!(index),
-              ),
-          ],
-        ),
-      );
-    }
     return Container(
-      height: 40,
+      width: double.infinity,
       color: Colors.white,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
-        child: Row(
-          children: [
-            for (var index = 0; index < steps.length; index++) ...[
-              _DrawerStepPill(
-                index: index,
-                label: steps[index].title,
-                active: index == current,
-                done: !allStepsAvailable && index < current,
-                onTap: onStepSelected == null
-                    ? null
-                    : () => onStepSelected!(index),
-              ),
-              if (index < steps.length - 1)
-                Container(
-                  width: 18,
-                  height: 1.5,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  color: index < current
-                      ? AppColors.green
-                      : const Color(0xFFD7E0E7),
-                ),
-            ],
-          ],
-        ),
+      padding: const EdgeInsets.fromLTRB(13, 6, 13, 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (var index = 0; index < steps.length; index++)
+            _DrawerStepPill(
+              index: index,
+              label: steps[index].title,
+              active: index == current,
+              done: completedSteps.contains(index),
+              onTap: canSelect(index) ? () => onStepSelected(index) : null,
+            ),
+        ],
       ),
     );
   }
@@ -7522,7 +8404,8 @@ class _DrawerStepPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final activeOrDone = active || done;
     return Material(
-      color: Colors.transparent,
+      color: active ? AppColors.greenSoft : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
       child: InkWell(
         key: Key('admission-drawer-step-$index'),
         onTap: onTap,
@@ -7562,12 +8445,16 @@ class _DrawerStepPill extends StatelessWidget {
                       ),
               ),
               const SizedBox(width: 5),
-              Text(
-                label,
-                style: TextStyle(
-                  color: active ? AppColors.green : AppColors.muted,
-                  fontWeight: active ? FontWeight.w900 : FontWeight.w700,
-                  fontSize: 11,
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: active || onTap != null
+                        ? AppColors.text
+                        : AppColors.muted,
+                    fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+                    fontSize: 11,
+                  ),
                 ),
               ),
             ],
@@ -7636,7 +8523,7 @@ class _HouseholdHeroCard extends StatelessWidget {
                 ],
               ),
             ),
-            _GuardianSetupPill(status: household.guardianSetup),
+            _StatusPill(label: household.status, color: household.statusColor),
           ],
         ),
       ),
@@ -7952,7 +8839,7 @@ class _AdmissionFlowScreenState extends State<_AdmissionFlowScreen> {
       _AdmissionFormStep('Guardian info', 'Primary guardian details'),
       _AdmissionFormStep('Guardian contact', 'Phone, email, and socials'),
       _AdmissionFormStep('Guardian address', 'Household location'),
-      _AdmissionFormStep('Guardian ID', 'Proof of identification'),
+      _AdmissionFormStep('Guardian ID', 'Optional identification details'),
       _AdmissionFormStep('Occupation', 'Work information'),
       _AdmissionFormStep('Review', 'Confirm guardian details'),
     ],
@@ -7981,6 +8868,8 @@ class _AdmissionFlowScreenState extends State<_AdmissionFlowScreen> {
                 householdName: 'New Household',
                 primaryGuardian: 'New guardian',
                 phone: 'Phone pending',
+                status: 'Ready for student',
+                statusColor: AppColors.green,
                 students: 0,
                 pendingGuardians: 0,
                 started: 'Today',
@@ -8197,9 +9086,9 @@ class _AdmissionFlowTopBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title, style: Theme.of(context).textTheme.titleLarge),
-                if (subtitle case final subtitle?) ...[
+                if (subtitle case final text?) ...[
                   const SizedBox(height: 4),
-                  Text(subtitle, style: const TextStyle(color: AppColors.muted)),
+                  Text(text, style: const TextStyle(color: AppColors.muted)),
                 ],
               ],
             ),
@@ -8459,11 +9348,16 @@ class _GuardianBasicInfoFormState extends State<_GuardianBasicInfoForm> {
     final draft = widget.draft;
     return Column(
       children: [
-        const _DrawerFormSection(
-          title: 'Parent portal access',
-          child: Text(
-            'After approval, open the guardian profile and select Enable login to send an invitation.',
-            style: TextStyle(color: AppColors.muted, height: 1.4),
+        _DrawerFormSection(
+          title: 'Parent portal invitation',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'After this guardian record is completed, SMA sends a restricted SMS invitation. The guardian—not the school—will verify the details and choose whether to reuse a proven guardian account or create separate access.',
+                style: TextStyle(color: AppColors.muted, height: 1.4),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
@@ -8504,9 +9398,8 @@ class _GuardianBasicInfoFormState extends State<_GuardianBasicInfoForm> {
                 controller: draft.lastName,
                 errorText: widget.errors['lastName'],
               ),
-              _DateField(
-                label: 'Date of birth',
-                controller: draft.dob,
+              _GuardianBirthDateField(
+                draft: draft.dob,
                 errorText: widget.errors['dateOfBirth'],
               ),
               _SelectField(
@@ -8622,6 +9515,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
     setState(() {
       widget.draft.phoneNumbers.removeAt(index).dispose();
     });
+    const _AdmissionDraftChanged().dispatch(context);
   }
 
   void _addEmail() {
@@ -8634,6 +9528,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
     setState(() {
       widget.draft.emailAddresses.removeAt(index).dispose();
     });
+    const _AdmissionDraftChanged().dispatch(context);
   }
 
   void _addSocialAccount() {
@@ -8648,6 +9543,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
     setState(() {
       widget.draft.socialAccounts.removeAt(index).dispose();
     });
+    const _AdmissionDraftChanged().dispatch(context);
   }
 
   @override
@@ -8701,7 +9597,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
                 }),
               ),
               const SizedBox(height: 18),
-              const _FormGroupLabel('Email addresses'),
+              const _FormGroupLabel('Email addresses (optional)'),
               const SizedBox(height: 8),
               for (
                 var index = 0;
@@ -8940,6 +9836,18 @@ class _StudentAddressForm extends StatefulWidget {
 }
 
 class _StudentAddressFormState extends State<_StudentAddressForm> {
+  static final _addressWhitespace = RegExp(r'\s+');
+  static const _addressFields = [
+    'houseNumber',
+    'streetName',
+    'cityName',
+    'districtName',
+    'regionName',
+    'countryName',
+    'ghanaPostAddress',
+    'additionalDirection',
+  ];
+
   late Future<List<Map<String, dynamic>>> _addresses;
   @override
   void initState() {
@@ -8981,7 +9889,30 @@ class _StudentAddressFormState extends State<_StudentAddressForm> {
                     ],
                   );
                 }
-                final addresses = snapshot.data ?? [];
+                final selectedId = widget.draft.useHouseholdAddress
+                    ? widget.draft.householdAddressId
+                    : null;
+                final addresses = <String, ({int id, String label})>{};
+                for (final address in snapshot.data ?? []) {
+                  final id = _admissionInt(address['id']);
+                  if (id == null) continue;
+                  final parts = [
+                    for (final field in _addressFields)
+                      _admissionText(
+                        address[field],
+                      ).replaceAll(_addressWhitespace, ' '),
+                  ];
+                  final label = parts
+                      .where((part) => part.isNotEmpty)
+                      .join(' · ');
+                  if (label.isEmpty) continue;
+                  final key = jsonEncode(
+                    parts.map((part) => part.toLowerCase()).toList(),
+                  );
+                  if (id == selectedId || !addresses.containsKey(key)) {
+                    addresses[key] = (id: id, label: label);
+                  }
+                }
                 if (addresses.isEmpty) {
                   return const Text(
                     'No household addresses saved yet. Enter another address below.',
@@ -8992,30 +9923,13 @@ class _StudentAddressFormState extends State<_StudentAddressForm> {
                     const Text(
                       'Select a saved household address. A copy will be saved for this student.',
                     ),
-                    for (final address in addresses)
+                    for (final address in addresses.values)
                       RadioListTile<int>(
-                        key: ValueKey(
-                          'household-address-${address['ownerId']}-${address['id']}',
-                        ),
+                        key: ValueKey('household-address-${address.id}'),
                         contentPadding: EdgeInsets.zero,
-                        value: _admissionInt(address['id'])!,
-                        groupValue: widget.draft.useHouseholdAddress
-                            ? widget.draft.householdAddressId
-                            : null,
-                        title: Text(_admissionText(address['ownerName'])),
-                        subtitle: Text(
-                          [
-                                'houseNumber',
-                                'streetName',
-                                'cityName',
-                                'districtName',
-                                'regionName',
-                                'ghanaPostAddress',
-                              ]
-                              .map((key) => _admissionText(address[key]))
-                              .where((value) => value.isNotEmpty)
-                              .join(' · '),
-                        ),
+                        value: address.id,
+                        groupValue: selectedId,
+                        title: Text(address.label),
                         onChanged: (value) => setState(() {
                           widget.draft.useHouseholdAddress = true;
                           widget.draft.householdAddressId = value;
@@ -9215,7 +10129,7 @@ class _GuardianProofOfIdForm extends StatelessWidget {
           Text(
             draft.hasSavedProofOfId
                 ? 'An ID is already recorded. You can update its details below.'
-                : 'No ID available? Choose Skip for now to continue without one. You can add it later from the guardian profile. Any details entered here will not be saved when you skip.',
+                : 'Leave these fields blank to continue. You can add an ID later from the guardian profile.',
             style: const TextStyle(color: AppColors.muted),
           ),
           const SizedBox(height: 16),
@@ -9277,7 +10191,6 @@ class _GuardianProofOfIdForm extends StatelessWidget {
                 draft: draft.proofLocationDraft,
                 label: 'City of issue',
                 allowFreeText: true,
-                freeTextHint: 'Enter the city shown on the ID',
                 errorText: errors['proofCity'],
               ),
             ],
@@ -9403,6 +10316,7 @@ class _StudentBasicInfoFormState extends State<_StudentBasicInfoForm> {
           children: [
             if (!widget.placementLocked) ...[
               _LookupSelectField(
+                key: const Key('admission-grade'),
                 label: 'Applying for grade',
                 placeholder: 'Select grade',
                 future: _gradeLevelsFuture,
@@ -9417,17 +10331,19 @@ class _StudentBasicInfoFormState extends State<_StudentBasicInfoForm> {
               ),
               if (draft.gradeLevelId == null || _streamsFuture == null)
                 _SelectField(
-                  label: 'Stream / class',
+                  label: 'Section',
                   value: 'Select grade first',
                   options: const ['Select grade first'],
                   onChanged: (_) {},
                 )
               else
                 _LookupSelectField(
-                  label: 'Stream / class',
-                  placeholder: 'Select stream',
+                  key: ValueKey('admission-section-${draft.gradeLevelId}'),
+                  label: 'Section',
+                  placeholder: 'Select section',
                   future: _streamsFuture!,
                   value: draft.streamId,
+                  errorText: widget.errors['section'],
                   onChanged: (value) => draft.streamId = value?.id,
                 ),
             ],
@@ -9567,12 +10483,65 @@ class _StudentMedicalForm extends StatefulWidget {
 class _StudentMedicalFormState extends State<_StudentMedicalForm> {
   late final Future<List<AdmissionMedicalConditionOption>> _conditionsFuture;
   late final Future<List<AdmissionLookupOption>> _bloodGroupsFuture;
+  int _bloodGroupFieldRevision = 0;
 
   @override
   void initState() {
     super.initState();
     _conditionsFuture = widget.api.getDefaultMedicalConditions();
     _bloodGroupsFuture = widget.api.getBloodGroups();
+  }
+
+  Future<void> _selectBloodGroup(AdmissionLookupOption? option) async {
+    final vitals = widget.draft.medicalVitals;
+    if (option != null &&
+        option.id != vitals.bloodGroupId &&
+        option.name.trim().toLowerCase() != 'unknown') {
+      // Keep the previous selection visible until the user confirms the change.
+      setState(() => _bloodGroupFieldRevision++);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Confirm blood group'),
+          content: Text.rich(
+            TextSpan(
+              text: 'I verified that ',
+              children: [
+                TextSpan(
+                  text: option.name,
+                  style: const TextStyle(
+                    backgroundColor: AppColors.greenSoft,
+                    color: AppColors.text,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const TextSpan(
+                  text:
+                      ' is this student’s blood group using a signed or '
+                      'official medical record.',
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('I confirm'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    setState(() {
+      vitals
+        ..bloodGroupId = option?.id
+        ..bloodGroupName = option?.name ?? '';
+    });
   }
 
   @override
@@ -9585,20 +10554,17 @@ class _StudentMedicalFormState extends State<_StudentMedicalForm> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _LookupSelectField(
+                key: ValueKey(_bloodGroupFieldRevision),
                 label: 'Blood group (optional)',
                 placeholder: 'Select blood group',
                 future: _bloodGroupsFuture,
                 value: widget.draft.medicalVitals.bloodGroupId,
                 fallbackName: widget.draft.medicalVitals.bloodGroupName,
-                onChanged: (option) => setState(() {
-                  widget.draft.medicalVitals
-                    ..bloodGroupId = option?.id
-                    ..bloodGroupName = option?.name ?? '';
-                }),
+                onChanged: _selectBloodGroup,
               ),
               const SizedBox(height: 8),
               const Text(
-                'Select the reported blood group. If it is not known, choose Unknown or leave it blank.',
+                'Choose Unknown or leave this blank if you don’t have a verified blood group.',
                 style: TextStyle(color: AppColors.muted, fontSize: 12),
               ),
             ],
@@ -9636,30 +10602,37 @@ class _StudentMedicalFormState extends State<_StudentMedicalForm> {
                 }
               }
               return Column(
-                children: conditions
-                    .map(
-                      (condition) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _MedicalConditionChoiceRow(
-                          condition: condition,
-                          value: condition.id == null
-                              ? null
-                              : widget.draft.conditionAnswers[condition.id],
-                          notesController: condition.id == null
-                              ? null
-                              : widget.draft.notesForCondition(condition.id!),
-                          onChanged: (value) {
-                            if (condition.id != null) {
-                              setState(() {
-                                widget.draft.conditionAnswers[condition.id!] =
-                                    value;
-                              });
-                            }
-                          },
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _unansweredHelp,
+                  for (final condition in conditions)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _MedicalConditionChoiceRow(
+                        key: ValueKey(
+                          'medical-condition-${condition.id ?? condition.name}',
                         ),
+                        condition: condition,
+                        value: condition.id == null
+                            ? null
+                            : widget.draft.conditionAnswers[condition.id],
+                        notesController: condition.id == null
+                            ? null
+                            : widget.draft.notesForCondition(condition.id!),
+                        onChanged: condition.id == null
+                            ? null
+                            : (value) => setState(() {
+                                final id = condition.id!;
+                                if (value == null) {
+                                  widget.draft.conditionAnswers.remove(id);
+                                  widget.draft.notesForCondition(id).clear();
+                                } else {
+                                  widget.draft.conditionAnswers[id] = value;
+                                }
+                              }),
                       ),
-                    )
-                    .toList(),
+                    ),
+                ],
               );
             },
           ),
@@ -9713,15 +10686,10 @@ class _StudentMedicalFormState extends State<_StudentMedicalForm> {
 }
 
 class _StudentVaccinationForm extends StatefulWidget {
-  const _StudentVaccinationForm({
-    required this.api,
-    required this.draft,
-    this.errorText,
-  });
+  const _StudentVaccinationForm({required this.api, required this.draft});
 
   final AdmissionsApiClient api;
   final _StudentAdmissionDraft draft;
-  final String? errorText;
 
   @override
   State<_StudentVaccinationForm> createState() =>
@@ -9741,7 +10709,6 @@ class _StudentVaccinationFormState extends State<_StudentVaccinationForm> {
   Widget build(BuildContext context) {
     return _DrawerFormSection(
       title: 'Vaccination Records',
-      errorText: widget.errorText,
       child: FutureBuilder<List<AdmissionVaccinationOption>>(
         future: _vaccinationsFuture,
         builder: (context, snapshot) {
@@ -9762,33 +10729,41 @@ class _StudentVaccinationFormState extends State<_StudentVaccinationForm> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Has the student received each vaccine?',
-                style: TextStyle(color: AppColors.muted),
-              ),
-              const SizedBox(height: 8),
+              _unansweredHelp,
               for (final vaccination in vaccinations)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  key: ValueKey(
+                    'vaccination-${vaccination.id ?? vaccination.name}',
+                  ),
+                  padding: const EdgeInsets.only(bottom: 10),
                   child: _VaccinationRecordCard(
                     vaccination: vaccination,
-                    status: widget.draft.vaccinationStatuses[vaccination.id],
+                    status: vaccination.id == null
+                        ? null
+                        : widget.draft.vaccinationStatuses[vaccination.id],
                     dateController: vaccination.id == null
                         ? null
                         : widget.draft.vaccinationDateFor(vaccination.id!),
                     notesController: vaccination.id == null
                         ? null
                         : widget.draft.vaccinationNotesFor(vaccination.id!),
-                    onChanged: (value) {
-                      final id = vaccination.id;
-                      if (id == null) return;
-                      setState(() {
-                        widget.draft.vaccinationStatuses[id] = value;
-                        if (value != 'YES') {
-                          widget.draft.vaccinationDateFor(id).clear();
-                        }
-                      });
-                    },
+                    onChanged: vaccination.id == null
+                        ? null
+                        : (value) => setState(() {
+                            final id = vaccination.id!;
+                            widget.draft.vaccinationStatuses[id] =
+                                switch (value) {
+                                  true => 'YES',
+                                  false => 'NO',
+                                  null => 'NOT_ANSWERED',
+                                };
+                            if (value != true) {
+                              widget.draft.vaccinationDateFor(id).clear();
+                            }
+                            if (value == null) {
+                              widget.draft.vaccinationNotesFor(id).clear();
+                            }
+                          }),
                   ),
                 ),
             ],
@@ -9856,6 +10831,7 @@ class _DrawerFormSection extends StatelessWidget {
 
 class _LookupSelectField extends StatelessWidget {
   const _LookupSelectField({
+    super.key,
     required this.label,
     required this.placeholder,
     required this.future,
@@ -10000,7 +10976,10 @@ class _LookupSingleChoiceField extends StatelessWidget {
                   (option) => ChoiceChip(
                     label: Text(option.name),
                     selected: option.id == value,
-                    onSelected: (_) => onChanged(option),
+                    onSelected: (_) {
+                      onChanged(option);
+                      const _AdmissionDraftChanged().dispatch(context);
+                    },
                   ),
                 )
                 .toList(),
@@ -10063,6 +11042,7 @@ class _LookupTagSelectionGridState extends State<_LookupTagSelectionGrid> {
       next.add(option);
     }
     widget.onChanged(next);
+    const _AdmissionDraftChanged().dispatch(context);
   }
 
   void _addCustom() {
@@ -10083,6 +11063,7 @@ class _LookupTagSelectionGridState extends State<_LookupTagSelectionGrid> {
       ...widget.selected,
       AdmissionLookupOption(id: null, name: name),
     ]);
+    const _AdmissionDraftChanged().dispatch(context);
     _customController.clear();
   }
 
@@ -10365,7 +11346,6 @@ class _CitySearchField extends StatefulWidget {
     this.onSelected,
     this.requiresLocationScope = false,
     this.allowFreeText = false,
-    this.freeTextHint,
     this.errorText,
   });
 
@@ -10375,7 +11355,6 @@ class _CitySearchField extends StatefulWidget {
   final ValueChanged<AdmissionLookupOption?>? onSelected;
   final bool requiresLocationScope;
   final bool allowFreeText;
-  final String? freeTextHint;
   final String? errorText;
 
   @override
@@ -10418,6 +11397,7 @@ class _CitySearchFieldState extends State<_CitySearchField> {
       widget.draft.cityId = null;
       widget.draft.cityName = widget.allowFreeText ? cleanValue : '';
       widget.onSelected?.call(null);
+      const _AdmissionDraftChanged().dispatch(context);
     }
     if (cleanValue.length < 3) {
       setState(() {
@@ -10461,7 +11441,7 @@ class _CitySearchFieldState extends State<_CitySearchField> {
                 : null,
             helperMaxLines: 2,
             hintText: locationScopeReady
-                ? widget.freeTextHint ?? 'Type at least 3 letters'
+                ? 'Type at least 3 letters'
                 : 'Select region and district first',
             suffixIcon: _loading
                 ? const Padding(
@@ -10500,6 +11480,7 @@ class _CitySearchFieldState extends State<_CitySearchField> {
                         _options = const [];
                       });
                       widget.onSelected?.call(option);
+                      const _AdmissionDraftChanged().dispatch(context);
                     },
                   ),
                 )
@@ -10732,6 +11713,7 @@ class _SocialAccountRow extends StatelessWidget {
 
 class _MedicalConditionChoiceRow extends StatelessWidget {
   const _MedicalConditionChoiceRow({
+    super.key,
     required this.condition,
     required this.value,
     required this.notesController,
@@ -10741,27 +11723,43 @@ class _MedicalConditionChoiceRow extends StatelessWidget {
   final AdmissionMedicalConditionOption condition;
   final bool? value;
   final TextEditingController? notesController;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool?>? onChanged;
 
   @override
-  Widget build(BuildContext context) => _AdmissionHealthRow(
-    title: condition.name,
-    subtitle: condition.description,
-    choices: [
-      _TinyChoiceChip(
-        label: 'Yes',
-        active: value == true,
-        onTap: () => onChanged(true),
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(11, 9, 8, 9),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFD8E2EA)),
+        borderRadius: BorderRadius.circular(7),
       ),
-      _TinyChoiceChip(
-        label: 'No',
-        active: value == false,
-        onTap: () => onChanged(false),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _MedicalAnswerRow(
+            heading: condition.description.isEmpty
+                ? Text(
+                    condition.name,
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  )
+                : _TwoLine(condition.name, condition.description),
+            value: value,
+            onChanged: onChanged,
+          ),
+          if (value == true && notesController != null) ...[
+            const SizedBox(height: 10),
+            _Field(
+              label: 'Notes for ${condition.name}',
+              hint: 'Add relevant details, treatment or support needs',
+              controller: notesController,
+              maxLines: 3,
+            ),
+          ],
+        ],
       ),
-    ],
-    notesController: value == true ? notesController : null,
-    commentHint: 'Treatment or support needs',
-  );
+    );
+  }
 }
 
 class _AllergyChecklistSection extends StatefulWidget {
@@ -10897,7 +11895,7 @@ class _AllergyChecklistSectionState extends State<_AllergyChecklistSection> {
   }
 }
 
-class _VaccinationRecordCard extends StatelessWidget {
+class _VaccinationRecordCard extends StatefulWidget {
   const _VaccinationRecordCard({
     required this.vaccination,
     required this.status,
@@ -10908,133 +11906,49 @@ class _VaccinationRecordCard extends StatelessWidget {
 
   final AdmissionVaccinationOption vaccination;
   final String? status;
-  final ValueChanged<String> onChanged;
+  final ValueChanged<bool?>? onChanged;
   final TextEditingController? dateController;
   final TextEditingController? notesController;
 
   @override
-  Widget build(BuildContext context) {
-    final received = status == 'YES';
-    final hasComment = notesController?.text.trim().isNotEmpty == true;
-    return _AdmissionHealthRow(
-      title: vaccination.name,
-      subtitle: [
-        if (vaccination.protectedDisease.isNotEmpty)
-          vaccination.protectedDisease,
-        if (vaccination.recommendedAge.isNotEmpty)
-          'Age: ${vaccination.recommendedAge}',
-        if (vaccination.isRequired) 'Required',
-      ].join(' · '),
-      choices: [
-        _TinyChoiceChip(
-          label: 'Yes',
-          active: received,
-          onTap: () => onChanged('YES'),
-        ),
-        _TinyChoiceChip(
-          label: 'No',
-          active: status == 'NO',
-          onTap: () => onChanged('NO'),
-        ),
-        _TinyChoiceChip(
-          label: 'Pending',
-          active: status == 'NOT_ANSWERED',
-          onTap: () => onChanged('NOT_ANSWERED'),
-        ),
-      ],
-      notesController: received || hasComment ? notesController : null,
-      commentHint: 'Vaccination details',
-      detail: received && dateController != null
-          ? _DateField(
-              label: 'Date received (optional)',
-              controller: dateController,
-            )
-          : null,
-    );
-  }
+  State<_VaccinationRecordCard> createState() => _VaccinationRecordCardState();
 }
 
-class _AdmissionHealthRow extends StatefulWidget {
-  const _AdmissionHealthRow({
-    required this.title,
-    required this.subtitle,
-    required this.choices,
-    required this.notesController,
-    required this.commentHint,
-    this.detail,
-  });
-
-  final String title;
-  final String subtitle;
-  final List<Widget> choices;
-  final TextEditingController? notesController;
-  final String commentHint;
-  final Widget? detail;
-
-  @override
-  State<_AdmissionHealthRow> createState() => _AdmissionHealthRowState();
-}
-
-class _AdmissionHealthRowState extends State<_AdmissionHealthRow> {
+class _VaccinationRecordCardState extends State<_VaccinationRecordCard> {
   bool _commentExpanded = false;
 
   @override
-  void didUpdateWidget(covariant _AdmissionHealthRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.notesController != oldWidget.notesController) {
-      _commentExpanded = false;
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final notes = widget.notesController;
+    final vaccination = widget.vaccination;
+    final answer = vaccinationAnswer(widget.status);
+    final received = answer == true;
+    final hasDetails =
+        (widget.dateController?.text.trim().isNotEmpty ?? false) ||
+        (widget.notesController?.text.trim().isNotEmpty ?? false);
     final heading = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w800)),
-        if (widget.subtitle.isNotEmpty) ...[
-          const SizedBox(height: 3),
+        Text(
+          vaccination.name,
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        ),
+        if (vaccination.protectedDisease.isNotEmpty ||
+            vaccination.recommendedAge.isNotEmpty ||
+            vaccination.isRequired)
           Text(
-            widget.subtitle,
+            [
+              if (vaccination.protectedDisease.isNotEmpty)
+                vaccination.protectedDisease,
+              if (vaccination.recommendedAge.isNotEmpty)
+                'Age: ${vaccination.recommendedAge}',
+              if (vaccination.isRequired) 'Required',
+            ].join(' · '),
             style: const TextStyle(color: AppColors.muted, fontSize: 12),
           ),
-        ],
       ],
     );
-    final actions = Wrap(
-      alignment: WrapAlignment.end,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 5,
-      runSpacing: 4,
-      children: [
-        ...widget.choices,
-        if (notes != null)
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: notes,
-            builder: (context, value, _) => TextButton(
-              onPressed: () =>
-                  setState(() => _commentExpanded = !_commentExpanded),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 32),
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                textStyle: const TextStyle(fontSize: 12),
-              ),
-              child: Text(
-                _commentExpanded
-                    ? 'Hide comment'
-                    : value.text.trim().isNotEmpty
-                    ? 'Edit comment'
-                    : 'Add comment',
-              ),
-            ),
-          ),
-      ],
-    );
-
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white,
         border: Border.all(color: const Color(0xFFD8E2EA)),
@@ -11043,37 +11957,49 @@ class _AdmissionHealthRowState extends State<_AdmissionHealthRow> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) => constraints.maxWidth < 310
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [heading, const SizedBox(height: 4), actions],
-                  )
-                : Row(
-                    children: [
-                      Expanded(child: heading),
-                      const SizedBox(width: 8),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: constraints.maxWidth * .8,
-                        ),
-                        child: actions,
-                      ),
-                    ],
-                  ),
+          _MedicalAnswerRow(
+            heading: heading,
+            value: answer,
+            onChanged: widget.onChanged == null
+                ? null
+                : (value) {
+                    if (value != true && _commentExpanded) {
+                      setState(() => _commentExpanded = false);
+                    }
+                    widget.onChanged!(value);
+                  },
           ),
-          if (widget.detail case final detail?) ...[
-            const SizedBox(height: 8),
-            detail,
-          ],
-          if (_commentExpanded && notes != null) ...[
-            const SizedBox(height: 8),
-            _Field(
-              label: 'Comment for ${widget.title}',
-              hint: widget.commentHint,
-              controller: notes,
-              maxLines: 3,
+          if (received) ...[
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () =>
+                    setState(() => _commentExpanded = !_commentExpanded),
+                icon: const Icon(Icons.comment_outlined, size: 16),
+                label: Text(
+                  _commentExpanded
+                      ? 'Hide comment'
+                      : hasDetails
+                      ? 'Edit comment'
+                      : 'Add comment',
+                ),
+              ),
             ),
+            if (_commentExpanded)
+              _ResponsiveFormGrid(
+                children: [
+                  _DateField(
+                    label: 'Date received (optional)',
+                    controller: widget.dateController,
+                  ),
+                  _Field(
+                    label: 'Notes (optional)',
+                    hint: 'Vaccination details',
+                    controller: widget.notesController,
+                    maxLines: 3,
+                  ),
+                ],
+              ),
           ],
         ],
       ),
@@ -11081,45 +12007,74 @@ class _AdmissionHealthRowState extends State<_AdmissionHealthRow> {
   }
 }
 
-class _TinyChoiceChip extends StatelessWidget {
-  const _TinyChoiceChip({
-    required this.label,
-    this.active = false,
-    this.onTap,
+const _unansweredHelp = Padding(
+  padding: EdgeInsets.only(bottom: 10),
+  child: Text(
+    'Leave Unanswered selected if you’re unsure.',
+    style: TextStyle(color: AppColors.muted, fontSize: 12),
+  ),
+);
+
+class _MedicalAnswerRow extends StatelessWidget {
+  const _MedicalAnswerRow({
+    required this.heading,
+    required this.value,
+    required this.onChanged,
   });
 
-  final String label;
-  final bool active;
-  final VoidCallback? onTap;
+  final Widget heading;
+  final bool? value;
+  final ValueChanged<bool?>? onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: active,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 24),
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-          decoration: BoxDecoration(
-            color: active ? AppColors.greenSoft : Colors.white,
-            border: Border.all(
-              color: active ? AppColors.green : const Color(0xFFD8E2EA),
+    final choices = Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        for (final (answer, label) in const [
+          (true, 'Yes'),
+          (false, 'No'),
+          (null, 'Unanswered'),
+        ])
+          ChoiceChip(
+            label: Text(label),
+            labelStyle: const TextStyle(fontSize: 12),
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            shape: const StadiumBorder(),
+            selected: value == answer,
+            selectedColor: answer == null
+                ? const Color(0xFFE8EDF2)
+                : AppColors.greenSoft,
+            side: BorderSide(
+              color: value != answer
+                  ? AppColors.border
+                  : answer == null
+                  ? AppColors.muted
+                  : AppColors.green,
             ),
-            borderRadius: BorderRadius.circular(999),
+            onSelected: onChanged == null
+                ? null
+                : (selected) {
+                    if (selected) onChanged!(answer);
+                  },
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: active ? AppColors.green : AppColors.muted,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.maxWidth < 360
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [heading, const SizedBox(height: 6), choices],
+            )
+          : Row(
+              children: [
+                Expanded(child: heading),
+                const SizedBox(width: 10),
+                Flexible(child: choices),
+              ],
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -11276,6 +12231,7 @@ class _PreviousSchoolFormState extends State<_PreviousSchoolForm> {
         widget.draft.reasonForLeavingChoice = '';
       }
     });
+    const _AdmissionDraftChanged().dispatch(context);
   }
 
   @override
@@ -11484,6 +12440,25 @@ class _LastGradeSelectFieldState extends State<_LastGradeSelectField> {
   }
 }
 
+Future<void> _openStudentDocument(
+  AdmissionsApiClient api,
+  String url,
+  String fileName,
+) async {
+  if (!url.startsWith('/api/students/')) {
+    await openDocumentUrl(url);
+    return;
+  }
+  final bytes = await api.getLocalStudentDocumentBytes(url);
+  final mimeType =
+      AdmissionsApiClient.studentDocumentMimeTypes[fileName
+          .split('.')
+          .last
+          .toLowerCase()] ??
+      'application/octet-stream';
+  await openDocumentBytes(bytes, mimeType, fileName);
+}
+
 class StudentDocumentsPanel extends StatefulWidget {
   const StudentDocumentsPanel({
     super.key,
@@ -11503,6 +12478,7 @@ class StudentDocumentsPanel extends StatefulWidget {
 }
 
 class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
+  static const _maxDocumentBytes = 5 * 1024 * 1024;
   static const _documentTypes = [
     (title: 'Student photo', type: 'PHOTO'),
     (title: 'Birth certificate', type: 'BIRTH_CERTIFICATE'),
@@ -11511,8 +12487,10 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
   ];
 
   late Future<List<AdmissionStudentDocument>> _documentsFuture;
+  bool _choosingFile = false;
   String? _uploadingType;
   String? _deletingType;
+  String? _uploadError;
 
   @override
   void initState() {
@@ -11537,34 +12515,44 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
     });
   }
 
-  Future<void> _pickAndUpload(String documentType) async {
-    if (_uploadingType != null || _deletingType != null) return;
-    final result = await FilePicker.pickFiles(
-      allowMultiple: false,
-      type: FileType.custom,
-      allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx'],
-      withData: true,
-    );
-    if (result == null || result.files.isEmpty) return;
-    final file = result.files.single;
-    if (file.size > 10 * 1024 * 1024) {
-      _showMessage('File must be 10MB or smaller.');
+  Future<void> _pickAndUpload(
+    String documentType, {
+    required bool replacing,
+  }) async {
+    if (_choosingFile || _uploadingType != null || _deletingType != null) {
       return;
     }
-    final bytes = file.bytes;
-    if (bytes == null || bytes.isEmpty) {
-      _showMessage('The selected file could not be read.');
-      return;
-    }
-
-    if (!mounted) return;
-    final reason = await requestStudentChangeReason(
-      context,
-      'Upload student document',
-    );
-    if (reason == null || !mounted) return;
-    setState(() => _uploadingType = documentType);
+    _choosingFile = true;
+    if (_uploadError != null) setState(() => _uploadError = null);
     try {
+      final result = await FilePicker.pickFiles(
+        allowMultiple: false,
+        type: FileType.custom,
+        allowedExtensions: AdmissionsApiClient.studentDocumentMimeTypes.keys
+            .toList(),
+        withData: true,
+        cancelUploadOnWindowBlur: false,
+      );
+      if (!mounted || result == null || result.files.isEmpty) return;
+      final file = result.files.single;
+      if (file.size > _maxDocumentBytes) {
+        setState(() => _uploadError = 'File must be 5 MB or smaller.');
+        return;
+      }
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        setState(() => _uploadError = 'The selected file could not be read.');
+        return;
+      }
+      String? reason;
+      if (replacing) {
+        reason = await requestStudentChangeReason(
+          context,
+          'Replace student document',
+        );
+        if (reason == null || !mounted) return;
+      }
+      setState(() => _uploadingType = documentType);
       await widget.api.uploadStudentDocument(
         customSchoolId: widget.customSchoolId,
         customStudentId: widget.customStudentId,
@@ -11578,12 +12566,15 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
       _showMessage('Document uploaded successfully.');
       widget.onChanged?.call();
     } on AdmissionsApiException catch (error) {
-      if (mounted) _showMessage(error.message);
+      if (mounted) setState(() => _uploadError = error.message);
     } catch (_) {
       if (mounted) {
-        _showMessage('Could not upload this document. Please retry.');
+        setState(
+          () => _uploadError = 'Could not upload this document. Please retry.',
+        );
       }
     } finally {
+      _choosingFile = false;
       if (mounted) setState(() => _uploadingType = null);
     }
   }
@@ -11600,7 +12591,7 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
         customStudentId: widget.customStudentId,
         documentId: document.documentId,
       );
-      await openDocumentUrl(downloadUrl);
+      await _openStudentDocument(widget.api, downloadUrl, document.fileName);
     } on AdmissionsApiException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
@@ -11609,11 +12600,14 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
   }
 
   Future<void> _removeDocument(AdmissionStudentDocument document) async {
-    if (_deletingType != null || _uploadingType != null) return;
-    final reason = await requestStudentChangeReason(
-      context,
-      'Delete ${document.fileName.isEmpty ? 'this document' : document.fileName}?',
-    );
+    if (_choosingFile || _deletingType != null || _uploadingType != null) {
+      return;
+    }
+    final isPhoto = document.documentType.toUpperCase() == 'PHOTO';
+    final title = isPhoto
+        ? 'Remove student photo?'
+        : 'Delete ${document.fileName.isEmpty ? 'this document' : document.fileName}?';
+    final reason = await requestStudentChangeReason(context, title);
     if (reason == null || !mounted) return;
     setState(() => _deletingType = document.documentType);
     try {
@@ -11625,7 +12619,7 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
       );
       if (!mounted) return;
       _reloadDocuments();
-      _showMessage('Document removed.');
+      _showMessage(isPhoto ? 'Student photo removed.' : 'Document removed.');
       widget.onChanged?.call();
     } on AdmissionsApiException catch (error) {
       if (mounted) _showMessage(error.message);
@@ -11678,6 +12672,10 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
         };
         return Column(
           children: [
+            if (_uploadError case final error?) ...[
+              _LookupErrorBox(message: error),
+              const SizedBox(height: 10),
+            ],
             for (final spec in _documentTypes) ...[
               _StudentDocumentTile(
                 title: spec.title,
@@ -11685,7 +12683,10 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
                 document: byType[spec.type],
                 uploading: _uploadingType == spec.type,
                 deleting: _deletingType == spec.type,
-                onUpload: () => _pickAndUpload(spec.type),
+                onUpload: () => _pickAndUpload(
+                  spec.type,
+                  replacing: byType.containsKey(spec.type),
+                ),
                 onView: byType[spec.type] == null
                     ? null
                     : () => _viewDocument(byType[spec.type]!),
@@ -11813,6 +12814,98 @@ class _StudentDocumentTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final saved = document;
     final busy = uploading || deleting;
+    final summary = Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: saved == null
+                ? const Color(0xFFF1F5F7)
+                : AppColors.greenSoft,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Icon(
+            saved == null
+                ? Icons.upload_file_outlined
+                : Icons.description_outlined,
+            color: saved == null ? AppColors.muted : AppColors.green,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.text,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                saved == null
+                    ? 'PDF, image, or Word document · max 5 MB'
+                    : [
+                        saved.fileName.isEmpty ? documentType : saved.fileName,
+                        _formatSize(saved.fileSize),
+                      ].where((value) => value.isNotEmpty).join(' · '),
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: saved == null ? AppColors.muted : AppColors.green,
+                  fontSize: 11,
+                  fontWeight: saved == null ? FontWeight.w600 : FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      children: [
+        if (busy)
+          const SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        else ...[
+          if (saved != null)
+            IconButton(
+              tooltip: 'View document',
+              onPressed: onView,
+              icon: const Icon(Icons.open_in_new_rounded),
+            ),
+          OutlinedButton(
+            onPressed: onUpload,
+            child: Text(saved == null ? 'Upload' : 'Replace'),
+          ),
+          if (saved != null)
+            if (documentType == 'PHOTO')
+              TextButton(
+                onPressed: onRemove,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.red,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: const Text('Remove photo'),
+              )
+            else
+              IconButton(
+                tooltip: 'Remove document',
+                color: AppColors.red,
+                onPressed: onRemove,
+                icon: const Icon(Icons.delete_outline_rounded),
+              ),
+        ],
+      ],
+    );
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -11820,84 +12913,22 @@ class _StudentDocumentTile extends StatelessWidget {
         border: Border.all(color: AppColors.border),
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: saved == null
-                  ? const Color(0xFFF1F5F7)
-                  : AppColors.greenSoft,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Icon(
-              saved == null
-                  ? Icons.upload_file_outlined
-                  : Icons.description_outlined,
-              color: saved == null ? AppColors.muted : AppColors.green,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  saved == null
-                      ? 'PDF, image, or Word document · max 10MB'
-                      : [
-                          saved.fileName.isEmpty
-                              ? documentType
-                              : saved.fileName,
-                          _formatSize(saved.fileSize),
-                        ].where((value) => value.isNotEmpty).join(' · '),
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: saved == null ? AppColors.muted : AppColors.green,
-                    fontSize: 11,
-                    fontWeight: saved == null
-                        ? FontWeight.w600
-                        : FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (busy)
-            const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else ...[
-            if (saved != null)
-              IconButton(
-                tooltip: 'View document',
-                onPressed: onView,
-                icon: const Icon(Icons.open_in_new_rounded),
-              ),
-            OutlinedButton(
-              onPressed: onUpload,
-              child: Text(saved == null ? 'Upload' : 'Replace'),
-            ),
-            if (saved != null)
-              IconButton(
-                tooltip: 'Remove document',
-                color: AppColors.red,
-                onPressed: onRemove,
-                icon: const Icon(Icons.delete_outline_rounded),
-              ),
-          ],
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (saved != null && constraints.maxWidth < 460) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [summary, const SizedBox(height: 8), actions],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: summary),
+              const SizedBox(width: 8),
+              actions,
+            ],
+          );
+        },
       ),
     );
   }
@@ -11958,6 +12989,7 @@ class _Field extends StatelessWidget {
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
+      onChanged: (_) => const _AdmissionDraftChanged().dispatch(context),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
@@ -11991,6 +13023,7 @@ class _SelectField extends StatelessWidget {
         : value;
     return DropdownButtonFormField<String>(
       value: items.contains(current) ? current : items.first,
+      isExpanded: true,
       decoration: InputDecoration(labelText: label, errorText: errorText),
       items: items
           .map((item) => DropdownMenuItem(value: item, child: Text(item)))
@@ -12000,17 +13033,117 @@ class _SelectField extends StatelessWidget {
   }
 }
 
-class _DateField extends StatelessWidget {
-  const _DateField({
-    required this.label,
-    this.controller,
+class _GuardianBirthDateField extends StatefulWidget {
+  const _GuardianBirthDateField({
+    super.key,
+    required this.draft,
+    this.optional = false,
     this.errorText,
-    this.enabled = true,
   });
+
+  final _GuardianBirthDateDraft draft;
+  final bool optional;
+  final String? errorText;
+
+  @override
+  State<_GuardianBirthDateField> createState() =>
+      _GuardianBirthDateFieldState();
+}
+
+class _GuardianBirthDateFieldState extends State<_GuardianBirthDateField> {
+  @override
+  Widget build(BuildContext context) {
+    final draft = widget.draft;
+    final dateFields = [
+      Expanded(
+        flex: 2,
+        child: DropdownButtonFormField<int>(
+          key: const Key('guardian-birth-day'),
+          value: draft.day,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Day'),
+          items: [
+            if (widget.optional) const DropdownMenuItem(child: Text('—')),
+            for (var day = 1; day <= 31; day++)
+              DropdownMenuItem(value: day, child: Text('$day')),
+          ],
+          onChanged: (day) => setState(() => draft.day = day),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        flex: 4,
+        child: DropdownButtonFormField<int>(
+          key: const Key('guardian-birth-month'),
+          value: draft.month,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Month'),
+          items: [
+            if (widget.optional) const DropdownMenuItem(child: Text('—')),
+            for (final (index, name) in GuardianBirthDate.monthNames.indexed)
+              DropdownMenuItem(value: index + 1, child: Text(name)),
+          ],
+          onChanged: (month) => setState(() => draft.month = month),
+        ),
+      ),
+    ];
+    final yearField = TextField(
+      key: const Key('guardian-birth-year'),
+      controller: draft.year,
+      onChanged: (_) => const _AdmissionDraftChanged().dispatch(context),
+      keyboardType: TextInputType.number,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(4),
+      ],
+      decoration: const InputDecoration(
+        labelText: 'Year (optional)',
+        hintText: 'YYYY',
+      ),
+    );
+    final stackedFields = Column(
+      children: [
+        Row(children: dateFields),
+        const SizedBox(height: 8),
+        yearField,
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(widget.optional ? 'Date of birth (optional)' : 'Date of birth'),
+        const SizedBox(height: 8),
+        if (widget.optional)
+          stackedFields
+        else
+          LayoutBuilder(
+            builder: (context, constraints) => constraints.maxWidth < 380
+                ? stackedFields
+                : Row(
+                    children: [
+                      ...dateFields,
+                      const SizedBox(width: 8),
+                      Expanded(flex: 3, child: yearField),
+                    ],
+                  ),
+          ),
+        if (widget.errorText case final error?) ...[
+          const SizedBox(height: 4),
+          Text(
+            error,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _DateField extends StatelessWidget {
+  const _DateField({required this.label, this.controller, this.errorText});
   final String label;
   final TextEditingController? controller;
   final String? errorText;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -12025,85 +13158,23 @@ class _DateField extends StatelessWidget {
       );
       if (selected != null) {
         controller?.text = selected.toIso8601String().split('T').first;
+        if (context.mounted) const _AdmissionDraftChanged().dispatch(context);
       }
     }
 
     return TextField(
       controller: controller,
-      enabled: enabled,
       keyboardType: TextInputType.datetime,
+      onChanged: (_) => const _AdmissionDraftChanged().dispatch(context),
       decoration: InputDecoration(
         labelText: label,
-        hintText: enabled ? 'YYYY-MM-DD' : 'Available when received',
+        hintText: 'YYYY-MM-DD',
         suffixIcon: IconButton(
           tooltip: 'Choose $label',
-          onPressed: enabled ? chooseDate : null,
+          onPressed: chooseDate,
           icon: const Icon(Icons.calendar_today_rounded),
         ),
         errorText: errorText,
-      ),
-    );
-  }
-}
-
-class _StartAdmissionOption extends StatelessWidget {
-  const _StartAdmissionOption({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          border: Border.all(color: AppColors.border),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: AppColors.greenSoft,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: AppColors.green),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(color: AppColors.muted),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right_rounded, color: AppColors.muted),
-          ],
-        ),
       ),
     );
   }
@@ -12209,61 +13280,16 @@ class _AdmissionsErrorCard extends StatelessWidget {
   }
 }
 
-Future<void> showStudentAdmissionReview({
-  required BuildContext context,
-  required String schoolId,
-  required String studentId,
-  required String status,
-  required bool canReview,
-  required String? accessToken,
-  DateTime? createdAt,
-  Future<String?> Function()? onRefreshAccessToken,
-}) {
-  final timestamp = createdAt?.toIso8601String() ?? '';
-  return Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      builder: (_) => _ApplicantDetailScreen(
-        application: _StudentApplication(
-          id: null,
-          householdId: null,
-          admissionId: null,
-          studentName: 'Student application',
-          studentId: studentId,
-          guardianName: '',
-          guardianPhone: '',
-          applyingFor: '',
-          type: 'Student',
-          appliedDate: _formatDateText(timestamp),
-          createdAt: timestamp,
-          rawStatus: status,
-          status: _studentStatusFromApi(status),
-        ),
-        customSchoolId: schoolId,
-        api: AdmissionsApiClient(
-          accessToken: accessToken,
-          onRefreshAccessToken: onRefreshAccessToken,
-        ),
-        fromInbox: true,
-        readOnly: !canReview,
-      ),
-    ),
-  );
-}
-
 class _ApplicantDetailScreen extends StatefulWidget {
   const _ApplicantDetailScreen({
     required this.application,
     required this.customSchoolId,
     required this.api,
-    this.fromInbox = false,
-    this.readOnly = false,
   });
 
   final _StudentApplication application;
   final String customSchoolId;
   final AdmissionsApiClient api;
-  final bool fromInbox;
-  final bool readOnly;
 
   @override
   State<_ApplicantDetailScreen> createState() => _ApplicantDetailScreenState();
@@ -12271,15 +13297,13 @@ class _ApplicantDetailScreen extends StatefulWidget {
 
 class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
   late Future<_ApplicantDetailData> _detailFuture;
-  late _StudentApplication _application;
   late StudentApplicationStatus _status;
   bool _updatingStatus = false;
 
   @override
   void initState() {
     super.initState();
-    _application = widget.application;
-    _status = _application.status;
+    _status = widget.application.status;
     _detailFuture = _loadDetail();
   }
 
@@ -12288,6 +13312,9 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
       customSchoolId: widget.customSchoolId,
       customStudentId: widget.application.studentId,
     );
+    if (mounted) {
+      setState(() => _status = _studentStatusFromApi(student.status));
+    }
     final householdId = student.householdId ?? widget.application.householdId;
     final results = await Future.wait([
       if (householdId != null)
@@ -12310,6 +13337,13 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
       ),
       widget.api.getDefaultMedicalConditions(),
       widget.api.getDefaultVaccinations(),
+      if (_admissionText(student.rawJson['admissionId']).isNotEmpty)
+        widget.api.getAdmissionFinances(
+          widget.customSchoolId,
+          student.customStudentId,
+        )
+      else
+        Future<AdmissionFinances?>.value(),
     ]);
     final guardians = results[0] as List<AdmissionGuardian>;
     AdmissionGuardian? guardian;
@@ -12323,18 +13357,6 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
         customGuardianId: summary.customGuardianId,
       );
     }
-    if (widget.fromInbox && mounted) {
-      setState(() {
-        _application = _studentApplicationFromAdmission(student, guardian);
-        if (_status == StudentApplicationStatus.pendingApproval) {
-          _status = switch (student.status.toUpperCase()) {
-            'ACTIVE' || 'APPROVED' => StudentApplicationStatus.approved,
-            'WITHDRAWN' || 'REJECTED' => StudentApplicationStatus.rejected,
-            _ => _status,
-          };
-        }
-      });
-    }
     return _ApplicantDetailData(
       student: student,
       guardian: guardian,
@@ -12342,6 +13364,7 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
       documents: results[2] as List<AdmissionStudentDocument>,
       conditionOptions: results[3] as List<AdmissionMedicalConditionOption>,
       vaccinationOptions: results[4] as List<AdmissionVaccinationOption>,
+      finances: results[5] as AdmissionFinances?,
     );
   }
 
@@ -12356,6 +13379,8 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
     AdmissionStudent student, {
     int initialStep = 0,
   }) async {
+    if (_updatingStatus) return;
+    setState(() => _updatingStatus = true);
     try {
       await showStudentRecordEditor(
         context: context,
@@ -12363,63 +13388,91 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
         school: widget.customSchoolId,
         studentId: student.customStudentId,
         initialStep: initialStep,
+        editApplication: true,
       );
       if (mounted) _reloadDetail();
     } catch (error) {
       if (mounted) {
+        _reloadDetail();
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('$error')));
       }
+    } finally {
+      if (mounted) setState(() => _updatingStatus = false);
     }
   }
 
-  Future<void> _changeStatus(
-    StudentApplicationStatus nextStatus, {
-    required String title,
-    required String message,
-    required String confirmLabel,
-    bool destructive = false,
-  }) async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _reviewApplication(
+    _StudentReviewDecision decision,
+    String? reviewVersion,
+  ) async {
+    if (_updatingStatus) return;
+    final note = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: destructive
-                ? FilledButton.styleFrom(backgroundColor: AppColors.red)
-                : null,
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
+      builder: (context) => _StudentReviewDialog(decision: decision),
     );
-    if (confirmed != true || !mounted) return;
+    if (note == null || !mounted) return;
     setState(() => _updatingStatus = true);
     try {
-      await widget.api.updateStudentAdmissionStatus(
-        customSchoolId: widget.customSchoolId,
-        customStudentId: widget.application.studentId,
-        status: switch (nextStatus) {
-          StudentApplicationStatus.draft => 'DRAFT',
-          StudentApplicationStatus.pendingApproval => 'PENDING_REVIEW',
-          StudentApplicationStatus.approved => 'APPROVED',
-          StudentApplicationStatus.rejected => 'REJECTED',
-          StudentApplicationStatus.active => 'APPROVED',
-        },
-      );
+      if (decision == _StudentReviewDecision.returnForChanges) {
+        await widget.api.returnStudentApplicationForChanges(
+          school: widget.customSchoolId,
+          studentId: widget.application.studentId,
+          reviewVersion: reviewVersion,
+          note: note,
+        );
+      } else {
+        await widget.api.decideAdmissionReview(
+          customSchoolId: widget.customSchoolId,
+          personId: widget.application.studentId,
+          guardian: false,
+          reviewVersion: reviewVersion,
+          decisionNote: note,
+          status: decision == _StudentReviewDecision.approve
+              ? 'APPROVED'
+              : 'REJECTED',
+        );
+      }
       if (!mounted) return;
-      setState(() => _status = nextStatus);
-      _showMessage('$confirmLabel completed successfully.');
+      _reloadDetail();
+      _showMessage(switch (decision) {
+        _StudentReviewDecision.approve => 'Application approved.',
+        _StudentReviewDecision.returnForChanges =>
+          'Application returned to the sender.',
+        _StudentReviewDecision.reject => 'Application rejected.',
+      });
     } on AdmissionsApiException catch (error) {
-      if (mounted) _showMessage(error.message);
+      if (mounted) {
+        _showMessage(error.message);
+        _reloadDetail();
+      }
+    } finally {
+      if (mounted) setState(() => _updatingStatus = false);
+    }
+  }
+
+  Future<void> _changeReviewGroupExemptions(
+    AdmissionFinances finances,
+    String? reviewVersion,
+    List<AdmissionGroupExemption> exemptions,
+  ) async {
+    if (_updatingStatus) return;
+    setState(() => _updatingStatus = true);
+    try {
+      await widget.api.saveAdmissionReviewGroupExemptions(
+        widget.customSchoolId,
+        widget.application.studentId,
+        finances.reviewExemptionsPayload(reviewVersion, exemptions),
+      );
+      if (mounted) _reloadDetail();
+    } on AdmissionsApiException catch (error) {
+      if (mounted) {
+        _showMessage(error.message);
+        _reloadDetail();
+      }
+    } catch (error) {
+      if (mounted) _showMessage('$error');
     } finally {
       if (mounted) setState(() => _updatingStatus = false);
     }
@@ -12437,7 +13490,7 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
         customStudentId: widget.application.studentId,
         documentId: document.documentId,
       );
-      await openDocumentUrl(url);
+      await _openStudentDocument(widget.api, url, document.fileName);
     } on AdmissionsApiException catch (error) {
       if (mounted) _showMessage(error.message);
     } catch (_) {
@@ -12459,11 +13512,8 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
         child: Column(
           children: [
             _ApplicantDetailTopBar(
-              application: _application,
+              application: widget.application,
               status: _status,
-              backLabel: widget.fromInbox
-                  ? 'Back to approvals'
-                  : 'Back to admissions',
               onBack: () => Navigator.pop(context),
             ),
             Expanded(
@@ -12486,38 +13536,73 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
                     );
                   }
                   final data = snapshot.data!;
+                  final householdId =
+                      data.student.householdId ??
+                      widget.application.householdId;
+                  final reviewVersion =
+                      data.student.rawJson['admissionReviewVersion'] as String?;
                   return _ApplicantDetailWorkspace(
-                    application: _application,
+                    application: widget.application,
                     data: data,
                     status: _status,
-                    readOnly: widget.readOnly,
                     updatingStatus: _updatingStatus,
+                    canEdit:
+                        _status != StudentApplicationStatus.rejected &&
+                        data.finances?.canWithdraw != false,
+                    canDecide: data.finances?.canDecide != false,
                     onEdit: () => _editApplication(data.student),
                     onEditStep: (step) =>
                         _editApplication(data.student, initialStep: step),
-                    onApprove: () => _changeStatus(
-                      StudentApplicationStatus.approved,
-                      title: 'Approve application?',
-                      message:
-                          'This approves ${data.student.displayName} and activates the student record.',
-                      confirmLabel: 'Approve application',
-                    ),
-                    onReject: () => _changeStatus(
-                      StudentApplicationStatus.rejected,
-                      title: 'Reject application?',
-                      message:
-                          'This application will be marked as rejected. You can return it to pending review later.',
-                      confirmLabel: 'Reject application',
-                      destructive: true,
-                    ),
-                    onRevert: () => _changeStatus(
-                      StudentApplicationStatus.pendingApproval,
-                      title: 'Return to pending review?',
-                      message:
-                          'The application will return to the review queue.',
-                      confirmLabel: 'Return to pending',
+                    onGroupExemptionsChanged:
+                        !_updatingStatus &&
+                            _isSubmittedAdmission(data.student.status) &&
+                            data.finances?.canEditGroupAdjustments == true
+                        ? (exemptions) => _changeReviewGroupExemptions(
+                            data.finances!,
+                            reviewVersion,
+                            exemptions,
+                          )
+                        : null,
+                    onOpenHousehold: householdId != null
+                        ? () async {
+                            await openStudentHousehold(
+                              context: context,
+                              api: widget.api,
+                              school: widget.customSchoolId,
+                              studentId: data.student.customStudentId,
+                              householdId: householdId,
+                            );
+                            if (mounted) _reloadDetail();
+                          }
+                        : null,
+                    onApprove: data.finances?.canApprove == false
+                        ? null
+                        : () => _reviewApplication(
+                            _StudentReviewDecision.approve,
+                            reviewVersion,
+                          ),
+                    onReturn: data.finances?.canReturnForChanges == true
+                        ? () => _reviewApplication(
+                            _StudentReviewDecision.returnForChanges,
+                            reviewVersion,
+                          )
+                        : null,
+                    onReject: () => _reviewApplication(
+                      _StudentReviewDecision.reject,
+                      reviewVersion,
                     ),
                     onViewDocument: _viewDocument,
+                    history:
+                        data.student.rawJson['admissionReviewVersion'] == null
+                        ? null
+                        : StudentRecordHistoryPanel(
+                            api: widget.api,
+                            school: widget.customSchoolId,
+                            student: data.student.customStudentId,
+                            onChanged: () {
+                              if (mounted) _reloadDetail();
+                            },
+                          ),
                   );
                 },
               ),
@@ -12529,17 +13614,126 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
   }
 }
 
+enum _StudentReviewDecision { approve, returnForChanges, reject }
+
+class _StudentReviewDialog extends StatefulWidget {
+  const _StudentReviewDialog({required this.decision});
+
+  final _StudentReviewDecision decision;
+
+  @override
+  State<_StudentReviewDialog> createState() => _StudentReviewDialogState();
+}
+
+class _StudentReviewDialogState extends State<_StudentReviewDialog> {
+  final _form = GlobalKey<FormState>();
+  String _note = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, message, noteLabel) = switch (widget.decision) {
+      _StudentReviewDecision.approve => (
+        'Approve application',
+        'This activates the student record and posts the fees and adjustments shown.',
+        'Decision note (optional)',
+      ),
+      _StudentReviewDecision.returnForChanges => (
+        'Return for changes',
+        'The sender can read your note, edit the application and submit it for review again.',
+        'What needs to change? (required)',
+      ),
+      _StudentReviewDecision.reject => (
+        'Reject application',
+        'This closes the application and records your reason in History. Proposed fees and adjustments will not be posted.',
+        'Reason for rejection (required)',
+      ),
+    };
+    final required = widget.decision != _StudentReviewDecision.approve;
+    return AlertDialog(
+      title: Text('$label?'),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Form(
+          key: _form,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(message),
+              const SizedBox(height: 12),
+              TextFormField(
+                maxLength: 500,
+                minLines: 2,
+                maxLines: 4,
+                decoration: InputDecoration(labelText: noteLabel),
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                validator: (value) => required && (value ?? '').trim().isEmpty
+                    ? 'Enter a note before continuing.'
+                    : null,
+                onSaved: (value) => _note = (value ?? '').trim(),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Back'),
+        ),
+        FilledButton(
+          style: widget.decision == _StudentReviewDecision.reject
+              ? FilledButton.styleFrom(backgroundColor: AppColors.red)
+              : null,
+          onPressed: () {
+            final form = _form.currentState!;
+            if (!form.validate()) return;
+            form.save();
+            Navigator.pop(context, _note);
+          },
+          child: Text(label),
+        ),
+      ],
+    );
+  }
+}
+
+class _ApplicationReviewNote extends StatelessWidget {
+  const _ApplicationReviewNote({required this.title, required this.note});
+
+  final String title;
+  final String note;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: AppColors.amber.withValues(alpha: .09),
+      border: Border.all(color: AppColors.amber.withValues(alpha: .35)),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 6),
+        Text(note),
+      ],
+    ),
+  );
+}
+
 class _ApplicantDetailTopBar extends StatelessWidget {
   const _ApplicantDetailTopBar({
     required this.application,
     required this.status,
-    required this.backLabel,
     required this.onBack,
   });
 
   final _StudentApplication application;
   final StudentApplicationStatus status;
-  final String backLabel;
   final VoidCallback onBack;
 
   @override
@@ -12554,7 +13748,7 @@ class _ApplicantDetailTopBar extends StatelessWidget {
       child: Row(
         children: [
           IconButton(
-            tooltip: backLabel,
+            tooltip: 'Back',
             onPressed: onBack,
             icon: const Icon(Icons.arrow_back_rounded),
           ),
@@ -12596,48 +13790,83 @@ class _ApplicantDetailWorkspace extends StatelessWidget {
     required this.application,
     required this.data,
     required this.status,
-    required this.readOnly,
     required this.updatingStatus,
+    required this.canEdit,
+    required this.canDecide,
     required this.onEdit,
     required this.onEditStep,
+    required this.onGroupExemptionsChanged,
+    required this.onOpenHousehold,
     required this.onApprove,
     required this.onReject,
-    required this.onRevert,
+    required this.onReturn,
     required this.onViewDocument,
+    required this.history,
   });
 
   final _StudentApplication application;
   final _ApplicantDetailData data;
   final StudentApplicationStatus status;
-  final bool readOnly;
   final bool updatingStatus;
+  final bool canEdit;
+  final bool canDecide;
   final VoidCallback onEdit;
   final ValueChanged<int> onEditStep;
-  final VoidCallback onApprove;
+  final Future<void> Function(List<AdmissionGroupExemption>)?
+  onGroupExemptionsChanged;
+  final VoidCallback? onOpenHousehold;
+  final VoidCallback? onApprove;
   final VoidCallback onReject;
-  final VoidCallback onRevert;
+  final VoidCallback? onReturn;
   final ValueChanged<AdmissionStudentDocument> onViewDocument;
+  final Widget? history;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 1040;
-        final content = _ApplicantInformationColumn(
-          application: application,
-          data: data,
-          onEditStep: readOnly ? null : onEditStep,
-          onViewDocument: onViewDocument,
+        final returned = data.finances?.returnedForChanges == true;
+        final rejected = status == StudentApplicationStatus.rejected;
+        final note = data.finances?.reviewNote ?? '';
+        final content = Column(
+          children: [
+            if (note.isNotEmpty && (returned || rejected)) ...[
+              _ApplicationReviewNote(
+                title: returned
+                    ? 'Returned for changes'
+                    : 'Reason for rejection',
+                note: note,
+              ),
+              const SizedBox(height: 14),
+            ],
+            _ApplicantInformationColumn(
+              application: application,
+              data: data,
+              onEditStep: canEdit ? onEditStep : null,
+              onGroupExemptionsChanged: onGroupExemptionsChanged,
+              onViewDocument: onViewDocument,
+              history: history,
+            ),
+          ],
         );
         final sidebar = _ApplicantDecisionSidebar(
           status: status,
-          readOnly: readOnly,
           updating: updatingStatus,
+          canEdit: canEdit,
+          canDecide: canDecide,
           application: application,
           onEdit: onEdit,
+          onOpenHousehold: onOpenHousehold,
           onApprove: onApprove,
+          financeApprovalMessage: data.finances?.canApprove != false
+              ? null
+              : data.finances!.needsReview
+              ? 'The fee breakdown changed. Withdraw and review the application again.'
+              : 'A different authorized finance approver must approve the proposed adjustments.',
           onReject: onReject,
-          onRevert: onRevert,
+          onReturn: onReturn,
+          returnedForChanges: data.finances?.returnedForChanges == true,
         );
         return SingleChildScrollView(
           padding: EdgeInsets.all(wide ? 24 : 16),
@@ -12654,7 +13883,7 @@ class _ApplicantDetailWorkspace extends StatelessWidget {
                       ],
                     )
                   : Column(
-                      children: [sidebar, const SizedBox(height: 16), content],
+                      children: [content, const SizedBox(height: 16), sidebar],
                     ),
             ),
           ),
@@ -12669,13 +13898,18 @@ class _ApplicantInformationColumn extends StatelessWidget {
     required this.application,
     required this.data,
     required this.onEditStep,
+    required this.onGroupExemptionsChanged,
     required this.onViewDocument,
+    required this.history,
   });
 
   final _StudentApplication application;
   final _ApplicantDetailData data;
   final ValueChanged<int>? onEditStep;
+  final Future<void> Function(List<AdmissionGroupExemption>)?
+  onGroupExemptionsChanged;
   final ValueChanged<AdmissionStudentDocument> onViewDocument;
+  final Widget? history;
 
   @override
   Widget build(BuildContext context) {
@@ -12683,26 +13917,47 @@ class _ApplicantInformationColumn extends StatelessWidget {
     final raw = student.rawJson;
     final country = _admissionMap(raw['countryOfBirth']);
     final city = _admissionMap(raw['cityOfBirth']);
-    final edit = onEditStep;
     return Column(
       children: [
+        if (data.finances case final finances?) ...[
+          _ApplicantSectionCard(
+            title: 'Fees & Requirements',
+            onEdit:
+                onEditStep != null &&
+                    (_isSubmittedAdmission(student.status) ||
+                        student.status.toUpperCase() == 'DRAFT')
+                ? () => onEditStep!(_AdmissionSideDrawerState._feesStep)
+                : null,
+            child: AdmissionFinancePanel(
+              finances: finances,
+              adjustments: finances.adjustments,
+              note: finances.note,
+              readOnly: true,
+              posted: student.status.toUpperCase() == 'ACTIVE',
+              onGroupExemptionsChanged: onGroupExemptionsChanged,
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
         _ApplicantSectionCard(
           number: 1,
           title: 'Student Information',
-          onEdit: edit == null ? null : () => edit(0),
+          onEdit: onEditStep == null ? null : () => onEditStep!(0),
           child: _ApplicantDetailGrid(
             fields: [
-              ('First name', _value(raw['firstName'])),
-              ('Last name', _value(raw['lastName'])),
-              ('Middle name', _value(raw['middleName'])),
-              ('Gender', _value(student.gender)),
+              ('First name', _applicationDetailValue(raw['firstName'])),
+              ('Last name', _applicationDetailValue(raw['lastName'])),
+              ('Middle name', _applicationDetailValue(raw['middleName'])),
+              ('Gender', _applicationDetailValue(student.gender)),
               ('Date of birth', _formatDateText(student.dateOfBirth)),
               ('Applying for class & section', student.classAndSectionLabel),
               (
                 'Country of birth',
-                _value(country?['name'] ?? country?['countryName']),
+                _applicationDetailValue(
+                  country?['name'] ?? country?['countryName'],
+                ),
               ),
-              ('City of birth', _value(city?['name'])),
+              ('City of birth', _applicationDetailValue(city?['name'])),
               ('Application type', application.type),
               ('Applied date', application.appliedDate),
             ],
@@ -12712,28 +13967,34 @@ class _ApplicantInformationColumn extends StatelessWidget {
         _ApplicantSectionCard(
           number: 2,
           title: 'Medical Conditions & Allergies',
-          onEdit: edit == null ? null : () => edit(2),
-          child: _ApplicantMedicalContent(data: data),
+          onEdit: onEditStep == null ? null : () => onEditStep!(2),
+          child: _ApplicantMedicalContent(
+            student: student,
+            conditionOptions: data.conditionOptions,
+          ),
         ),
         const SizedBox(height: 14),
         _ApplicantSectionCard(
           number: 3,
           title: 'Vaccination Records',
-          onEdit: edit == null ? null : () => edit(3),
-          child: _ApplicantVaccinationContent(data: data),
+          onEdit: onEditStep == null ? null : () => onEditStep!(3),
+          child: _ApplicantVaccinationContent(
+            student: student,
+            vaccinationOptions: data.vaccinationOptions,
+          ),
         ),
         const SizedBox(height: 14),
         _ApplicantSectionCard(
           number: 4,
           title: 'School History',
-          onEdit: edit == null ? null : () => edit(4),
+          onEdit: onEditStep == null ? null : () => onEditStep!(4),
           child: _ApplicantSchoolHistory(student: student),
         ),
         const SizedBox(height: 14),
         _ApplicantSectionCard(
           number: 5,
           title: 'Required Documents',
-          onEdit: edit == null ? null : () => edit(5),
+          onEdit: onEditStep == null ? null : () => onEditStep!(5),
           child: _ApplicantDocuments(
             documents: data.documents,
             onViewDocument: onViewDocument,
@@ -12755,42 +14016,51 @@ class _ApplicantInformationColumn extends StatelessWidget {
             ),
           ),
         ],
+        if (history != null) ...[const SizedBox(height: 14), history!],
       ],
     );
   }
+}
 
-  static String _value(Object? value) {
-    final text = _admissionText(value);
-    return text.isEmpty ? 'Not provided' : text;
-  }
+String _applicationDetailValue(Object? value) {
+  final text = _admissionText(value);
+  return text.isEmpty ? 'Not provided' : text;
 }
 
 class _ApplicantDecisionSidebar extends StatelessWidget {
   const _ApplicantDecisionSidebar({
     required this.status,
-    required this.readOnly,
     required this.updating,
     required this.application,
     required this.onEdit,
+    required this.onOpenHousehold,
     required this.onApprove,
+    required this.financeApprovalMessage,
+    required this.canEdit,
+    required this.canDecide,
     required this.onReject,
-    required this.onRevert,
+    required this.onReturn,
+    required this.returnedForChanges,
   });
 
   final StudentApplicationStatus status;
-  final bool readOnly;
   final bool updating;
   final _StudentApplication application;
   final VoidCallback onEdit;
-  final VoidCallback onApprove;
+  final VoidCallback? onOpenHousehold;
+  final VoidCallback? onApprove;
+  final String? financeApprovalMessage;
+  final bool canEdit;
+  final bool canDecide;
   final VoidCallback onReject;
-  final VoidCallback onRevert;
+  final VoidCallback? onReturn;
+  final bool returnedForChanges;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        if (!readOnly) Card(
+        Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -12807,17 +14077,39 @@ class _ApplicantDecisionSidebar extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
                 if (updating)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.symmetric(vertical: 14),
-                    child: Center(child: CircularProgressIndicator()),
+                    child: Text(
+                      'Updating application…',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
                   )
                 else ...[
-                  if (status == StudentApplicationStatus.pendingApproval) ...[
+                  if (status == StudentApplicationStatus.pendingApproval &&
+                      !canDecide)
+                    const Text(
+                      'Awaiting a decision from an assigned approver.',
+                    ),
+                  if (status == StudentApplicationStatus.pendingApproval &&
+                      canDecide) ...[
+                    if (financeApprovalMessage != null) ...[
+                      Text(financeApprovalMessage!),
+                      const SizedBox(height: 9),
+                    ],
                     FilledButton.icon(
                       onPressed: onApprove,
                       icon: const Icon(Icons.check_circle_outline_rounded),
                       label: const Text('Approve Application'),
                     ),
+                    if (onReturn != null) ...[
+                      const SizedBox(height: 9),
+                      OutlinedButton.icon(
+                        onPressed: onReturn,
+                        icon: const Icon(Icons.assignment_return_outlined),
+                        label: const Text('Return for changes'),
+                      ),
+                    ],
                     const SizedBox(height: 9),
                     OutlinedButton.icon(
                       onPressed: onReject,
@@ -12831,30 +14123,45 @@ class _ApplicantDecisionSidebar extends StatelessWidget {
                   if (status == StudentApplicationStatus.approved)
                     const _ApplicantApprovedNotice(),
                   if (status == StudentApplicationStatus.rejected)
-                    OutlinedButton(
-                      onPressed: onRevert,
-                      child: const Text('Revert to Pending'),
-                    ),
+                    const Text('Application rejected.'),
                   if (status == StudentApplicationStatus.draft)
-                    const Text(
-                      'Complete the application before submitting it for review.',
-                      style: TextStyle(color: AppColors.muted, height: 1.45),
+                    Text(
+                      returnedForChanges
+                          ? canEdit
+                                ? 'Make the requested changes and submit for review again.'
+                                : 'The sender can edit and resubmit this application.'
+                          : 'Complete the application before submitting it for review.',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        height: 1.45,
+                      ),
                     ),
                   if (status != StudentApplicationStatus.pendingApproval &&
                       status != StudentApplicationStatus.rejected)
                     const SizedBox(height: 4),
-                  const SizedBox(height: 9),
-                  OutlinedButton.icon(
-                    onPressed: onEdit,
-                    icon: const Icon(Icons.edit_outlined),
-                    label: const Text('Edit Application'),
-                  ),
+                  if (canEdit &&
+                      status != StudentApplicationStatus.rejected) ...[
+                    const SizedBox(height: 9),
+                    OutlinedButton.icon(
+                      onPressed: onEdit,
+                      icon: const Icon(Icons.edit_outlined),
+                      label: const Text('Edit Application'),
+                    ),
+                  ],
+                  if (onOpenHousehold != null) ...[
+                    const SizedBox(height: 9),
+                    OutlinedButton.icon(
+                      onPressed: onOpenHousehold,
+                      icon: const Icon(Icons.home_outlined, size: 18),
+                      label: const Text('Go to Household'),
+                    ),
+                  ],
                 ],
               ],
             ),
           ),
         ),
-        if (!readOnly) const SizedBox(height: 14),
+        const SizedBox(height: 14),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -12887,6 +14194,18 @@ class _ApplicantDecisionSidebar extends StatelessWidget {
   }
 
   List<(String, String, _TimelineState)> _timelineItems() {
+    final submitted = (
+      'Application submitted',
+      application.submittedDate,
+      _TimelineState.done,
+    );
+    if (returnedForChanges) {
+      return [
+        submitted,
+        ('Returned for changes', 'Awaiting edits', _TimelineState.current),
+        ('Submit for review again', 'Pending', _TimelineState.pending),
+      ];
+    }
     if (status == StudentApplicationStatus.draft) {
       return [
         ('Application started', application.appliedDate, _TimelineState.done),
@@ -12895,16 +14214,14 @@ class _ApplicantDecisionSidebar extends StatelessWidget {
     }
     if (status == StudentApplicationStatus.rejected) {
       return [
-        ('Application submitted', application.appliedDate, _TimelineState.done),
+        submitted,
         ('Under review', 'Reviewed', _TimelineState.done),
         ('Application rejected', 'Not approved', _TimelineState.rejected),
       ];
     }
-    final approved =
-        status == StudentApplicationStatus.approved ||
-        status == StudentApplicationStatus.active;
+    final approved = status.isAdmitted;
     return [
-      ('Application submitted', application.appliedDate, _TimelineState.done),
+      submitted,
       (
         'Under review',
         approved ? 'Reviewed' : 'Awaiting decision',
@@ -13020,14 +14337,18 @@ class _ApplicantSectionCard extends StatelessWidget {
 }
 
 class _ApplicantDetailGrid extends StatelessWidget {
-  const _ApplicantDetailGrid({required this.fields});
+  const _ApplicantDetailGrid({
+    required this.fields,
+    this.minTwoColumnWidth = 650,
+  });
   final List<(String, String)> fields;
+  final double minTwoColumnWidth;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth >= 650
+        final width = constraints.maxWidth >= minTwoColumnWidth
             ? (constraints.maxWidth - 24) / 2
             : constraints.maxWidth;
         return Wrap(
@@ -13086,12 +14407,16 @@ class _ApplicantDetailField extends StatelessWidget {
 }
 
 class _ApplicantMedicalContent extends StatelessWidget {
-  const _ApplicantMedicalContent({required this.data});
-  final _ApplicantDetailData data;
+  const _ApplicantMedicalContent({
+    required this.student,
+    required this.conditionOptions,
+  });
+  final AdmissionStudent student;
+  final List<AdmissionMedicalConditionOption> conditionOptions;
 
   @override
   Widget build(BuildContext context) {
-    final medical = _admissionMap(data.student.rawJson['medicalCondition']);
+    final medical = _admissionMap(student.rawJson['medicalCondition']);
     final vitals = AdmissionMedicalVitals.fromJson(medical);
     final records = <int, Map<String, dynamic>>{};
     final custom = <Map<String, dynamic>>[];
@@ -13106,15 +14431,10 @@ class _ApplicantMedicalContent extends StatelessWidget {
       }
     }
     final conditions = <Map<String, dynamic>>[
-      ...data.conditionOptions.map(
-        (option) =>
-            records[option.id] ??
-            {
-              'conditionName': option.name,
-              'value': '3',
-              'valueDescription': 'Not recorded',
-            },
+      ...conditionOptions.map(
+        (option) => records.remove(option.id) ?? {'conditionName': option.name},
       ),
+      ...records.values,
       ...custom,
     ];
     return Column(
@@ -13128,6 +14448,7 @@ class _ApplicantMedicalContent extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         const _ApplicantSubheading('Medical conditions'),
+        if (conditions.isEmpty) const Text('No medical conditions recorded.'),
         ...conditions.map((item) => _MedicalConditionRow(item: item)),
         const SizedBox(height: 16),
         _AllergyGroup(
@@ -13159,19 +14480,14 @@ class _MedicalConditionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = _admissionText(item['conditionName'] ?? item['name']);
-    final value = _admissionText(item['value']).toUpperCase();
-    final yes = value == '1' || value == 'YES' || item['value'] == true;
-    final no = value == '2' || value == 'NO' || item['value'] == false;
-    final label = yes
-        ? 'Yes'
-        : no
-        ? 'No'
-        : 'Not recorded';
-    final color = yes
-        ? AppColors.green
-        : no
-        ? AppColors.red
-        : AppColors.muted;
+    final (label, color) = switch (medicalConditionAnswer(
+      item['value'],
+      item['valueDescription'],
+    )) {
+      true => ('Yes', AppColors.green),
+      false => ('No', AppColors.red),
+      null => ('Unanswered', AppColors.muted),
+    };
     final notes = _admissionText(item['notes']);
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 9),
@@ -13239,15 +14555,17 @@ class _AllergyGroup extends StatelessWidget {
 }
 
 class _ApplicantVaccinationContent extends StatelessWidget {
-  const _ApplicantVaccinationContent({required this.data});
-  final _ApplicantDetailData data;
+  const _ApplicantVaccinationContent({
+    required this.student,
+    required this.vaccinationOptions,
+  });
+  final AdmissionStudent student;
+  final List<AdmissionVaccinationOption> vaccinationOptions;
 
   @override
   Widget build(BuildContext context) {
     final records = <int, Map<String, dynamic>>{};
-    for (final raw in _admissionList(
-      data.student.rawJson['vaccinationRecords'],
-    )) {
+    for (final raw in _admissionList(student.rawJson['vaccinationRecords'])) {
       final item = _admissionMap(raw);
       final id = _admissionInt(
         item?['vaccinationId'] ??
@@ -13256,36 +14574,31 @@ class _ApplicantVaccinationContent extends StatelessWidget {
       );
       if (id != null && item != null) records[id] = item;
     }
-    if (data.vaccinationOptions.isEmpty && records.isEmpty) {
+    final catalogueIds = vaccinationOptions.map((option) => option.id).toSet();
+    final options = [
+      ...vaccinationOptions,
+      for (final record in records.entries)
+        if (!catalogueIds.contains(record.key))
+          AdmissionVaccinationOption.fromJson({
+            ...?_admissionMap(record.value['vaccination']),
+            ...record.value,
+            'id': record.key,
+          }),
+    ];
+    if (options.isEmpty) {
       return const Text(
         'No vaccination records available.',
         style: TextStyle(color: AppColors.muted),
       );
     }
     return Column(
-      children: data.vaccinationOptions.map((option) {
+      children: options.map((option) {
         final record = records[option.id];
-        final status = _admissionText(record?['status']).toUpperCase();
-        final vaccinated =
-            status == 'YES' || status == 'VACCINATED' || status == 'RECEIVED';
-        final pending =
-            status == 'PENDING' ||
-            status == 'NOT_ANSWERED' ||
-            status == 'NO_ANSWER';
-        final label = vaccinated
-            ? 'Vaccinated'
-            : pending
-            ? 'Pending'
-            : status.isEmpty
-            ? 'Not recorded'
-            : 'Not vaccinated';
-        final color = vaccinated
-            ? AppColors.green
-            : pending
-            ? AppColors.amber
-            : status.isEmpty
-            ? AppColors.muted
-            : AppColors.red;
+        final (label, color) = switch (vaccinationAnswer(record?['status'])) {
+          true => ('Vaccinated', AppColors.green),
+          false => ('Not vaccinated', AppColors.red),
+          null => ('Unanswered', AppColors.muted),
+        };
         final date = _admissionDate(record?['dateReceived']);
         final notes = _admissionText(record?['notes']);
         return Container(
@@ -13303,7 +14616,7 @@ class _ApplicantVaccinationContent extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            option.name,
+                            option.name.isEmpty ? 'Vaccination' : option.name,
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
@@ -13402,12 +14715,9 @@ class _ApplicantSchoolHistory extends StatelessWidget {
 }
 
 class _ApplicantDocuments extends StatelessWidget {
-  const _ApplicantDocuments({
-    required this.documents,
-    required this.onViewDocument,
-  });
+  const _ApplicantDocuments({required this.documents, this.onViewDocument});
   final List<AdmissionStudentDocument> documents;
-  final ValueChanged<AdmissionStudentDocument> onViewDocument;
+  final ValueChanged<AdmissionStudentDocument>? onViewDocument;
 
   static const _required = [
     ('PHOTO', 'Student photo'),
@@ -13428,8 +14738,9 @@ class _ApplicantDocuments extends StatelessWidget {
           }
         }
         final uploaded = document != null;
+        final canView = uploaded && onViewDocument != null;
         return InkWell(
-          onTap: uploaded ? () => onViewDocument(document!) : null,
+          onTap: canView ? () => onViewDocument!(document!) : null,
           borderRadius: BorderRadius.circular(10),
           child: Container(
             margin: const EdgeInsets.only(bottom: 8),
@@ -13467,7 +14778,11 @@ class _ApplicantDocuments extends StatelessWidget {
                   ),
                 ),
                 _SmallValuePill(
-                  label: uploaded ? 'View' : 'Missing',
+                  label: canView
+                      ? 'View'
+                      : uploaded
+                      ? 'Uploaded'
+                      : 'Missing',
                   color: uploaded ? AppColors.green : AppColors.muted,
                 ),
               ],
@@ -13744,6 +15059,7 @@ class _ApplicantDetailData {
     required this.documents,
     required this.conditionOptions,
     required this.vaccinationOptions,
+    required this.finances,
   });
 
   final AdmissionStudent student;
@@ -13752,6 +15068,7 @@ class _ApplicantDetailData {
   final List<AdmissionStudentDocument> documents;
   final List<AdmissionMedicalConditionOption> conditionOptions;
   final List<AdmissionVaccinationOption> vaccinationOptions;
+  final AdmissionFinances? finances;
 
   List<AdmissionStudent> get otherApplications => householdStudents
       .where((item) => item.customStudentId != student.customStudentId)
@@ -13777,8 +15094,8 @@ class _StudentApplication {
     required this.guardianPhone,
     required this.applyingFor,
     required this.type,
-    required this.appliedDate,
-    required this.createdAt,
+    required this.appliedAt,
+    this.submittedAt,
     required this.rawStatus,
     required this.status,
   });
@@ -13792,10 +15109,14 @@ class _StudentApplication {
   final String guardianPhone;
   final String applyingFor;
   final String type;
-  final String appliedDate;
-  final String createdAt;
+  final DateTime? appliedAt;
+  final DateTime? submittedAt;
   final String rawStatus;
   final StudentApplicationStatus status;
+
+  String get appliedDate => _formatDateText(appliedAt?.toLocal());
+  String get submittedDate =>
+      _formatDateText((submittedAt ?? appliedAt)?.toLocal());
 }
 
 class _HouseholdRecord {
@@ -13807,7 +15128,8 @@ class _HouseholdRecord {
     required this.householdName,
     required this.primaryGuardian,
     required this.phone,
-    this.guardianSetup,
+    required this.status,
+    required this.statusColor,
     required this.students,
     required this.pendingGuardians,
     required this.started,
@@ -13820,7 +15142,8 @@ class _HouseholdRecord {
   final String householdName;
   final String primaryGuardian;
   final String phone;
-  final GuardianSetupStatus? guardianSetup;
+  final String status;
+  final Color statusColor;
   final int students;
   final int pendingGuardians;
   final String started;
@@ -13832,7 +15155,8 @@ class _HouseholdRecord {
     String? householdName,
     String? primaryGuardian,
     String? phone,
-    GuardianSetupStatus? guardianSetup,
+    String? status,
+    Color? statusColor,
     int? students,
     int? pendingGuardians,
     String? started,
@@ -13845,7 +15169,8 @@ class _HouseholdRecord {
       householdName: householdName ?? this.householdName,
       primaryGuardian: primaryGuardian ?? this.primaryGuardian,
       phone: phone ?? this.phone,
-      guardianSetup: guardianSetup ?? this.guardianSetup,
+      status: status ?? this.status,
+      statusColor: statusColor ?? this.statusColor,
       students: students ?? this.students,
       pendingGuardians: pendingGuardians ?? this.pendingGuardians,
       started: started ?? this.started,
@@ -13869,6 +15194,8 @@ _HouseholdRecord _newHouseholdRecord() {
     householdName: 'New Household',
     primaryGuardian: 'Guardian pending',
     phone: 'Phone pending',
+    status: 'Draft',
+    statusColor: AppColors.muted,
     students: 0,
     pendingGuardians: 0,
     started: 'Today',
@@ -13914,20 +15241,19 @@ class _HouseholdDashboardData {
   final String? financeMessage;
   final AdmissionTermContext? term;
 
-  bool canReceivePayment(AdmissionStudent student) =>
-      term?.closed == false &&
-      canReceiveHouseholdPayment(
-        student.status,
-        feeAccounts[student.customStudentId],
-      );
-
-  bool get hasPayableStudents => students.any(canReceivePayment);
-
   double get totalOutstanding => householdOutstandingTotal(feeAccounts.values);
 
   int get unassessedStudents => feeAccounts.values
       .where((account) => !householdHasAssessedFees(account))
       .length;
+
+  int get pendingAdmissionFees => students.where((student) {
+    final account = feeAccounts[student.customStudentId];
+    return account != null &&
+        !householdHasAssessedFees(account) &&
+        (student.status.toUpperCase() == 'DRAFT' ||
+            _isSubmittedAdmission(student.status));
+  }).length;
 
   DateTime? get nextDueDate => householdNextDueDate(feeAccounts.values);
 
@@ -13994,8 +15320,7 @@ class _HouseholdDashboardData {
       );
     }
     for (final student in students) {
-      final rawDate = '${student.rawJson['createdAt'] ?? ''}';
-      final date = DateTime.tryParse(rawDate);
+      final date = _parseBackendDate(student.rawJson['createdAt']);
       if (date == null) continue;
       items.add(
         _HouseholdActivityItem(
@@ -14084,7 +15409,18 @@ _HouseholdRecord _householdFromDirectory(GuardianDirectoryHousehold household) {
     phone: household.primary.phone.isEmpty
         ? 'No phone yet'
         : household.primary.phone,
-    guardianSetup: household.guardianSetup,
+    status: household.id == null
+        ? 'No household linked'
+        : household.incomplete
+        ? 'Guardian incomplete'
+        : household.pendingReviewCount > 0
+        ? 'Pending review'
+        : 'Ready for student',
+    statusColor: household.id == null || household.incomplete
+        ? AppColors.amber
+        : household.pendingReviewCount > 0
+        ? AppColors.blue
+        : AppColors.green,
     students: household.studentCount,
     pendingGuardians: household.pendingCount,
     started: _formatDateText(household.primary.createdAt),
@@ -14119,10 +15455,17 @@ Widget _directoryDestination(
   );
 }
 
-bool _isPendingReviewGuardian(String status) {
+bool _isIncompleteGuardian(String status) {
   final normalized = status.toUpperCase();
-  return normalized.contains('PENDING') || normalized.contains('REVIEW');
+  return normalized.contains('DRAFT') || normalized.contains('INCOMPLETE');
 }
+
+String _pendingReviewLabel(int count) =>
+    '$count pending review${count == 1 ? '' : 's'}';
+
+bool _isSubmittedAdmission(String status) =>
+    status.toUpperCase() == 'PENDING_REVIEW' ||
+    status.toUpperCase() == 'PENDING_APPROVAL';
 
 StudentApplicationStatus _studentStatusFromApi(String status) {
   final normalized = status.toUpperCase();
@@ -14130,7 +15473,9 @@ StudentApplicationStatus _studentStatusFromApi(String status) {
     return StudentApplicationStatus.pendingApproval;
   }
   if (normalized.contains('APPROVED')) return StudentApplicationStatus.approved;
-  if (normalized.contains('REJECTED')) return StudentApplicationStatus.rejected;
+  if (normalized.contains('REJECTED') || normalized == 'WITHDRAWN') {
+    return StudentApplicationStatus.rejected;
+  }
   if (normalized.contains('ACTIVE')) return StudentApplicationStatus.active;
   return StudentApplicationStatus.draft;
 }
@@ -14138,10 +15483,6 @@ StudentApplicationStatus _studentStatusFromApi(String status) {
 String _guardianStatusLabel(String status) {
   final normalized = status.trim();
   if (normalized.isEmpty) return 'In progress';
-  final state = normalized.toUpperCase();
-  if (state == 'PENDING_REVIEW' || state == 'PENDING_APPROVAL') {
-    return 'Pending approval';
-  }
   return _titleCase(normalized.replaceAll('_', ' '));
 }
 
@@ -14182,10 +15523,9 @@ String _titleCase(String value) {
       .join(' ');
 }
 
-String _formatDateText(String value) {
-  if (value.trim().isEmpty) return 'Not provided';
-  final parsed = DateTime.tryParse(value) ?? _parseBackendDate(value);
-  if (parsed == null) return value;
+String _formatDateText(Object? value) {
+  final parsed = _parseBackendDate(value);
+  if (parsed == null) return 'Not provided';
   const months = [
     'Jan',
     'Feb',
@@ -14203,10 +15543,44 @@ String _formatDateText(String value) {
   return '${parsed.day} ${months[parsed.month - 1]} ${parsed.year}';
 }
 
-DateTime? _parseBackendDate(String value) {
-  final match = RegExp(
-    r'^\[?(\d{4})\D+(\d{1,2})\D+(\d{1,2})',
-  ).firstMatch(value.trim());
+DateTime? _parseBackendDate(Object? value) {
+  if (value is DateTime) return value;
+  if (value is List) {
+    if (value.length < 3 || value.length > 7) return null;
+    final parts = value.map(_admissionInt).toList();
+    if (parts.any((part) => part == null)) return null;
+    final year = parts[0]!;
+    final month = parts[1]!;
+    final day = parts[2]!;
+    final hour = parts.length > 3 ? parts[3]! : 0;
+    final minute = parts.length > 4 ? parts[4]! : 0;
+    final second = parts.length > 5 ? parts[5]! : 0;
+    final nanos = parts.length > 6 ? parts[6]! : 0;
+    if (nanos < 0 || nanos >= 1000000000) return null;
+    final parsed = DateTime(
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      0,
+      nanos ~/ 1000,
+    );
+    return parsed.year == year &&
+            parsed.month == month &&
+            parsed.day == day &&
+            parsed.hour == hour &&
+            parsed.minute == minute &&
+            parsed.second == second
+        ? parsed
+        : null;
+  }
+
+  final text = _admissionText(value);
+  final isoDate = DateTime.tryParse(text);
+  if (isoDate != null) return isoDate;
+  final match = RegExp(r'^\[?(\d{4})\D+(\d{1,2})\D+(\d{1,2})').firstMatch(text);
   if (match == null) return null;
 
   final year = int.tryParse(match.group(1) ?? '');

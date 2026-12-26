@@ -12,8 +12,10 @@ void main() {
   Future<void> pumpAdjustments(
     WidgetTester tester, {
     required FeeApiClient api,
+    double width = 1600,
+    int userId = 12,
   }) async {
-    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.physicalSize = Size(width, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -28,7 +30,7 @@ void main() {
               api: api,
               customSchoolId: 'SCH-001',
               termId: 44,
-              currentUserId: 12,
+              currentUserId: userId,
             ),
           ),
         ),
@@ -48,7 +50,7 @@ void main() {
     );
     await pumpAdjustments(tester, api: api);
 
-    expect(find.text('Fee Adjustments'), findsOneWidget);
+    expect(find.text('Individual fee adjustments'), findsOneWidget);
     expect(find.text('Kwame Yaw Asante'), findsOneWidget);
     expect(find.text('Showing 1-1 of 1 adjustments'), findsOneWidget);
     expect(find.text('Prototype data'), findsNothing);
@@ -86,7 +88,7 @@ void main() {
           return http.Response(_adjustmentJson(status: 'APPROVED'), 200);
         }
         return http.Response(
-          _pageJson(status: approved ? 'APPROVED' : 'PENDING'),
+          _pageJson(status: approved ? 'APPROVED' : 'PENDING_APPROVAL'),
           200,
         );
       }),
@@ -131,7 +133,7 @@ void main() {
           return http.Response(_adjustmentJson(status: 'APPROVED'), 200);
         }
         return http.Response(
-          _pageJson(status: approved ? 'APPROVED' : 'PENDING'),
+          _pageJson(status: approved ? 'APPROVED' : 'PENDING_APPROVAL'),
           200,
         );
       }),
@@ -169,6 +171,111 @@ void main() {
     expect(find.text('Submit · Nana Boateng · Administrator'), findsOneWidget);
     expect(find.text('Approver: Unassigned → Efua Nyarko'), findsOneWidget);
     expect(find.textContaining('ADMINISTRATOR #7'), findsNothing);
+  });
+
+  testWidgets('only the assigned approver gets Review on a pending row', (
+    tester,
+  ) async {
+    final api = FeeApiClient(
+      accessToken: 'token',
+      client: MockClient(
+        (request) async => http.Response(
+          jsonEncode({
+            'content': [
+              jsonDecode(_adjustmentJson(status: 'PENDING_APPROVAL')),
+              {
+                ...jsonDecode(_adjustmentJson(status: 'APPROVED')) as Map,
+                'id': 43,
+              },
+              {
+                ...jsonDecode(_adjustmentJson(status: 'CANCELLED')) as Map,
+                'id': 44,
+              },
+              {
+                ...jsonDecode(_adjustmentJson(status: 'PENDING_APPROVAL'))
+                    as Map,
+                'id': 45,
+                'assignedApproverId': 8,
+              },
+              {
+                ...jsonDecode(_adjustmentJson(status: 'PENDING_APPROVAL'))
+                    as Map,
+                'id': 46,
+                'assignedApproverId': 8,
+                'createdById': 12,
+              },
+              {
+                ...jsonDecode(_adjustmentJson(status: 'PENDING')) as Map,
+                'id': 47,
+              },
+            ],
+            'number': 0,
+            'size': 20,
+            'totalElements': 6,
+            'totalPages': 1,
+          }),
+          200,
+        ),
+      ),
+    );
+    await pumpAdjustments(tester, api: api);
+
+    expect(find.text('Review'), findsOneWidget);
+    expect(find.text('View details'), findsNWidgets(4));
+    expect(find.text('Manage'), findsOneWidget);
+    expect(find.byType(Checkbox), findsNothing);
+    await tester.tap(find.byKey(const Key('review-adjustment-43')));
+    await tester.pumpAndSettle();
+    expect(find.text('Adjustment details'), findsOneWidget);
+    expect(find.byKey(const Key('adjustment-action-approve')), findsNothing);
+    expect(find.text('Action history'), findsOneWidget);
+  });
+
+  testWidgets('sort ties to the server across pages on a narrow viewport', (
+    tester,
+  ) async {
+    final requests = <Map<String, String>>[];
+    final api = FeeApiClient(
+      accessToken: 'token',
+      client: MockClient((request) async {
+        final query = request.url.queryParameters;
+        requests.add(query);
+        return http.Response(
+          _pageJson(status: 'APPROVED')
+              .replaceFirst('"number":0', '"number":${query['page']}')
+              .replaceFirst(
+                '"totalElements":1,"totalPages":1',
+                '"totalElements":21,"totalPages":2',
+              ),
+          200,
+        );
+      }),
+    );
+    await pumpAdjustments(tester, api: api, width: 390);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Scrollbar), findsOneWidget);
+    expect(requests.last['sortBy'], 'date');
+    expect(requests.last['ascending'], 'false');
+
+    final tableViewport = find.byType(Scrollbar);
+    await tester.drag(tableViewport, const Offset(-285, 0));
+    await tester.pumpAndSettle();
+    final amount = find.text('Amount');
+    await tester.tap(amount);
+    await tester.pumpAndSettle();
+    expect(requests.last['sortBy'], 'amount');
+    expect(requests.last['ascending'], 'true');
+    await tester.tap(amount);
+    await tester.pumpAndSettle();
+    expect(requests.last['ascending'], 'false');
+    final next = find.text('Next');
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(requests.last['page'], '1');
+    expect(requests.last['sortBy'], 'amount');
+    expect(requests.last['ascending'], 'false');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('shows a useful empty state without fallback records', (

@@ -54,6 +54,24 @@ void main() {
     expect(captured.url.queryParameters['academicTermId'], '44');
   });
 
+  test(
+    'retains ISO approval timestamps and handles arrays without seconds',
+    () {
+      expect(
+        FeeClassStructure.fromJson({
+          'updatedAt': '2026-12-12T01:11:46.123456789',
+        }).updatedAt,
+        '2026-12-12T01:11:46.123456789',
+      );
+      expect(
+        FeeClassStructure.fromJson({
+          'updatedAt': [2026, 12, 12, 1, 11],
+        }).updatedAt,
+        '2026-12-12T01:11:00',
+      );
+    },
+  );
+
   test('loads current and prepared academic terms for fee setup', () async {
     late http.Request captured;
     final api = FeeApiClient(

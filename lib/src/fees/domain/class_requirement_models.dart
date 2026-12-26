@@ -175,7 +175,10 @@ class ClassRequirementGroup {
     this.rejectionReason = '',
     this.revisionReason = '',
     this.createdBy = '',
+    this.creatorName = '',
     this.creatorOwned = false,
+    this.outdatedDraft = false,
+    this.canPublish,
   });
 
   final String id;
@@ -192,7 +195,25 @@ class ClassRequirementGroup {
   final String rejectionReason;
   final String revisionReason;
   final String createdBy;
+  final String creatorName;
   final bool creatorOwned;
+  final bool outdatedDraft;
+  final bool? canPublish;
+
+  bool get isOfficial =>
+      status == RequirementStatus.approved ||
+      status == RequirementStatus.published;
+
+  List<ClassRequirementItem> get publishedChecklistItems {
+    if (publishedItems.isNotEmpty) return publishedItems;
+    if (status == RequirementStatus.published) return items;
+    if (!hasPublishedVersion) return const [];
+    return items
+        .where((item) => !item.updatedSincePublished)
+        .toList(growable: false);
+  }
+
+  String get ownerName => creatorName.isEmpty ? createdBy : creatorName;
 
   factory ClassRequirementGroup.fromJson(Map<String, dynamic> json) {
     final rawItems = json['items'];
@@ -235,7 +256,10 @@ class ClassRequirementGroup {
       rejectionReason: '${json['rejectionReason'] ?? ''}',
       revisionReason: '${json['revisionReason'] ?? ''}',
       createdBy: '${json['createdBy'] ?? ''}',
+      creatorName: '${json['creatorName'] ?? ''}',
       creatorOwned: json['creatorOwned'] == true,
+      outdatedDraft: json['outdatedDraft'] == true,
+      canPublish: json['canPublish'] as bool?,
     );
   }
 
@@ -251,7 +275,10 @@ class ClassRequirementGroup {
     String? rejectionReason,
     String? revisionReason,
     String? createdBy,
+    String? creatorName,
     bool? creatorOwned,
+    bool? outdatedDraft,
+    bool? canPublish,
   }) {
     return ClassRequirementGroup(
       id: id,
@@ -268,7 +295,10 @@ class ClassRequirementGroup {
       rejectionReason: rejectionReason ?? this.rejectionReason,
       revisionReason: revisionReason ?? this.revisionReason,
       createdBy: createdBy ?? this.createdBy,
+      creatorName: creatorName ?? this.creatorName,
       creatorOwned: creatorOwned ?? this.creatorOwned,
+      outdatedDraft: outdatedDraft ?? this.outdatedDraft,
+      canPublish: canPublish ?? this.canPublish,
     );
   }
 }
@@ -297,6 +327,7 @@ class StudentRequirementAdjustment {
     required this.type,
     required this.reason,
     required this.notes,
+    this.previousQuantity,
     this.adjustedQuantity,
     this.extendedDueDate,
     this.paymentReference,
@@ -304,6 +335,10 @@ class StudentRequirementAdjustment {
     this.workflowStatus,
     this.assignedApproverId,
     this.assignedApproverName = '',
+    this.requesterName = '',
+    this.reviewerName = '',
+    this.createdAt,
+    this.reviewedAt,
     this.rejectionReason = '',
     this.creatorOwned = false,
   });
@@ -311,6 +346,7 @@ class StudentRequirementAdjustment {
   final RequirementAdjustmentType type;
   final String reason;
   final String notes;
+  final int? previousQuantity;
   final int? adjustedQuantity;
   final DateTime? extendedDueDate;
   final String? paymentReference;
@@ -318,6 +354,10 @@ class StudentRequirementAdjustment {
   final StudentSpecificRequirementStatus? workflowStatus;
   final int? assignedApproverId;
   final String assignedApproverName;
+  final String requesterName;
+  final String reviewerName;
+  final DateTime? createdAt;
+  final DateTime? reviewedAt;
   final String rejectionReason;
   final bool creatorOwned;
 
@@ -330,10 +370,11 @@ class StudentRequirementAdjustment {
       ),
       reason: '${json['reason'] ?? ''}',
       notes: '${json['notes'] ?? ''}',
+      previousQuantity: _nullableInt(json['previousQuantity']),
       adjustedQuantity: json['adjustedQuantity'] == null
           ? null
           : _asInt(json['adjustedQuantity']),
-      extendedDueDate: DateTime.tryParse('${json['extendedDueDate'] ?? ''}'),
+      extendedDueDate: _requirementDate(json['extendedDueDate']),
       paymentReference: json['paymentReference']?.toString(),
       adjustmentId: _asInt(json['adjustmentId']),
       workflowStatus: json['workflowStatus'] == null
@@ -341,6 +382,10 @@ class StudentRequirementAdjustment {
           : _studentSpecificStatus('${json['workflowStatus']}'),
       assignedApproverId: _nullableInt(json['assignedApproverId']),
       assignedApproverName: '${json['assignedApproverName'] ?? ''}',
+      requesterName: '${json['requesterName'] ?? ''}',
+      reviewerName: '${json['reviewerName'] ?? ''}',
+      createdAt: _requirementDate(json['createdAt']),
+      reviewedAt: _requirementDate(json['reviewedAt']),
       rejectionReason: '${json['rejectionReason'] ?? ''}',
       creatorOwned: json['creatorOwned'] == true,
     );
@@ -410,6 +455,9 @@ class StudentCustomRequirement {
     this.updatedAt,
     this.submittedAt,
     this.approvedAt,
+    this.requirementStatus = '',
+    this.quantityAdjusted = false,
+    this.adjustment,
   });
 
   final String id;
@@ -436,6 +484,9 @@ class StudentCustomRequirement {
   final DateTime? updatedAt;
   final DateTime? submittedAt;
   final DateTime? approvedAt;
+  final String requirementStatus;
+  final bool quantityAdjusted;
+  final StudentRequirementAdjustment? adjustment;
 
   bool get isPublished => status == StudentSpecificRequirementStatus.active;
 
@@ -447,7 +498,7 @@ class StudentCustomRequirement {
       receivedQuantity: _asInt(json['receivedQuantity']),
       unit: '${json['unit'] ?? ''}',
       estimatedUnitPrice: _asDouble(json['estimatedUnitPrice']),
-      dueDate: DateTime.tryParse('${json['dueDate'] ?? ''}') ?? DateTime.now(),
+      dueDate: _requirementDate(json['dueDate']) ?? DateTime.now(),
       notes: '${json['notes'] ?? ''}',
       studentId: '${json['studentId'] ?? ''}',
       studentName: '${json['studentName'] ?? ''}',
@@ -465,6 +516,13 @@ class StudentCustomRequirement {
       updatedAt: DateTime.tryParse('${json['updatedAt'] ?? ''}'),
       submittedAt: DateTime.tryParse('${json['submittedAt'] ?? ''}'),
       approvedAt: DateTime.tryParse('${json['approvedAt'] ?? ''}'),
+      requirementStatus: '${json['requirementStatus'] ?? ''}',
+      quantityAdjusted: json['quantityAdjusted'] == true,
+      adjustment: json['adjustment'] is Map
+          ? StudentRequirementAdjustment.fromJson(
+              Map<String, dynamic>.from(json['adjustment'] as Map),
+            )
+          : null,
     );
   }
 
@@ -583,6 +641,7 @@ class StudentRequirementItemProgress {
     required this.receivedQuantity,
     required this.status,
     required this.dueDate,
+    this.quantityAdjusted = false,
   });
 
   final String obligationId;
@@ -593,6 +652,7 @@ class StudentRequirementItemProgress {
   final int receivedQuantity;
   final String status;
   final DateTime? dueDate;
+  final bool quantityAdjusted;
 
   factory StudentRequirementItemProgress.fromJson(Map<String, dynamic> json) {
     return StudentRequirementItemProgress(
@@ -604,6 +664,7 @@ class StudentRequirementItemProgress {
       receivedQuantity: _asInt(json['receivedQuantity']),
       status: '${json['status'] ?? ''}'.toUpperCase(),
       dueDate: DateTime.tryParse('${json['dueDate'] ?? ''}'),
+      quantityAdjusted: json['quantityAdjusted'] == true,
     );
   }
 }

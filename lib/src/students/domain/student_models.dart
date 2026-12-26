@@ -1,4 +1,5 @@
 import '../../fees/domain/fee_models.dart';
+import '../../fees/domain/class_requirement_models.dart';
 
 enum EnrolledStudentStatus { active, inactive, transferred }
 
@@ -111,6 +112,7 @@ class EnrolledStudent {
     required this.guardianRelationship,
     required this.guardianPhone,
     required this.householdId,
+    this.householdRecordId,
     required this.status,
     required this.enrolledOn,
     required this.newThisTerm,
@@ -148,6 +150,7 @@ class EnrolledStudent {
   final String guardianRelationship;
   final String guardianPhone;
   final String householdId;
+  final int? householdRecordId;
   final EnrolledStudentStatus status;
   final DateTime? enrolledOn;
   final bool newThisTerm;
@@ -185,20 +188,40 @@ class EnrolledStudent {
 
   int get requirementsAwaitingPublication => requirements
       .where(
+        (item) =>
+            !item.studentSpecific &&
+            item.status == StudentRequirementStatus.awaitingPublication,
+      )
+      .length;
+
+  int get requirementsPendingActivation => requirements
+      .where(
         (item) => item.status == StudentRequirementStatus.awaitingPublication,
       )
       .length;
+
+  int get activeRequirementsTotal =>
+      (requirementsTotal -
+              requirementsPendingActivation -
+              requirements
+                  .where(
+                    (item) => item.status == StudentRequirementStatus.inactive,
+                  )
+                  .length)
+          .clamp(0, requirementsTotal);
 }
 
 class StudentMedicalCondition {
   const StudentMedicalCondition({
     required this.name,
     required this.hasCondition,
+    this.conditionTypeId,
     this.notes = '',
   });
 
   final String name;
-  final bool hasCondition;
+  final bool? hasCondition;
+  final int? conditionTypeId;
   final String notes;
 }
 
@@ -214,10 +237,11 @@ class StudentAllergies {
   final List<String> environmental;
 }
 
-enum StudentVaccinationStatus { received, pending, notReceived }
+enum StudentVaccinationStatus { received, pending, notReceived, unanswered }
 
 class StudentVaccination {
   const StudentVaccination({
+    this.id,
     required this.name,
     required this.status,
     required this.required,
@@ -225,6 +249,7 @@ class StudentVaccination {
     this.notes = '',
   });
 
+  final int? id;
   final String name;
   final StudentVaccinationStatus status;
   final bool required;
@@ -270,12 +295,18 @@ class StudentFeeItem {
     required this.name,
     required this.amount,
     required this.paid,
+    this.category = '',
+    this.description = '',
+    this.dueDate,
   });
   final int id;
 
   final String name;
   final double amount;
   final double paid;
+  final String category;
+  final String description;
+  final DateTime? dueDate;
 
   double get balance => amount - paid;
 }
@@ -367,6 +398,7 @@ class StudentPayment {
     this.receivedBy = '',
     this.overpaymentAmount = 0,
     this.overpaymentReason = '',
+    this.allocations = const [],
   });
 
   final int id;
@@ -385,9 +417,15 @@ class StudentPayment {
   final String receivedBy;
   final double overpaymentAmount;
   final String overpaymentReason;
+  final List<FeePaymentAllocation> allocations;
+
+  bool get hasOfficialReceipt =>
+      id > 0 && const {'COMPLETED', 'PARTIALLY_REFUNDED'}.contains(status.toUpperCase());
 
   bool get isReversed => status.toUpperCase() == 'REVERSED';
   bool get isPending => status.toUpperCase() == 'PENDING';
+  bool get isEligibleForReversal =>
+      id > 0 && status.trim().toUpperCase() == 'COMPLETED';
 }
 
 class StudentPaymentReversal {
@@ -420,6 +458,9 @@ class StudentPaymentReversal {
   final String reversalReference;
   final DateTime? createdAt;
   final DateTime? decidedAt;
+
+  bool get isActive =>
+      const {'DRAFT', 'PENDING_APPROVAL'}.contains(status.toUpperCase());
 }
 
 enum StudentRequirementStatus {
@@ -450,10 +491,13 @@ class StudentRequirement {
     this.isFromPreviousTerm = false,
     this.sourceTerm = '',
     this.studentSpecific = false,
+    this.customRequirement,
     this.exemptionRequestId = 0,
     this.exemptionStatus,
     this.exemptionApproverName = '',
     this.exemptionRejectionReason = '',
+    this.adjustment,
+    this.quantityAdjusted = false,
   });
 
   final String id;
@@ -466,13 +510,38 @@ class StudentRequirement {
   final bool isFromPreviousTerm;
   final String sourceTerm;
   final bool studentSpecific;
+  final StudentCustomRequirement? customRequirement;
   final int exemptionRequestId;
   final StudentItemExemptionStatus? exemptionStatus;
   final String exemptionApproverName;
   final String exemptionRejectionReason;
+  final StudentRequirementAdjustment? adjustment;
+  final bool quantityAdjusted;
+
+  StudentRequirementAdjustment? get quantityAdjustment =>
+      switch (adjustment?.type) {
+        RequirementAdjustmentType.increasedQuantity ||
+        RequirementAdjustmentType.reducedQuantity ||
+        RequirementAdjustmentType.partialWaiver => adjustment,
+        _ => null,
+      };
+
+  bool get hasAdjustmentHistory => adjustment != null || quantityAdjusted;
+
+  bool get hasAppliedAdjustment =>
+      quantityAdjusted ||
+      (adjustment != null &&
+          (adjustment!.workflowStatus == null ||
+              adjustment!.workflowStatus ==
+                  StudentSpecificRequirementStatus.active));
 
   bool get hasPendingExemption =>
       exemptionStatus == StudentItemExemptionStatus.pendingApproval;
+
+  bool get hasPendingItemChange =>
+      hasPendingExemption ||
+      quantityAdjustment?.workflowStatus ==
+          StudentSpecificRequirementStatus.pendingApproval;
 }
 
 class StudentItemCollectionEntry {
@@ -570,6 +639,15 @@ abstract interface class StudentsRepository {
     String notes = '',
   });
 
+  Future<List<int>> downloadFeePaymentReceipt(int paymentId);
+
+  Future<PaymentReversal> createPaymentReversal({
+    required int paymentId,
+    required String reason,
+    int? approverId,
+    required bool submitForApproval,
+  });
+
   Future<List<int>> downloadStudentItemReceipt({
     required String studentId,
     required int receiptId,
@@ -588,9 +666,45 @@ abstract interface class StudentsRepository {
     required String studentId,
   });
 
+  Future<List<StudentRequirementAdjustment>> getItemAdjustmentHistory({
+    required String studentId,
+    required String requirementId,
+  });
+
+  Future<void> saveStudentRequirement({
+    required StudentCustomRequirement requirement,
+    required int academicTermId,
+    required bool editing,
+  });
+
+  Future<List<FeeApprover>> getStudentRequirementApprovers();
+
+  Future<void> submitStudentRequirement(
+    String requirementId,
+    int approverId, {
+    String note = '',
+  });
+
+  Future<void> withdrawStudentRequirement(String requirementId);
+
+  Future<void> approveStudentRequirement(String requirementId);
+
+  Future<void> rejectStudentRequirement(String requirementId, String reason);
+
+  Future<void> deleteStudentRequirement(String requirementId);
+
   Future<void> exemptStudentFromItem({
     required String studentId,
     required String requirementId,
+    required String reason,
+    int? approverId,
+    required bool submit,
+  });
+
+  Future<void> adjustStudentItemQuantity({
+    required String studentId,
+    required String requirementId,
+    required int adjustedQuantity,
     required String reason,
     int? approverId,
     required bool submit,

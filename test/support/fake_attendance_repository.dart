@@ -1,7 +1,15 @@
+import 'package:school_management_app/src/attendance/domain/attendance_change_history.dart';
 import 'package:school_management_app/src/attendance/domain/attendance_models.dart';
 
 class FakeAttendanceRepository implements AttendanceRepository {
   final Map<String, List<AttendanceRecord>> _savedRecords = {};
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String customSchoolId,
+    required int streamId,
+    required DateTime date,
+  }) async => const [];
 
   static const grades = [
     AttendanceGradeLevel(id: 1, name: 'KG 1'),
@@ -254,6 +262,16 @@ class FakeAttendanceRepository implements AttendanceRepository {
   }) async {}
 
   @override
+  Future<void> markClassNonSchoolDay({
+    required String customSchoolId,
+    required int termId,
+    required int streamId,
+    required DateTime date,
+    required String name,
+    required String reason,
+  }) async {}
+
+  @override
   Future<void> acknowledgeAttendance({
     required String customSchoolId,
     required DateTime date,
@@ -275,7 +293,8 @@ class FakeAttendanceRepository implements AttendanceRepository {
     String? correctionReason,
   }) async {
     await _pause();
-    _savedRecords[_key(streamId, date)] = entries
+    final key = _key(streamId, date);
+    final changed = entries
         .map(
           (entry) => AttendanceRecord(
             attendanceId:
@@ -288,6 +307,15 @@ class FakeAttendanceRepository implements AttendanceRepository {
           ),
         )
         .toList();
+    _savedRecords[key] = [
+      if (updateExisting)
+        for (final record in _savedRecords[key] ?? const <AttendanceRecord>[])
+          if (!changed.any(
+            (entry) => entry.customStudentId == record.customStudentId,
+          ))
+            record,
+      ...changed,
+    ];
   }
 
   static String _key(int streamId, DateTime date) =>

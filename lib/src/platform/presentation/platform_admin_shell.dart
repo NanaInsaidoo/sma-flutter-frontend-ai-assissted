@@ -240,6 +240,7 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
               message:
                   'The dashboard could not load from the server. Check your connection or sign in again.',
               onRetry: widget.onRefreshDashboard,
+              onLogout: widget.onLogout,
             ),
           );
         }
@@ -526,11 +527,13 @@ class _ApiErrorState extends StatelessWidget {
     required this.title,
     required this.message,
     required this.onRetry,
+    required this.onLogout,
   });
 
   final String title;
   final String message;
   final VoidCallback onRetry;
+  final VoidCallback onLogout;
 
   @override
   Widget build(BuildContext context) {
@@ -569,6 +572,12 @@ class _ApiErrorState extends StatelessWidget {
                   onPressed: onRetry,
                   icon: const Icon(Icons.refresh_rounded),
                   label: const Text('Try again'),
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: onLogout,
+                  icon: const Icon(Icons.login_rounded),
+                  label: const Text('Sign in again'),
                 ),
               ],
             ),
@@ -708,7 +717,7 @@ class _DashboardSkeletonContent extends StatelessWidget {
                     ? 2.8
                     : columns == 2
                     ? 2.4
-                    : 3.2,
+                    : constraints.maxWidth / 120,
                 children: List.generate(
                   4,
                   (_) => const _SkeletonCard(

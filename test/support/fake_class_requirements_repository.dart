@@ -425,6 +425,31 @@ class FakeClassRequirementsRepository extends ClassRequirementsRepository {
   }
 
   @override
+  Future<ClassRequirementGroup> startRevision(String officialId) async {
+    final official = _groups.firstWhere((group) => group.id == officialId);
+    return addClass(
+      ClassRequirementGroup(
+        id: '${official.id}-revision',
+        className: official.className,
+        studentCount: official.studentCount,
+        items: official.items,
+        status: RequirementStatus.draft,
+        creatorOwned: true,
+      ),
+    );
+  }
+
+  @override
+  Future<ClassRequirementGroup> rebaseDraft(String draftId) async =>
+      _groups.firstWhere((group) => group.id == draftId);
+
+  @override
+  Future<void> deleteDraft(String draftId) async {
+    _groups = _groups.where((group) => group.id != draftId).toList();
+    notifyListeners();
+  }
+
+  @override
   Future<ClassRequirementGroup> addRequirement(
     String classGroupId,
     ClassRequirementItem item, {

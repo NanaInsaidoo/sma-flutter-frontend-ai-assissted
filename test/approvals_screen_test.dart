@@ -1,5 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/approvals/data/approval_api_client.dart';
 import 'package:school_management_app/src/approvals/domain/approval_models.dart';
 import 'package:school_management_app/src/approvals/presentation/approvals_screen.dart';
@@ -55,6 +61,131 @@ void main() {
     await tester.pumpAndSettle();
     expect(opened?.entityId, 18);
   });
+  for (final width in [1200.0, 390.0]) {
+    testWidgets('pending admission row shortcuts at width $width', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(Size(width, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final item = ApprovalItem.fromJson({
+        'key': 'STUDENT_ADMISSION:1',
+        'type': 'STUDENT_ADMISSION',
+        'title': 'Student review · Serwah Attah',
+        'category': 'Admissions',
+        'status': 'PENDING_REVIEW',
+        'customStudentId': 'STU-1',
+        'approverName': 'Julis Attaka, Adjoa Mensah',
+        'canWithdraw': true,
+      });
+      Map<String, dynamic>? saved;
+      var profileReads = 0;
+      const student = {
+        'customStudentId': 'STU-1',
+        'firstName': 'Serwah',
+        'lastName': 'Attah',
+        'status': 'PENDING_APPROVAL',
+      };
+      final admissions = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/approvers')) {
+            if (request.method == 'PUT') {
+              saved = jsonDecode(request.body) as Map<String, dynamic>;
+              return http.Response('', 200);
+            }
+            return http.Response(
+              jsonEncode({
+                'approvers': [
+                  {'id': 1, 'name': 'Julis Attaka', 'role': 'HEAD_TEACHER'},
+                  {'id': 2, 'name': 'Adjoa Mensah', 'role': 'ADMINISTRATOR'},
+                ],
+                'selectedIds': [1],
+                'reviewVersion': 'v1',
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/record-changes/context')) {
+            return http.Response(
+              jsonEncode({
+                'student': {...student, 'admissionReviewVersion': 'v1'},
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/students/STU-1')) {
+            profileReads++;
+            return http.Response(jsonEncode(student), 200);
+          }
+          return http.Response('[]', 200);
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: ApprovalsScreen(
+              schoolId: 'SCH-1',
+              repository: _SingleApprovalApiClient(item, asRequester: true),
+              admissionsApi: admissions,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Change approvers'), findsNothing);
+      await tester.tap(find.text('My requests'));
+      await tester.pumpAndSettle();
+      final pencil = find.byKey(const Key('change-admission-approvers'));
+      await tester.ensureVisible(pencil);
+      await tester.pumpAndSettle();
+      await tester.tap(pencil);
+      await tester.pumpAndSettle();
+      expect(find.text('Change approvers'), findsOneWidget);
+      expect(find.text('View application'), findsNothing);
+      final dropdown = find.byKey(const Key('admission-approvers-dropdown'));
+      final julis = find.widgetWithText(CheckboxListTile, 'Julis Attaka');
+      final adjoa = find.widgetWithText(CheckboxListTile, 'Adjoa Mensah');
+      expect(julis, findsNothing);
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(julis).value, isTrue);
+      await tester.tap(adjoa);
+      await tester.pumpAndSettle();
+      expect(find.text('2 approvers selected'), findsOneWidget);
+      await tester.tap(julis);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save approvers'));
+      await tester.pumpAndSettle();
+      expect(saved, {
+        'approverIds': [2],
+        'reviewVersion': 'v1',
+      });
+
+      final menu = find.byTooltip('More request actions');
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('View application'), findsOneWidget);
+      await tester.tap(find.text('Withdraw and edit'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Withdraw this application to edit it?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Back'));
+      await tester.pumpAndSettle();
+      final row = find.text(item.title);
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(profileReads, greaterThan(0));
+      expect(find.text('Student Information'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'score correction appears in the approver inbox with correction actions',
@@ -262,7 +393,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('completed approval rows remain neutral', (tester) async {
+  testWidgets('completed approvals move to searchable term history', (
+    tester,
+  ) async {
     await _useDesktopSurface(tester);
     final item = _scoreCorrection(status: 'REPUBLISHED');
     final api = _SingleApprovalApiClient(item);
@@ -276,6 +409,23 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text(item.title), findsNothing);
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    expect(api.historyTerms, ['current']);
+    expect(find.text('Current term'), findsOneWidget);
+    expect(find.text(item.title), findsOneWidget);
+    final search = find.widgetWithText(TextFormField, 'Search history');
+    await tester.enterText(search, 'unrelated');
+    await tester.pumpAndSettle();
+    expect(find.text(item.title), findsNothing);
+    await tester.enterText(search, '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Current term'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All terms').last);
+    await tester.pumpAndSettle();
+    expect(api.historyTerms, ['current', 'all']);
     expect(
       tester
           .widget<Material>(find.byKey(ValueKey('approval-row-${item.key}')))
@@ -283,6 +433,39 @@ void main() {
       Colors.white,
     );
   });
+
+  testWidgets(
+    'history refreshes when a different administrator finishes a request',
+    (tester) async {
+      await _useDesktopSurface(tester);
+      final item = _scoreCorrection(requester: true);
+      final api = _SingleApprovalApiClient(item, asRequester: true);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My requests'));
+      await tester.pumpAndSettle();
+      expect(find.text(item.title), findsOneWidget);
+
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      expect(find.text(item.title), findsNothing);
+      api._item = _scoreCorrection(requester: true, status: 'REPUBLISHED');
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      expect(find.text(item.title), findsOneWidget);
+      expect(find.text('Republished'), findsOneWidget);
+      await tester.tap(find.text('To do'));
+      await tester.pumpAndSettle();
+      expect(find.text(item.title), findsNothing);
+    },
+  );
 
   testWidgets('approvals use readable cards on a phone viewport', (
     tester,
@@ -474,12 +657,51 @@ void main() {
     }
   });
 
+  for (final width in [1200.0, 360.0]) {
+    testWidgets(
+      'quantity adjustment shows current and proposed quantities at width $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = _itemExemption(requester: false, quantityChange: true);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: _SingleApprovalApiClient(item),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text(item.title));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Item quantity adjustment'), findsOneWidget);
+        expect(find.text('Current quantity'), findsOneWidget);
+        expect(find.text('5 books').hitTestable(), findsOneWidget);
+        expect(find.text('Proposed quantity'), findsOneWidget);
+        expect(find.text('3 books').hitTestable(), findsOneWidget);
+        expect(find.text('1 books received'), findsOneWidget);
+        expect(find.text('Medical accommodation'), findsOneWidget);
+        expect(find.text('Approve adjustment').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   for (final requester in [false, true]) {
     for (final width in [1200.0, 500.0, 360.0]) {
       testWidgets(
         'compact record change for ${requester ? 'requester' : 'approver'} at $width',
         (tester) async {
-          await tester.binding.setSurfaceSize(Size(width, 720));
+          await tester.binding.setSurfaceSize(
+            Size(width, width == 1200 ? 1000 : 720),
+          );
           addTearDown(() => tester.binding.setSurfaceSize(null));
           final item = _recordChange(requester: requester);
           final api = _SingleApprovalApiClient(item, asRequester: requester);
@@ -487,7 +709,11 @@ void main() {
             MaterialApp(
               theme: AppTheme.light,
               home: Scaffold(
-                body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+                body: ApprovalsScreen(
+                  schoolId: 'SCH-1',
+                  repository: api,
+                  onOpenSource: (_) {},
+                ),
               ),
             ),
           );
@@ -519,11 +745,18 @@ void main() {
           ]) {
             expect(find.text(text).hitTestable(), findsOneWidget);
           }
+          final decision = find.text(
+            requester ? 'Withdraw approval request' : 'Approve',
+          );
+          final sourceLink = find.text('View student record');
+          await tester.ensureVisible(sourceLink);
+          await tester.pumpAndSettle();
+          expect(decision.hitTestable(), findsOneWidget);
+          expect(sourceLink.hitTestable(), findsOneWidget);
           expect(
-            find
-                .text(requester ? 'Withdraw approval request' : 'Approve')
-                .hitTestable(),
-            findsOneWidget,
+            tester.getTopLeft(decision).dy -
+                tester.getBottomLeft(sourceLink).dy,
+            inInclusiveRange(0, 60),
           );
           expect(
             find.text('Approve'),
@@ -534,6 +767,7 @@ void main() {
             requester ? findsOneWidget : findsNothing,
           );
           expect(find.text('Kofi Nketia'), findsNothing);
+          await tester.ensureVisible(find.text('More details'));
           await tester.tap(find.text('More details'));
           await tester.pumpAndSettle();
           expect(find.text('Kofi Nketia'), findsOneWidget);
@@ -733,7 +967,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Record the resolution'), findsOneWidget);
     await tester.enterText(
-      find.byType(TextFormField),
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextFormField),
+      ),
       'Verified against the physical count and supporting records.',
     );
     await tester.tap(find.text('Resolve and close'));
@@ -850,6 +1087,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.lastAction, 'APPROVE');
     expect(find.text('Nothing is waiting for you'), findsOneWidget);
+  });
+
+  testWidgets('fee structure opens once without reloading the inbox', (
+    tester,
+  ) async {
+    await _useDesktopSurface(tester);
+    final item = ApprovalItem.fromJson({
+      'key': 'FEE_STRUCTURE:17',
+      'type': 'FEE_STRUCTURE',
+      'entityId': 17,
+      'title': 'Fee structure · Creche',
+      'category': 'Fees',
+      'status': 'DRAFT',
+      'stateToken': 'DRAFT|2026-12-18T23:52:00',
+      'detailSections': [
+        {
+          'title': 'Fee items',
+          'entries': [
+            {
+              'title': 'Activities Fee',
+              'fields': [
+                {'label': 'Amount', 'value': 'GH₵ 2.00'},
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    final api = _DelayedApprovalRefreshApiClient(item, asRequester: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('My requests'));
+    await tester.pumpAndSettle();
+    final loadsBeforeOpen = api.inboxLoads;
+    api.refreshGate = Completer<void>();
+    addTearDown(() => api.refreshGate?.complete());
+    final open = tester
+        .widget<InkWell>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('approval-row-${item.key}')),
+                matching: find.byType(InkWell),
+              )
+              .first,
+        )
+        .onTap!;
+    open();
+    open();
+    await tester.pumpAndSettle();
+
+    expect(api.inboxLoads, loadsBeforeOpen);
+    expect(find.text('Approval details'), findsOneWidget);
+    expect(find.text('Activities Fee'), findsOneWidget);
   });
 
   testWidgets('approval table sorts and paginates eight records at a time', (
@@ -1098,7 +1395,7 @@ void main() {
   ) async {
     await _useDesktopSurface(tester);
     final item = _stockHandover();
-    final api = _SingleApprovalApiClient(item);
+    final api = _DelayedApprovalRefreshApiClient(item);
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
@@ -1109,8 +1406,24 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Pending Acceptance'), findsOneWidget);
+    api.refreshGate = Completer<void>();
+    final open = tester
+        .widget<InkWell>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('approval-row-${item.key}')),
+                matching: find.byType(InkWell),
+              )
+              .first,
+        )
+        .onTap!;
     await tester.tap(find.text(item.title));
+    open();
+    open();
     await tester.pumpAndSettle();
+    expect(api.inboxLoads, 1);
+    api.refreshGate!.complete();
+    api.refreshGate = null;
 
     expect(find.text('Stock handover'), findsOneWidget);
     expect(
@@ -1135,18 +1448,210 @@ void main() {
     expect(find.text('Report problem'), findsOneWidget);
     expect(find.text('Approve'), findsNothing);
 
-    await tester.tap(find.text('Confirm receipt'));
+    final confirmReceipt = tester
+        .widget<FilledButton>(
+          find.ancestor(
+            of: find.text('Confirm receipt'),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is FilledButton,
+            ),
+          ),
+        )
+        .onPressed!;
+    confirmReceipt();
+    confirmReceipt();
     await tester.pumpAndSettle();
     expect(find.text('Confirm stock received?'), findsOneWidget);
     expect(api.actions, 0);
-    await tester.tap(
-      find.byKey(const ValueKey('approval-confirm-stock-received')),
+    final quantity = find.byKey(const ValueKey('stock-receipt-quantity'));
+    final submit = find.byKey(
+      const ValueKey('approval-confirm-stock-received'),
     );
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.enterText(quantity, '6');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    tester
+        .widget<CheckboxListTile>(
+          find.byKey(const ValueKey('stock-receipt-possession')),
+        )
+        .onChanged!(true);
+    await tester.pumpAndSettle();
+    await tester.enterText(quantity, '7');
+    await tester.pumpAndSettle();
+    expect(find.text('Received quantity must be exactly 6'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    expect(api.actions, 0);
+    await tester.enterText(quantity, '6');
+    await tester.pumpAndSettle();
+    final confirmCount = tester.widget<FilledButton>(submit).onPressed!;
+    confirmCount();
+    confirmCount();
     await tester.pumpAndSettle();
     expect(api.actions, 1);
     expect(api.lastAction, 'ACCEPT');
     expect(api.lastReason, '');
+    expect(api.lastReceivedQuantity, 6);
+    expect(api.lastItemsInRecipientPossession, isTrue);
+    expect(find.text('Confirm stock received?'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('stock-handover-compact-details')),
+      findsNothing,
+    );
   });
+
+  testWidgets('customer return opens once from the loaded request details', (
+    tester,
+  ) async {
+    await _useDesktopSurface(tester);
+    final item = ApprovalItem.fromJson({
+      'key': 'SHOP_CUSTOMER_RETURN:77',
+      'type': 'SHOP_CUSTOMER_RETURN',
+      'entityId': 77,
+      'category': 'Shop returns',
+      'title': 'Customer return · SHOP-20261221-0001',
+      'subtitle': 'Frank Owusu',
+      'status': 'PENDING_APPROVAL',
+      'requesterName': 'Ben Seller',
+      'approverName': 'Julis Attaka',
+      'sourcePage': 'shop',
+      'detailSections': [
+        {
+          'title': 'Return details',
+          'entries': [
+            {
+              'title': 'Exercise Book',
+              'fields': [
+                {'label': 'Quantity', 'value': '2'},
+                {'label': 'Refund', 'value': 'GHS 16.00'},
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    final api = _DelayedApprovalRefreshApiClient(item, asRequester: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('My requests'));
+    await tester.pumpAndSettle();
+    final loadsBeforeOpen = api.inboxLoads;
+    api.refreshGate = Completer<void>();
+    final open = tester
+        .widget<InkWell>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('approval-row-${item.key}')),
+                matching: find.byType(InkWell),
+              )
+              .first,
+        )
+        .onTap!;
+    open();
+    open();
+    open();
+    await tester.pumpAndSettle();
+    expect(api.inboxLoads, loadsBeforeOpen);
+    expect(find.text('Return details'), findsOneWidget);
+    expect(find.text('Exercise Book'), findsOneWidget);
+    expect(find.text('Opening request…'), findsNothing);
+    api.refreshGate!.complete();
+    api.refreshGate = null;
+  });
+
+  testWidgets(
+    'repeated taps while refreshing an approval open only one panel',
+    (tester) async {
+      await _useDesktopSurface(tester);
+      final item = _scoreCorrection();
+      final api = _DelayedApprovalRefreshApiClient(item);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      api.refreshGate = Completer<void>();
+      final open = tester
+          .widget<InkWell>(
+            find
+                .descendant(
+                  of: find.byKey(ValueKey('approval-row-${item.key}')),
+                  matching: find.byType(InkWell),
+                )
+                .first,
+          )
+          .onTap!;
+      open();
+      open();
+      await tester.pump();
+      expect(find.text('Opening request…'), findsOneWidget);
+      expect(api.inboxLoads, 2);
+      api.refreshGate!.complete();
+      api.refreshGate = null;
+      await tester.pumpAndSettle();
+      expect(find.text('Opening request…'), findsNothing);
+      expect(find.text('Approve correction'), findsOneWidget);
+      expect(api.inboxLoads, 2);
+    },
+  );
+
+  testWidgets(
+    'an immediately opened handover still rejects a stale confirmation',
+    (tester) async {
+      await _useDesktopSurface(tester);
+      final item = _stockHandover();
+      final api = _DelayedApprovalRefreshApiClient(item)
+        ..rejectStaleHandover = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item.title));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm receipt'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('stock-receipt-quantity')),
+        '6',
+      );
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const ValueKey('stock-receipt-possession')),
+          )
+          .onChanged!(true);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('approval-confirm-stock-received')),
+      );
+      await tester.pumpAndSettle();
+      expect(api.attemptedStateToken, 'stock-handover:0');
+      expect(find.text('Request updated'), findsOneWidget);
+      expect(
+        find.textContaining('This stock handover changed'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('stock-handover-compact-details')),
+        findsNothing,
+      );
+    },
+  );
 
   testWidgets('stock issuer cancels only after affirming continued custody', (
     tester,
@@ -1254,11 +1759,28 @@ void main() {
   });
 
   testWidgets(
-    'expense reversal approval shows decision-critical expense facts',
+    'group discount approval uses the application review before deciding',
     (tester) async {
       await _useDesktopSurface(tester);
-      final item = _expenseReversalApproval();
-      final api = _SingleApprovalApiClient(item);
+      final item = ApprovalItem.fromJson({
+        'key': 'WAIVER_APPLICATION:1',
+        'type': 'WAIVER_APPLICATION',
+        'entityId': 1,
+        'category': 'Group adjustments',
+        'title': 'New discount · Support',
+        'status': 'PENDING_APPROVAL',
+        'stateToken': '0',
+        'canApprove': true,
+        'canReject': true,
+        'sourcePage': 'fees',
+      });
+      final api = _SingleApprovalApiClient(
+        item,
+        client: MockClient((request) async {
+          expect(request.url.path, endsWith('/waiver-applications/1'));
+          return http.Response(jsonEncode(_groupApplication()), 200);
+        }),
+      );
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,
@@ -1270,60 +1792,493 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(item.title));
       await tester.pumpAndSettle();
-
-      expect(find.text('Expense reversal'), findsOneWidget);
+      expect(find.text('Discount application details'), findsOneWidget);
+      expect(find.text('Primary 1 · Tuition'), findsOneWidget);
+      expect(find.text('Total proposed discount'), findsOneWidget);
+      expect(find.text('GH₵ 30.00'), findsWidgets);
+      expect(find.widgetWithText(ChoiceChip, 'Eligible (1)'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Skipped (1)'), findsOneWidget);
+      final studentScroll = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.text('Skipped Candidate'),
+        100,
+        scrollable: studentScroll,
+      );
+      expect(find.text('Skipped Candidate'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('expense-reversal-compact-details')),
+        find.byTooltip('Selected fee has not been assessed'),
         findsOneWidget,
       );
-      for (final text in [
-        'Reverse EXP-2026-D6CB5C27',
-        'Monitor repair',
-        'GH₵ 500.00',
-        'Float - Cash',
-        'Cash',
-        'Mr. Tech',
-        'RCT-1002',
-        'Recording error',
-        'Return GH₵ 500.00 to the Cash petty-cash pocket.',
-        'Expense was recorded mistakenly.',
-      ]) {
-        expect(find.text(text), findsWidgets);
-      }
-      expect(find.text('Request summary'), findsNothing);
-      expect(find.text('View additional details'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('Eligible Candidate'),
+        -100,
+        scrollable: studentScroll,
+      );
+      expect(find.text('50%'), findsOneWidget);
+      expect(find.text('Discount'), findsOneWidget);
+      expect(find.text('−GH₵ 30.00'), findsOneWidget);
+      expect(find.text('Final fees'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('application-final-fees-STU-1')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Requested by Requester'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.textContaining('Requested by Requester')).dy,
+        greaterThan(tester.getTopLeft(find.text('Eligible Candidate')).dy),
+      );
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(ExpansionTile),
+        ),
+        findsNothing,
+      );
+      expect(find.text('View details'), findsNothing);
       expect(find.text('Approve').hitTestable(), findsOneWidget);
       await tester.tap(find.text('Approve').hitTestable());
       await tester.pumpAndSettle();
-      expect(find.text('Approve expense reversal'), findsOneWidget);
-      expect(
-        find.text('Explain why reversing this expense is correct.'),
-        findsOneWidget,
-      );
-      expect(api.actions, 0);
-      await tester.enterText(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.byType(TextFormField),
-        ),
-        'The original expense and evidence were verified.',
-      );
-      await tester.tap(find.text('Approve reversal'));
-      await tester.pumpAndSettle();
-      expect(api.actions, 1);
       expect(api.lastAction, 'APPROVE');
-      expect(
-        api.lastReason,
-        'The original expense and evidence were verified.',
-      );
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('approved surcharge history uses the same compact review', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final item = ApprovalItem.fromJson({
+      'key': 'WAIVER_APPLICATION:1',
+      'type': 'WAIVER_APPLICATION',
+      'entityId': 1,
+      'category': 'Group adjustments',
+      'title': 'New surcharge · Contribution',
+      'status': 'APPROVED',
+      'academicPeriod': 'First Term · 2025-2026',
+      'sourcePage': 'fees',
+    });
+    final api = _SingleApprovalApiClient(
+      item,
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/waiver-applications/1'));
+        return http.Response(
+          jsonEncode(_groupApplication(approved: true, surcharge: true)),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(item.title));
+    await tester.pumpAndSettle();
+
+    final dialog = find.byType(Dialog);
+    expect(dialog, findsOneWidget);
+    expect(find.text('Surcharge application details'), findsOneWidget);
+    expect(find.text('Contribution'), findsOneWidget);
+    expect(find.text('Total approved surcharge'), findsOneWidget);
+    expect(find.textContaining('Approved by Approver'), findsOneWidget);
+    expect(find.text('GH₵ 40.00'), findsOneWidget);
+    expect(find.text('Financial report'), findsOneWidget);
+    expect(find.text('Skipped report'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Skipped (1)'), findsOneWidget);
+    expect(find.text('Request summary'), findsNothing);
+    expect(find.text('View fee record'), findsNothing);
+    expect(find.text('View additional details'), findsNothing);
+    expect(find.text('Approve').hitTestable(), findsNothing);
+    expect(find.text('Reject').hitTestable(), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Eligible Candidate'),
+      100,
+      scrollable: find.descendant(
+        of: dialog,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('GH₵ 40.00 per student'), findsOneWidget);
+    expect(find.text('+GH₵ 40.00'), findsOneWidget);
+    expect(find.text('Final fees').hitTestable(), findsOneWidget);
+    expect(find.text('GH₵ 100.00'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.textContaining('Approved by Approver')).dy,
+      greaterThan(tester.getTopLeft(find.text('Eligible Candidate')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final width in [1200.0, 390.0]) {
+    testWidgets(
+      'movement shows the route and amount before extra details at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'SCHOOL_MOVEMENT:3',
+          'type': 'SCHOOL_MOVEMENT',
+          'entityId': 3,
+          'title': 'Account transfer · MOV-3',
+          'category': 'Transactions',
+          'status': 'PENDING_APPROVAL',
+          'amount': 6000,
+          'requesterName': 'Ben Benasco',
+          'approverName': 'Julis Attaka',
+          'requesterNote': 'Buy electricity',
+          'sourcePage': 'transactions',
+          'canApprove': true,
+          'canReject': true,
+          'detailSections': [
+            {
+              'title': 'Money movement',
+              'entries': [
+                {
+                  'title': 'MOV-3',
+                  'fields': [
+                    {
+                      'label': 'From',
+                      'value': 'MoMo · MTN Ghana Limited · •••• 2926 · ACC-5',
+                    },
+                    {
+                      'label': 'To',
+                      'value': 'Bank · EcoBank · •••• 2183 · ACC-3',
+                    },
+                    {'label': 'Handled by', 'value': 'Ben Benasco'},
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        final api = _SingleApprovalApiClient(item);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(find.text('GH₵ 6000.00'), findsOneWidget);
+        expect(
+          find.text('MoMo · MTN Ghana Limited · •••• 2926'),
+          findsOneWidget,
+        );
+        expect(find.text('Bank · EcoBank · •••• 2183'), findsOneWidget);
+        expect(find.text('Buy electricity'), findsOneWidget);
+        expect(find.text('Requested by Ben Benasco'), findsOneWidget);
+        expect(find.text('Handled by Ben Benasco'), findsNothing);
+        expect(find.textContaining('ACC-5'), findsNothing);
+        expect(find.text('Open in Transactions'), findsNothing);
+        await tester.ensureVisible(find.text('More details'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('More details'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ACC-5'), findsOneWidget);
+        expect(find.text('Open in Transactions'), findsOneWidget);
+        expect(find.text('Approve'), findsOneWidget);
+        expect(find.text('Reject'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'an approver opens the selected requisition directly at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'FINANCE_REQUISITION:8',
+          'type': 'FINANCE_REQUISITION',
+          'entityId': 8,
+          'title': 'Kitchen supplies',
+          'status': 'PENDING_APPROVAL',
+          'sourcePage': 'expenses',
+        });
+        final api = _DelayedApprovalRefreshApiClient(item);
+        ApprovalItem? opened;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (value) => opened = value,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final loads = api.inboxLoads;
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(opened?.entityId, 8);
+        expect(api.inboxLoads, loads);
+        expect(find.text('Requisition details'), findsNothing);
+        expect(api.actions, 0);
+      },
+    );
+
+    testWidgets(
+      'requisition puts amount, purpose and approver up front at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = ApprovalItem.fromJson({
+          'key': 'FINANCE_REQUISITION:8',
+          'type': 'FINANCE_REQUISITION',
+          'entityId': 8,
+          'category': 'Expenses & petty cash',
+          'title': 'School Bus fuel',
+          'subtitle': 'REQ-2026-0E17600C · SCHOOL_FUNDS',
+          'status': 'AWAITING_CHANGE_CONFIRMATION',
+          'amount': 240,
+          'requesterName': 'Julis Attaka',
+          'approverName': 'Ben Benasco',
+          'requesterNote': 'Fuel for the school bus',
+          'submittedAt': '2026-12-23T23:57:00',
+          'sourcePage': 'expenses',
+          'detailSections': [
+            {
+              'title': 'Requisition',
+              'entries': [
+                {
+                  'title': 'REQ-2026-0E17600C',
+                  'subtitle': 'School Bus fuel',
+                  'fields': [
+                    {'label': 'Requested', 'value': '240.00'},
+                    {'label': 'Funding source', 'value': 'SCHOOL_FUNDS'},
+                    {'label': 'Vendor', 'value': 'Not specified'},
+                    {'label': 'Category', 'value': 'Transport'},
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        ApprovalItem? opened;
+        final api = _DelayedApprovalRefreshApiClient(item, asRequester: true);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(
+                schoolId: 'SCH-1',
+                repository: api,
+                onOpenSource: (value) => opened = value,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('My requests'));
+        await tester.pumpAndSettle();
+        final loadsBeforeOpen = api.inboxLoads;
+        final refreshGate = Completer<void>();
+        api.refreshGate = refreshGate;
+        addTearDown(refreshGate.complete);
+        await tester.ensureVisible(find.text(item.title));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+        expect(api.inboxLoads, loadsBeforeOpen);
+
+        final drawer = find
+            .ancestor(
+              of: find.text('Requisition details'),
+              matching: find.byType(Material),
+            )
+            .first;
+        for (final text in [
+          'School Bus fuel',
+          'REQ-2026-0E17600C',
+          'Amount requested',
+          'GH₵ 240.00',
+          'School funds',
+          'Fuel for the school bus',
+          'Ben Benasco',
+          'Transport',
+        ]) {
+          expect(
+            find.descendant(of: drawer, matching: find.text(text)),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('Request summary'), findsNothing);
+        expect(find.text('View additional details'), findsNothing);
+        expect(find.text('Not specified'), findsNothing);
+        final action = find.text('Open in Expenses & Petty Cash');
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(opened?.entityId, 8);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final width in [1200.0, 390.0]) {
+    testWidgets(
+      'expense reversal approval keeps decision-critical facts visible at $width',
+      (tester) async {
+        await tester.binding.setSurfaceSize(Size(width, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final item = _expenseReversalApproval();
+        final api = _SingleApprovalApiClient(item);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ApprovalsScreen(schoolId: 'SCH-1', repository: api),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(item.title));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Expense reversal'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('expense-reversal-compact-details')),
+          findsOneWidget,
+        );
+        final body = find.byKey(
+          const ValueKey('expense-reversal-compact-details'),
+        );
+        Finder detail(String text) =>
+            find.descendant(of: body, matching: find.text(text));
+        for (final text in [
+          'EXP-2026-D6CB5C27',
+          'Monitor repair',
+          'Full amount to reverse',
+          'GH₵ 500.00',
+          'Recording error',
+          'This amount will return to the Cash pocket.',
+          'Expense was recorded mistakenly.',
+          'Original expense details',
+        ]) {
+          expect(detail(text), findsOneWidget);
+        }
+        expect(detail('Mr. Tech'), findsNothing);
+        expect(detail('RCT-1002'), findsNothing);
+        await tester.tap(detail('Original expense details'));
+        await tester.pumpAndSettle();
+        for (final text in ['Float - Cash', 'Cash', 'Mr. Tech', 'RCT-1002']) {
+          expect(detail(text), findsOneWidget);
+        }
+        expect(detail('GH₵ 500.00'), findsOneWidget);
+        await tester.tap(detail('Original expense details'));
+        await tester.pumpAndSettle();
+        expect(find.text('Request summary'), findsNothing);
+        expect(find.text('View additional details'), findsNothing);
+        expect(find.text('Approve').hitTestable(), findsOneWidget);
+        await tester.tap(find.text('Approve').hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.text('Approve expense reversal'), findsOneWidget);
+        expect(
+          find.text('Explain why reversing this expense is correct.'),
+          findsOneWidget,
+        );
+        expect(api.actions, 0);
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextFormField),
+          ),
+          'The original expense and evidence were verified.',
+        );
+        await tester.tap(find.text('Approve reversal'));
+        await tester.pumpAndSettle();
+        expect(api.actions, 1);
+        expect(api.lastAction, 'APPROVE');
+        expect(
+          api.lastReason,
+          'The original expense and evidence were verified.',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 }
 
 Future<void> _useDesktopSurface(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(1200, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
+}
+
+Map<String, dynamic> _groupApplication({
+  bool approved = false,
+  bool surcharge = false,
+}) {
+  final adjustment = surcharge ? 40 : 30;
+  return {
+    'id': 1,
+    'revisionNumber': 1,
+    'changeType': 'NEW',
+    'status': approved ? 'ACTIVE' : 'PENDING_APPROVAL',
+    'version': 0,
+    'requesterName': 'Requester',
+    'approverName': 'Approver',
+    'createdAt': [2026, 12, 19, 19, 51],
+    if (approved) 'decidedAt': [2026, 12, 19, 19, 53],
+    'canApprove': !approved,
+    'preview': {
+      'definition': {
+        'templateName': surcharge ? 'Contribution' : 'Support',
+        'adjustmentType': surcharge ? 'SURCHARGE' : 'DISCOUNT',
+        'targetLabel': 'Primary 1',
+        'feeScope': 'SELECTED_FEE_ITEMS',
+        'feeNames': ['Tuition'],
+        'valueType': surcharge ? 'FIXED_AMOUNT' : 'PERCENTAGE',
+        'value': surcharge ? 40 : 50,
+        'reason': 'Financial support',
+      },
+      'eligibleStudents': 1,
+      'skippedStudents': 1,
+      'totalEligibleFees': 60,
+      'proposedDiscount': adjustment,
+      'discountChange': adjustment,
+      'students': [
+        {
+          'customStudentId': 'STU-1',
+          'studentName': 'Eligible Candidate',
+          'sectionName': 'Section 1',
+          'eligible': true,
+          'reason': 'Eligible',
+          'eligibleAmount': 60,
+          'proposedDiscount': adjustment,
+          'previousPayable': 60,
+          'proposedPayable': surcharge ? 100 : 30,
+        },
+        {
+          'customStudentId': 'STU-2',
+          'studentName': 'Skipped Candidate',
+          'sectionName': 'Section 2',
+          'eligible': false,
+          'reason': 'Selected fee has not been assessed',
+        },
+      ],
+    },
+  };
 }
 
 ApprovalItem _recordChange({
@@ -1415,13 +2370,13 @@ ApprovalItem _expenseReversalApproval() => ApprovalItem.fromJson({
             {'label': 'Recorded amount', 'value': 'GH₵ 500.00'},
             {'label': 'Amount to reverse', 'value': 'GH₵ 500.00'},
             {'label': 'Funding source', 'value': 'Float - Cash'},
-            {'label': 'Payment channel', 'value': 'Cash'},
+            {'label': 'Payment channel', 'value': 'FLOAT_CASH'},
             {'label': 'Payee', 'value': 'Mr. Tech'},
             {'label': 'Receipt', 'value': 'RCT-1002'},
             {'label': 'Reason type', 'value': 'Recording error'},
             {
               'label': 'Financial effect',
-              'value': 'Return GH₵ 500.00 to the Cash petty-cash pocket.',
+              'value': 'GH₵ 500.00 will return to the CASH pocket.',
             },
             {'label': 'Requester', 'value': 'Kofi Nketia'},
             {'label': 'Approver', 'value': 'Adjoa Mensah'},
@@ -1480,6 +2435,7 @@ ApprovalItem _stockHandover({bool requester = false}) => ApprovalItem.fromJson({
   'approverName': 'Adjoa Mensah',
   'requesterNote': 'Count before confirming',
   'stateToken': 'stock-handover:0',
+  'stockHandoverQuantity': 6,
   'canApprove': !requester,
   'canReject': !requester,
   'canWithdraw': requester,
@@ -1547,20 +2503,31 @@ ApprovalItem _reconciliation({required String status}) =>
 
 ApprovalItem _itemExemption({
   required bool requester,
+  bool quantityChange = false,
 }) => ApprovalItem.fromJson({
-  'key': 'STUDENT_ITEM_EXEMPTION:91',
-  'type': 'STUDENT_ITEM_EXEMPTION',
+  'key': quantityChange
+      ? 'STUDENT_ITEM_QUANTITY_ADJUSTMENT:91'
+      : 'STUDENT_ITEM_EXEMPTION:91',
+  'type': quantityChange
+      ? 'STUDENT_ITEM_QUANTITY_ADJUSTMENT'
+      : 'STUDENT_ITEM_EXEMPTION',
   'entityId': 91,
   'category': 'Items & supplies',
-  'title': 'Item exemption · Ama Mensah',
-  'subtitle': 'Exercise books · 5 books',
+  'title': quantityChange
+      ? 'Item quantity adjustment · Ama Mensah'
+      : 'Item exemption · Ama Mensah',
+  'subtitle': quantityChange
+      ? 'Exercise books · 5 books → 3 books'
+      : 'Exercise books · 5 books',
   'status': 'PENDING_APPROVAL',
   'requesterName': 'Nana Boateng',
   'approverName': 'Adjoa Mensah',
   'requesterNote': 'Medical accommodation',
   'detailSections': [
     {
-      'title': 'Student item exemption',
+      'title': quantityChange
+          ? 'Student item quantity adjustment'
+          : 'Student item exemption',
       'entries': [
         {
           // The backend provides named fields, not an entry title or subtitle.
@@ -1579,8 +2546,12 @@ ApprovalItem _itemExemption({
             },
             {'label': 'Already received', 'value': '1 books'},
             {
-              'label': 'Requested change',
-              'value': 'Exempt the student from the remaining quantity',
+              'label': quantityChange
+                  ? 'Proposed quantity'
+                  : 'Requested change',
+              'value': quantityChange
+                  ? '3 books'
+                  : 'Exempt the student from the remaining quantity',
             },
             {'label': 'Reason', 'value': 'Medical accommodation'},
           ],
@@ -1817,9 +2788,12 @@ ApprovalItem _scoreCorrection({
 );
 
 class _SingleApprovalApiClient extends ApprovalApiClient {
-  _SingleApprovalApiClient(ApprovalItem item, {this.asRequester = false})
-    : _item = item,
-      super(accessToken: 'test');
+  _SingleApprovalApiClient(
+    ApprovalItem item, {
+    this.asRequester = false,
+    super.client,
+  }) : _item = item,
+       super(accessToken: 'test');
   ApprovalItem _item;
   ApprovalItem get item => _item;
   final bool asRequester;
@@ -1829,6 +2803,8 @@ class _SingleApprovalApiClient extends ApprovalApiClient {
   String? lastAction;
   String? lastReason;
   bool? lastItemsStillInIssuerCustody;
+  int? lastReceivedQuantity;
+  bool? lastItemsInRecipientPossession;
 
   @override
   Future<ApprovalInbox> getInbox(String schoolId) async => ApprovalInbox(
@@ -1838,18 +2814,38 @@ class _SingleApprovalApiClient extends ApprovalApiClient {
     myRequests: asRequester ? [item] : const [],
   );
 
+  final historyTerms = <String>[];
+
+  @override
+  Future<ApprovalHistory> getHistory(
+    String schoolId, {
+    required String term,
+  }) async {
+    historyTerms.add(term);
+    return ApprovalHistory(
+      items: item.pending ? [] : [item],
+      currentTermId: '21',
+      terms: const {'21': 'First Term · 2026-2027'},
+    );
+  }
+
   @override
   Future<ApprovalInbox> performAction({
     required String schoolId,
     required ApprovalItem item,
     required String action,
     String reason = '',
+    int? approverId,
     bool itemsStillInIssuerCustody = false,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
   }) async {
     actions++;
     lastAction = action;
     lastReason = reason;
     lastItemsStillInIssuerCustody = itemsStillInIssuerCustody;
+    lastReceivedQuantity = receivedQuantity;
+    lastItemsInRecipientPossession = itemsInRecipientPossession;
     if ((item.type == 'REPORT_SCORE_CORRECTION' ||
             item.type == 'REPORT_CORRECTION') &&
         action == 'APPROVE') {
@@ -1990,7 +2986,10 @@ class _FakeApprovalApiClient extends ApprovalApiClient {
     required ApprovalItem item,
     required String action,
     String reason = '',
+    int? approverId,
     bool itemsStillInIssuerCustody = false,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
   }) async {
     lastAction = action;
     if (action == 'APPROVE') approved = true;
@@ -2012,7 +3011,7 @@ class _ManyApprovalsApiClient extends ApprovalApiClient {
         category: number.isEven ? 'Fees' : 'Items & supplies',
         title: 'Approval ${number.toString().padLeft(2, '0')}',
         subtitle: 'Reference TEST-$number',
-        status: number.isEven ? 'PENDING_APPROVAL' : 'CHANGES_REQUESTED',
+        status: number.isEven ? 'PENDING_APPROVAL' : 'PENDING_REVIEW',
         requesterName: 'Requester ${number.toString().padLeft(2, '0')}',
         approverName: 'Adjoa Mensah',
         reason: '',
@@ -2032,6 +3031,52 @@ class _ManyApprovalsApiClient extends ApprovalApiClient {
   }
 }
 
+class _DelayedApprovalRefreshApiClient extends _SingleApprovalApiClient {
+  _DelayedApprovalRefreshApiClient(super.item, {super.asRequester});
+  int inboxLoads = 0;
+  Completer<void>? refreshGate;
+  bool rejectStaleHandover = false;
+  String? attemptedStateToken;
+
+  @override
+  Future<ApprovalInbox> getInbox(String schoolId) async {
+    inboxLoads++;
+    final gate = refreshGate;
+    if (gate != null) await gate.future;
+    return super.getInbox(schoolId);
+  }
+
+  @override
+  Future<ApprovalInbox> performAction({
+    required String schoolId,
+    required ApprovalItem item,
+    required String action,
+    String reason = '',
+    int? approverId,
+    bool itemsStillInIssuerCustody = false,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
+  }) async {
+    attemptedStateToken = item.stateToken;
+    if (rejectStaleHandover) {
+      throw const ApprovalApiException(
+        'This stock handover changed after you opened it.',
+        409,
+      );
+    }
+    return super.performAction(
+      schoolId: schoolId,
+      item: item,
+      action: action,
+      reason: reason,
+      approverId: approverId,
+      itemsStillInIssuerCustody: itemsStillInIssuerCustody,
+      receivedQuantity: receivedQuantity,
+      itemsInRecipientPossession: itemsInRecipientPossession,
+    );
+  }
+}
+
 class _ConflictApprovalApiClient extends _FakeApprovalApiClient {
   var inboxLoads = 0;
 
@@ -2047,7 +3092,10 @@ class _ConflictApprovalApiClient extends _FakeApprovalApiClient {
     required ApprovalItem item,
     required String action,
     String reason = '',
+    int? approverId,
     bool itemsStillInIssuerCustody = false,
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
   }) async {
     throw const ApprovalApiException(
       'This request has already been approved.',

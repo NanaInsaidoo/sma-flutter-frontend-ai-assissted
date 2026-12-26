@@ -103,6 +103,7 @@ void main() {
         month: DateTime(2028, 2),
         staffId: 7,
         status: 'APPROVED',
+        periodStatus: 'UPCOMING',
       );
       expect(result['items'], hasLength(105));
       expect(queries, hasLength(2));
@@ -111,6 +112,7 @@ void main() {
         expect(q['to'], '2028-02-29');
         expect(q['staffUserId'], '7');
         expect(q['status'], 'APPROVED');
+        expect(q['periodStatus'], 'UPCOMING');
         expect(q['size'], '100');
         expect(q['sortBy'], 'id');
         expect(q['direction'], 'asc');

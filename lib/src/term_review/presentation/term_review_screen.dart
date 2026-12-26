@@ -378,15 +378,11 @@ class _TermReviewScreenState extends State<TermReviewScreen> {
   );
 
   Future<void> _open(StaffReview summary) async {
-    final current = await widget.repository.getReview(
-      widget.schoolId,
-      summary.staffId,
-    );
-    if (!mounted) return;
+    // The dashboard contains the complete review, including saved draft answers.
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => _ReviewForm(
-          review: current,
+          review: summary,
           schoolId: widget.schoolId,
           repository: widget.repository,
           reviewerUserId: widget.reviewerUserId,

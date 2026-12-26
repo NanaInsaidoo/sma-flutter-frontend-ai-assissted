@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import '../../attendance/presentation/attendance_change_history_dialog.dart';
+import '../../attendance/presentation/attendance_reason_dialog.dart';
+import '../../attendance/presentation/late_minutes_dialog.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
 import '../domain/staff_attendance_models.dart';
@@ -22,11 +25,38 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
   DateTime _date = DateTime.now();
   StaffAttendanceContext? _term;
   List<StaffAttendanceEntry> _entries = const [];
+  List<StaffAttendanceEntry> _originalEntries = const [];
   bool _loading = false, _saving = false, _submitted = false;
+  bool _editingSubmitted = false;
   bool _showRegister = false;
   String? _error;
   int get _marked =>
       _entries.where((e) => e.mark != StaffAttendanceMark.unmarked).length;
+  bool get _canEdit => !_saving && (!_submitted || _editingSubmitted);
+  bool get _readOnly => _submitted && !_editingSubmitted;
+
+  Set<String> get _changedStaffIds {
+    final originals = {
+      for (final entry in _originalEntries) entry.person.id: entry,
+    };
+    final changed = <String>{};
+    for (final entry in _entries) {
+      final original = originals[entry.person.id];
+      if (original == null ||
+          entry.registerStatus != 'SUBMITTED' ||
+          entry.mark != original.mark ||
+          entry.timeIn != original.timeIn ||
+          entry.minutesLate != original.minutesLate ||
+          entry.excused != original.excused ||
+          entry.absenceReason != original.absenceReason ||
+          entry.note.trim() != original.note.trim()) {
+        changed.add(entry.person.id);
+      }
+    }
+    return changed;
+  }
+
+  bool get _hasChanges => _changedStaffIds.isNotEmpty;
 
   @override
   void initState() {
@@ -56,34 +86,56 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
         date: _date,
         people: people,
       );
-      final entries = loadedEntries
-          .map(
-            (entry) =>
-                entry.approvedLeaveEndDate != null &&
-                    entry.mark == StaffAttendanceMark.unmarked
-                ? entry.copyWith(
-                    mark: StaffAttendanceMark.absent,
-                    excused: true,
-                    absenceReason: 'Approved leave',
-                  )
-                : entry,
-          )
-          .toList();
+      final submitted = loadedEntries.any(
+        (entry) => entry.registerStatus == 'SUBMITTED',
+      );
+      final entries = submitted
+          ? loadedEntries
+          : _withApprovedLeaveMarks(loadedEntries);
       if (!mounted) return;
-      final markedEntries = entries
-          .where((entry) => entry.mark != StaffAttendanceMark.unmarked)
-          .toList();
       setState(() {
         _entries = entries;
-        _submitted =
-            markedEntries.isNotEmpty &&
-            markedEntries.every((entry) => entry.registerStatus == 'SUBMITTED');
+        _originalEntries = List.of(entries);
+        _submitted = submitted;
+        _editingSubmitted = false;
       });
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  List<StaffAttendanceEntry> _withApprovedLeaveMarks(
+    List<StaffAttendanceEntry> entries,
+  ) => entries
+      .map(
+        (entry) =>
+            entry.approvedLeaveEndDate != null &&
+                entry.mark == StaffAttendanceMark.unmarked
+            ? entry.copyWith(
+                mark: StaffAttendanceMark.absent,
+                excused: true,
+                absenceReason: 'Approved leave',
+              )
+            : entry,
+      )
+      .toList();
+
+  void _startEdit() {
+    if (!_readOnly || _saving) return;
+    setState(() {
+      _editingSubmitted = true;
+      _entries = _withApprovedLeaveMarks(_originalEntries);
+    });
+  }
+
+  void _cancelEdit() {
+    if (_saving) return;
+    setState(() {
+      _entries = List.of(_originalEntries);
+      _editingSubmitted = false;
+    });
   }
 
   @override
@@ -124,7 +176,7 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       TextButton.icon(
-        onPressed: () => setState(() => _showRegister = false),
+        onPressed: _saving ? null : () => setState(() => _showRegister = false),
         icon: const Icon(Icons.arrow_back),
         label: const Text('Back to attendance registers'),
       ),
@@ -149,14 +201,14 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Mark the daily register for every active staff member. ${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''}',
+                  '${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''}',
                   style: const TextStyle(color: AppColors.muted),
                 ),
               ],
             ),
           ),
           OutlinedButton.icon(
-            onPressed: _pickDate,
+            onPressed: _saving ? null : _pickDate,
             icon: const Icon(Icons.calendar_today_outlined, size: 18),
             label: Text(_formatDate(_date)),
           ),
@@ -448,37 +500,56 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
       borderRadius: BorderRadius.circular(18),
     ),
     child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
           padding: const EdgeInsets.all(18),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 6,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Daily register · $_marked of ${_entries.length} marked',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                      ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Daily register · $_marked of ${_entries.length} marked',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
                     ),
-                    Text(
-                      _submitted
-                          ? 'Submitted — changes require a correction reason'
-                          : 'Save as draft or complete every row and submit',
-                      style: TextStyle(
-                        color: _submitted ? AppColors.amber : AppColors.muted,
-                      ),
+                  ),
+                  Text(
+                    _submitted
+                        ? _editingSubmitted
+                              ? 'A reason is required to save changes.'
+                              : 'Submitted · Read-only'
+                        : 'Save as draft or complete every row and submit',
+                    style: TextStyle(
+                      color: _editingSubmitted
+                          ? AppColors.amber
+                          : AppColors.muted,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              TextButton.icon(
-                onPressed: _markAllPresent,
-                icon: const Icon(Icons.done_all),
-                label: const Text('Mark all present'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  if (_submitted)
+                    TextButton.icon(
+                      onPressed: _saving ? null : _openChangeHistory,
+                      icon: const Icon(Icons.history, size: 18),
+                      label: const Text('Change history'),
+                    ),
+                  if (!_readOnly)
+                    TextButton.icon(
+                      onPressed: _canEdit ? _markAllPresent : null,
+                      icon: const Icon(Icons.done_all),
+                      label: const Text('Mark all present'),
+                    ),
+                ],
               ),
             ],
           ),
@@ -496,6 +567,19 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
       ],
     ),
   );
+
+  void _openChangeHistory() {
+    final date = _date;
+    showAttendanceChangeHistory(
+      context: context,
+      registerName: 'Staff attendance',
+      date: date,
+      loadHistory: () => widget.repository.getChangeHistory(
+        schoolId: widget.schoolId,
+        date: date,
+      ),
+    );
+  }
 
   Widget _staffRow(int index, StaffAttendanceEntry entry) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
@@ -551,9 +635,14 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                  if (entry.mark == StaffAttendanceMark.late)
+                  if (entry.mark == StaffAttendanceMark.late &&
+                      (entry.minutesLate != null || entry.timeIn != null))
                     Text(
-                      'Arrival ${entry.timeIn}',
+                      [
+                        if (entry.minutesLate != null)
+                          '${entry.minutesLate} min late',
+                        if (entry.timeIn != null) 'Arrival ${entry.timeIn}',
+                      ].join(' · '),
                       style: const TextStyle(
                         color: AppColors.amber,
                         fontSize: 12,
@@ -574,17 +663,19 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
             ),
           ],
         );
-        final controls = Wrap(
-          spacing: 7,
-          children: [
-            for (final item in [
-              (StaffAttendanceMark.present, 'Present', AppColors.green),
-              (StaffAttendanceMark.late, 'Late', AppColors.amber),
-              (StaffAttendanceMark.absent, 'Absent', AppColors.red),
-            ])
-              _markButton(index, entry, item.$1, item.$2, item.$3),
-          ],
-        );
+        final controls = _readOnly
+            ? _attendanceStatus(entry.mark)
+            : Wrap(
+                spacing: 7,
+                children: [
+                  for (final item in [
+                    (StaffAttendanceMark.present, 'Present', AppColors.green),
+                    (StaffAttendanceMark.late, 'Late', AppColors.amber),
+                    (StaffAttendanceMark.absent, 'Absent', AppColors.red),
+                  ])
+                    _markButton(index, entry, item.$1, item.$2, item.$3),
+                ],
+              );
         return box.maxWidth < 720
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -600,6 +691,26 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
     ),
   );
 
+  Widget _attendanceStatus(StaffAttendanceMark mark) {
+    final (label, color) = switch (mark) {
+      StaffAttendanceMark.present => ('Present', AppColors.green),
+      StaffAttendanceMark.late => ('Late', AppColors.amber),
+      StaffAttendanceMark.absent => ('Absent', AppColors.red),
+      StaffAttendanceMark.unmarked => ('Not marked', AppColors.muted),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .1),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(color: color, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+
   Widget _markButton(
     int index,
     StaffAttendanceEntry entry,
@@ -610,8 +721,9 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
     final selected = entry.mark == mark;
     return OutlinedButton(
       onPressed:
-          entry.approvedLeaveEndDate != null &&
-              mark != StaffAttendanceMark.absent
+          !_canEdit ||
+              (entry.approvedLeaveEndDate != null &&
+                  mark != StaffAttendanceMark.absent)
           ? null
           : () => _selectMark(index, mark),
       style: OutlinedButton.styleFrom(
@@ -623,51 +735,95 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
     );
   }
 
-  Widget _actions() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: AppColors.border)),
-    ),
-    child: Row(
+  Widget _actions() {
+    final complete = _entries.isNotEmpty && _marked == _entries.length;
+    final canSave = _canEdit && complete && (!_submitted || _hasChanges);
+    final status = Text(
+      _submitted && !_hasChanges
+          ? 'Make a change before saving.'
+          : '${_entries.length - _marked} not marked',
+      style: TextStyle(
+        color: complete ? AppColors.green : AppColors.amber,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+    final buttons = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 12,
+      runSpacing: 8,
       children: [
-        Expanded(
-          child: Text(
-            '${_entries.length - _marked} not marked',
-            style: TextStyle(
-              color: _marked == _entries.length
-                  ? AppColors.green
-                  : AppColors.amber,
-              fontWeight: FontWeight.w700,
+        if (_readOnly)
+          FilledButton.icon(
+            key: const ValueKey('edit-staff-attendance'),
+            onPressed: _entries.isEmpty ? null : _startEdit,
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Edit attendance'),
+          )
+        else ...[
+          if (_submitted)
+            OutlinedButton(
+              key: const ValueKey('cancel-staff-attendance-edit'),
+              onPressed: _saving ? null : _cancelEdit,
+              child: const Text('Cancel edit'),
+            )
+          else
+            OutlinedButton(
+              key: const ValueKey('save-staff-attendance-draft'),
+              onPressed: _canEdit && _entries.isNotEmpty
+                  ? () => _save(false)
+                  : null,
+              child: const Text('Save draft'),
             ),
+          FilledButton.icon(
+            key: const ValueKey('submit-staff-attendance'),
+            onPressed: canSave ? () => _save(true) : null,
+            icon: _saving
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(_submitted ? Icons.save_outlined : Icons.send_outlined),
+            label: Text(_submitted ? 'Save changes' : 'Submit register'),
           ),
-        ),
-        OutlinedButton(
-          key: const ValueKey('save-staff-attendance-draft'),
-          onPressed: _saving ? null : () => _save(false),
-          child: const Text('Save draft'),
-        ),
-        const SizedBox(width: 12),
-        FilledButton.icon(
-          key: const ValueKey('submit-staff-attendance'),
-          onPressed: _saving ? null : () => _save(true),
-          icon: _saving
-              ? const SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Icon(Icons.send_outlined),
-          label: Text(_submitted ? 'Submit correction' : 'Submit register'),
-        ),
+        ],
       ],
-    ),
-  );
+    );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: AppColors.border)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (_readOnly) {
+            return Align(alignment: Alignment.centerRight, child: buttons);
+          }
+          if (constraints.maxWidth < 580) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [status, const SizedBox(height: 10), buttons],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: status),
+              buttons,
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   Future<void> _selectMark(int index, StaffAttendanceMark mark) async {
+    if (!_canEdit) return;
     var entry = _entries[index];
+    if (entry.approvedLeaveEndDate != null &&
+        mark != StaffAttendanceMark.absent) {
+      return;
+    }
     if (mark == StaffAttendanceMark.absent) {
       final result = await _absenceDialog(entry);
       if (result == null) return;
@@ -684,6 +840,7 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
         clearAbsenceReason: true,
       );
     }
+    if (!mounted || !_canEdit) return;
     setState(() {
       final next = [..._entries];
       next[index] = entry;
@@ -698,6 +855,18 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
     String? reason = entry.approvedLeaveEndDate != null
         ? 'Approved leave'
         : entry.absenceReason;
+    if (reason?.trim().isEmpty == true) reason = null;
+    final reasons = [
+      'Approved leave',
+      'Sick',
+      'Official duty / training',
+      'Emergency',
+      'Other',
+    ];
+    final existingReason = reason;
+    if (existingReason != null && !reasons.contains(existingReason)) {
+      reasons.add(existingReason);
+    }
     final note = TextEditingController(text: entry.note);
     return showDialog<StaffAttendanceEntry>(
       context: context,
@@ -722,7 +891,8 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
                   ],
                   selected: excused == null ? {} : {excused!},
                   emptySelectionAllowed: true,
-                  onSelectionChanged: (v) => setLocal(() => excused = v.first),
+                  onSelectionChanged: (v) =>
+                      setLocal(() => excused = v.firstOrNull),
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
@@ -731,18 +901,9 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
                     labelText: 'Reason',
                     border: OutlineInputBorder(),
                   ),
-                  items:
-                      [
-                            'Approved leave',
-                            'Sick',
-                            'Official duty / training',
-                            'Emergency',
-                            'Other',
-                          ]
-                          .map(
-                            (v) => DropdownMenuItem(value: v, child: Text(v)),
-                          )
-                          .toList(),
+                  items: reasons
+                      .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                      .toList(),
                   onChanged: (v) => setLocal(() => reason = v),
                 ),
                 const SizedBox(height: 12),
@@ -784,106 +945,25 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
   }
 
   Future<StaffAttendanceEntry?> _lateDialog(StaffAttendanceEntry entry) async {
-    final now = TimeOfDay.now();
-    final initialTime =
-        entry.timeIn ??
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final arrivalTime = TextEditingController(text: initialTime)
-      ..selection = TextSelection(
-        baseOffset: 0,
-        extentOffset: initialTime.length,
-      );
-    final note = TextEditingController(text: entry.note);
-    String? timeError;
-    final result = await showDialog<StaffAttendanceEntry>(
+    final minutes = await showDialog<int>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('Late arrival'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  key: const ValueKey('late-arrival-time'),
-                  controller: arrivalTime,
-                  autofocus: true,
-                  keyboardType: TextInputType.datetime,
-                  textInputAction: TextInputAction.next,
-                  decoration: InputDecoration(
-                    labelText: 'Arrival time',
-                    hintText: 'HH:mm',
-                    helperText:
-                        'Enter the actual arrival time, for example 08:25.',
-                    errorText: timeError,
-                    border: const OutlineInputBorder(),
-                    prefixIcon: const Icon(Icons.schedule),
-                  ),
-                  onChanged: (_) {
-                    if (timeError != null) {
-                      setLocal(() => timeError = null);
-                    }
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: note,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Note (optional)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final value = arrivalTime.text.trim();
-                final match = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(value);
-                final hour = match == null
-                    ? null
-                    : int.tryParse(match.group(1)!);
-                final minute = match == null
-                    ? null
-                    : int.tryParse(match.group(2)!);
-                if (hour == null ||
-                    minute == null ||
-                    hour > 23 ||
-                    minute > 59) {
-                  setLocal(
-                    () => timeError = 'Enter a valid time in HH:mm format.',
-                  );
-                  return;
-                }
-                Navigator.pop(
-                  context,
-                  entry.copyWith(
-                    mark: StaffAttendanceMark.late,
-                    timeIn:
-                        '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}',
-                    note: note.text,
-                    clearExcused: true,
-                    clearAbsenceReason: true,
-                  ),
-                );
-              },
-              child: const Text('Apply'),
-            ),
-          ],
-        ),
+      builder: (_) => LateMinutesDialog(
+        title: 'How late was the staff member?',
+        initialMinutes: entry.minutesLate ?? 0,
       ),
     );
-    return result;
+    if (minutes == null) return null;
+    return entry.copyWith(
+      mark: StaffAttendanceMark.late,
+      minutesLate: minutes,
+      clearTimeIn: entry.minutesLate != minutes,
+      clearExcused: true,
+      clearAbsenceReason: true,
+    );
   }
 
   Future<void> _save(bool submit) async {
+    if (!_canEdit || (_submitted && (!submit || !_hasChanges))) return;
     if (submit && _marked != _entries.length) {
       _message(
         '${_entries.length - _marked} staff members are not marked.',
@@ -891,10 +971,11 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
       );
       return;
     }
+    final correcting = _submitted;
     String? correction;
-    if (_submitted) {
+    if (correcting) {
       correction = await _correctionDialog();
-      if (correction == null) return;
+      if (correction == null || !mounted || !_canEdit) return;
     }
     setState(() => _saving = true);
     try {
@@ -905,49 +986,41 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
         entries: _entries,
         submit: submit,
         correctionReason: correction,
+        staffIdsToSave: correcting ? _changedStaffIds : null,
       );
       if (!mounted) return;
       setState(() {
         _entries = saved;
-        _submitted = submit || _submitted;
+        _originalEntries = List.of(saved);
+        _submitted = submit || correcting;
+        _editingSubmitted = false;
       });
-      _message(submit ? 'Staff attendance submitted.' : 'Draft saved.');
+      _message(
+        correcting
+            ? 'Staff attendance updated.'
+            : submit
+            ? 'Staff attendance submitted.'
+            : 'Draft saved.',
+      );
     } catch (e) {
-      _message(e.toString(), error: true);
+      if (mounted) _message(e.toString(), error: true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<String?> _correctionDialog() {
-    final text = TextEditingController();
     return showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reason for correction'),
-        content: TextField(
-          controller: text,
-          maxLines: 3,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Explain why the submitted register is changing',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (text.text.trim().isNotEmpty) {
-                Navigator.pop(context, text.text.trim());
-              }
-            },
-            child: const Text('Save correction'),
-          ),
-        ],
+      builder: (_) => const AttendanceReasonDialog(
+        icon: Icons.edit_note_rounded,
+        iconColor: AppColors.amber,
+        title: 'Reason for attendance change',
+        fieldKey: ValueKey('staff-attendance-change-reason'),
+        confirmKey: ValueKey('confirm-staff-attendance-change-reason'),
+        label: 'What changed and why?',
+        helper: 'The reason will be kept in the attendance correction history.',
+        actionLabel: 'Save changes',
       ),
     );
   }
@@ -959,26 +1032,30 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
-    if (value != null) {
+    if (value != null && mounted && !_saving) {
       setState(() => _date = value);
       await _load();
     }
   }
 
-  void _markAllPresent() => setState(
-    () => _entries = _entries
-        .map(
-          (e) => e.approvedLeaveEndDate != null
-              ? e
-              : e.copyWith(
-                  mark: StaffAttendanceMark.present,
-                  clearTimeIn: true,
-                  clearExcused: true,
-                  clearAbsenceReason: true,
-                ),
-        )
-        .toList(),
-  );
+  void _markAllPresent() {
+    if (!_canEdit) return;
+    setState(
+      () => _entries = _entries
+          .map(
+            (e) => e.approvedLeaveEndDate != null
+                ? e
+                : e.copyWith(
+                    mark: StaffAttendanceMark.present,
+                    clearTimeIn: true,
+                    clearExcused: true,
+                    clearAbsenceReason: true,
+                  ),
+          )
+          .toList(),
+    );
+  }
+
   int _count(StaffAttendanceMark mark) =>
       _entries.where((e) => e.mark == mark).length;
   Widget _errorPanel() => Center(

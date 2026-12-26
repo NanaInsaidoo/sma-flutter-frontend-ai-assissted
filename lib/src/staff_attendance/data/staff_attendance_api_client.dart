@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../../attendance/domain/attendance_change_history.dart';
 import '../../config/api_config.dart';
 import '../../staff/data/staff_api_client.dart';
 import '../domain/staff_attendance_models.dart';
@@ -157,6 +158,7 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
           approvedLeaveEndDate: leaveDates[person.id],
         );
       }
+      final lateness = record['lateness'];
       return StaffAttendanceEntry(
         id: _int(record['id']),
         person: person,
@@ -166,13 +168,31 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
           orElse: () => StaffAttendanceMark.unmarked,
         ),
         timeIn: record['timeIn']?.toString(),
+        minutesLate: lateness is Map ? _int(lateness['minutesLate']) : null,
         excused: record['excused'] as bool?,
         absenceReason: record['absenceReason']?.toString(),
         note: record['note']?.toString() ?? '',
-        registerStatus: record['registerStatus']?.toString() ?? 'DRAFT',
+        registerStatus: record['submittedAt'] != null
+            ? 'SUBMITTED'
+            : record['registerStatus']?.toString() ?? 'DRAFT',
         approvedLeaveEndDate: leaveDates[person.id],
       );
     }).toList();
+  }
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> getChangeHistory({
+    required String schoolId,
+    required DateTime date,
+  }) async {
+    final response = await _send(
+      'GET',
+      '/api/v2/staff-attendance/school/$schoolId/date/${_date(date)}/history',
+    );
+    return _list(response)
+        .whereType<Map<String, dynamic>>()
+        .map(AttendanceChangeHistoryEntry.fromJson)
+        .toList();
   }
 
   @override
@@ -183,9 +203,15 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
     required List<StaffAttendanceEntry> entries,
     required bool submit,
     String? correctionReason,
+    Set<String>? staffIdsToSave,
   }) async {
     final body = entries
-        .where((entry) => entry.mark != StaffAttendanceMark.unmarked)
+        .where(
+          (entry) =>
+              entry.mark != StaffAttendanceMark.unmarked &&
+              (staffIdsToSave == null ||
+                  staffIdsToSave.contains(entry.person.id)),
+        )
         .map(
           (entry) => {
             'staffId': entry.person.id,
@@ -197,6 +223,11 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
             'timeIn': entry.mark == StaffAttendanceMark.late
                 ? entry.timeIn
                 : null,
+            if (entry.mark == StaffAttendanceMark.late &&
+                entry.timeIn == null &&
+                entry.minutesLate != null &&
+                entry.minutesLate! > 0)
+              'lateness': {'late': true, 'minutesLate': entry.minutesLate},
             'excused': entry.mark == StaffAttendanceMark.absent
                 ? entry.excused
                 : null,

@@ -276,8 +276,8 @@ class ApiDashboardRepository implements DashboardRepository {
           collected: feeOverview.totalCollected,
           outstanding: feeOverview.outstanding,
           waivers: activeWaivers
-              .where((item) => item.status == 'ACTIVE')
-              .fold(0, (sum, item) => sum + item.waivedAmount),
+              .where((item) => item.status == 'ACTIVE' && !item.isSurcharge)
+              .fold(0, (sum, item) => sum + item.adjustmentAmount),
         ),
       );
     } on DashboardApiException {
