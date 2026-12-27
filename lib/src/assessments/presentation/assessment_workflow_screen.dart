@@ -2005,6 +2005,9 @@ class _CompleteAssessmentWorkflowState
           setup: setup,
           streamId: stream.id,
           subjectId: subjectId,
+          onReviewClass: _teacherViewer
+              ? (selected) => _openTermEvaluations(stream: selected)
+              : null,
         ),
       ),
     );
@@ -2621,7 +2624,7 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
-  Future<void> _openTermEvaluations() async {
+  Future<void> _openTermEvaluations({AssessmentStreamOption? stream}) async {
     try {
       final setup = await _assessmentFormSetup;
       if (!mounted) return;
@@ -2634,6 +2637,8 @@ class _CompleteAssessmentWorkflowState
             viewerName: widget.viewerName,
             viewerRole: widget.viewerRole,
             setup: setup,
+            initialStreamId: stream?.id,
+            initialStreamName: stream?.label,
           ),
         ),
       );

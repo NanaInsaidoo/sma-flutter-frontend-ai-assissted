@@ -9,13 +9,17 @@ class FakeKgApi extends AssessmentApiClient {
     this.closed = false,
     this.fail = false,
     this.early = false,
+    this.twoSubjects = false,
   }) : super(accessToken: 'test');
   final bool locked;
   final bool closed;
   final bool fail;
   final bool early;
+  final bool twoSubjects;
+  int? savedSubject;
   String? lastReason;
   List<Map<String, dynamic>> saved = [];
+  final otherRows = <Map<String, dynamic>>[];
   Map<String, dynamic> row = {
     'studentId': 'STU-1',
     'studentName': 'Ama Test',
@@ -42,8 +46,15 @@ class FakeKgApi extends AssessmentApiClient {
             displayOrder: 1,
           ),
         ],
-        subjects: const [
-          AssessmentSubjectOption(
+        subjects: [
+          if (twoSubjects)
+            const AssessmentSubjectOption(
+              id: 8,
+              gradeLevelId: 1,
+              name: 'Literacy',
+              availableStreamIds: {5},
+            ),
+          const AssessmentSubjectOption(
             id: 7,
             gradeLevelId: 1,
             name: 'Mathematics',
@@ -86,7 +97,8 @@ class FakeKgApi extends AssessmentApiClient {
     required int term,
     required int academicYearId,
   }) async => [
-    {...row, 'reportGenerated': locked},
+    {...row, 'reportGenerated': locked, if (subjectId == 8) 'rating': 'S'},
+    ...otherRows,
   ];
   @override
   Future<void> saveKgObservations({
@@ -101,7 +113,7 @@ class FakeKgApi extends AssessmentApiClient {
     lastReason = vacationOverrideReason;
     expect(schoolId, 'SCH');
     expect(streamId, 5);
-    expect(subjectId, 7);
+    savedSubject = subjectId;
     expect(term, 1);
     expect(academicYearId, 2);
     if (fail) {
@@ -110,25 +122,45 @@ class FakeKgApi extends AssessmentApiClient {
       );
     }
     saved = entries;
-    row = {...row, ...entries.single};
+    if (subjectId == 7) row = {...row, ...entries.single};
   }
 }
 
 void main() {
-  Future<void> start(WidgetTester tester, FakeKgApi api) async {
+  Future<void> start(
+    WidgetTester tester,
+    FakeKgApi api, {
+    ValueChanged<AssessmentStreamOption>? onReviewClass,
+  }) async {
     tester.view.physicalSize = const Size(1100, 1300);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
-        home: KgObservationScreen(api: api, schoolId: 'SCH'),
+        home: KgObservationScreen(
+          api: api,
+          schoolId: 'SCH',
+          onReviewClass: onReviewClass,
+        ),
       ),
     );
     await tester.pumpAndSettle();
   }
 
+  Future<void> open(
+    WidgetTester tester, {
+    String pupil = 'STU-1',
+    int subject = 7,
+  }) async {
+    final cell = find.byKey(ValueKey('kg-cell-$pupil-$subject'));
+    await tester.ensureVisible(cell);
+    await tester.tap(cell);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> edit(WidgetTester tester) async {
+    await open(tester);
     await tester.tap(find.byKey(const ValueKey('kg-rating-STU-1')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Gold').last);
@@ -139,6 +171,52 @@ void main() {
     );
     await tester.pump();
   }
+
+  testWidgets('phone layout opens a specific pupil and subject', (
+    tester,
+  ) async {
+    final api = FakeKgApi(twoSubjects: true);
+    api.otherRows.add({
+      'studentId': 'STU-2',
+      'studentName': 'Second Child',
+      'rating': 'S',
+      'observation': 'Needs a prompt',
+    });
+    await start(tester, api);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    await open(tester, pupil: 'STU-2', subject: 8);
+    expect(find.text('Second Child · Literacy'), findsOneWidget);
+    expect(find.text('Needs a prompt'), findsOneWidget);
+    expect(find.byKey(const ValueKey('kg-note-STU-1')), findsNothing);
+  });
+
+  testWidgets('only saved ratings count toward class review', (tester) async {
+    final api = FakeKgApi(twoSubjects: true);
+    int? reviewStream;
+    await start(
+      tester,
+      api,
+      onReviewClass: (stream) => reviewStream = stream.id,
+    );
+    final button = find.widgetWithText(FilledButton, 'Submit class for review');
+    expect(find.text('1 of 2'), findsOneWidget);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await edit(tester);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(api.saved, isEmpty);
+    expect(find.text('1 of 2'), findsOneWidget);
+    await edit(tester);
+    await tester.tap(find.text('Save rating'));
+    await tester.pumpAndSettle();
+    expect(api.savedSubject, 7);
+    expect(find.text('2 of 2'), findsOneWidget);
+    expect(find.text('Complete'), findsOneWidget);
+    expect(find.text('Silver'), findsNWidgets(2));
+    await tester.tap(button);
+    expect(reviewStream, 5);
+  });
 
   testWidgets('term review shows the work alongside the final rating', (
     tester,
@@ -154,6 +232,7 @@ void main() {
       {'title': 'Sharing', 'observation': 'Shared independently'},
     ];
     await start(tester, api);
+    await open(tester);
     expect(find.text('Counting'), findsOneWidget);
     expect(find.text('0 / 5'), findsOneWidget);
     expect(find.text('Needed help'), findsOneWidget);
@@ -167,15 +246,16 @@ void main() {
     final api = FakeKgApi();
     await start(tester, api);
     await edit(tester);
-    await tester.ensureVisible(find.text('Save observations'));
-    await tester.tap(find.text('Save observations'));
+    await tester.ensureVisible(find.text('Save rating'));
+    await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
     expect(api.saved.single, {
       'studentId': 'STU-1',
       'rating': 'G',
       'observation': 'Counts objects independently',
     });
-    expect(find.text('KG observations saved.'), findsOneWidget);
+    expect(find.text('Complete'), findsOneWidget);
+    await open(tester);
     expect(find.text('HP'), findsNothing);
     expect(
       tester
@@ -189,6 +269,7 @@ void main() {
     tester,
   ) async {
     await start(tester, FakeKgApi(locked: true));
+    await open(tester);
     expect(
       tester
           .widget<DropdownButtonFormField<String>>(
@@ -207,9 +288,10 @@ void main() {
   testWidgets('closed terms are read only', (tester) async {
     await start(tester, FakeKgApi(closed: true));
     expect(
-      find.text('This term is closed. Observations are read only.'),
+      find.text('This term is closed. Ratings are read only.'),
       findsOneWidget,
     );
+    await open(tester);
     expect(
       tester
           .widget<DropdownButtonFormField<String>>(
@@ -224,8 +306,8 @@ void main() {
   ) async {
     await start(tester, FakeKgApi(fail: true));
     await edit(tester);
-    await tester.ensureVisible(find.text('Save observations'));
-    await tester.tap(find.text('Save observations'));
+    await tester.ensureVisible(find.text('Save rating'));
+    await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
     expect(
       find.text('The term was closed while you were editing.'),
@@ -245,8 +327,8 @@ void main() {
     final api = FakeKgApi(early: true);
     await start(tester, api);
     await edit(tester);
-    await tester.ensureVisible(find.text('Save observations'));
-    await tester.tap(find.text('Save observations'));
+    await tester.ensureVisible(find.text('Save rating'));
+    await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
     expect(api.saved, isEmpty);
     expect(
@@ -259,8 +341,8 @@ void main() {
       find.widgetWithText(TextField, 'Reason for early recording'),
       'A recorded development observation',
     );
-    await tester.ensureVisible(find.text('Save observations'));
-    await tester.tap(find.text('Save observations'));
+    await tester.ensureVisible(find.text('Save rating'));
+    await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
     expect(api.lastReason, 'A recorded development observation');
     expect(api.saved, hasLength(1));

@@ -10,12 +10,14 @@ class KgObservationScreen extends StatefulWidget {
     this.setup,
     this.streamId,
     this.subjectId,
+    this.onReviewClass,
   });
   final AssessmentApiClient api;
   final String schoolId;
   final AssessmentFormSetup? setup;
   final int? streamId;
   final int? subjectId;
+  final ValueChanged<AssessmentStreamOption>? onReviewClass;
 
   @override
   State<KgObservationScreen> createState() => _KgObservationScreenState();
@@ -24,412 +26,806 @@ class KgObservationScreen extends StatefulWidget {
 class _KgObservationScreenState extends State<KgObservationScreen> {
   AssessmentFormSetup? _setup;
   List<Map<String, dynamic>> _options = [];
-  List<Map<String, dynamic>> _rows = [];
-  final _ratings = <String, String?>{};
-  final _notes = <String, TextEditingController>{};
+
+  final _horizontal = ScrollController();
   int? _stream;
-  int? _subject;
   bool _loading = true;
-  bool _saving = false;
   String? _error;
-  final _overrideReason = TextEditingController();
-  bool get _beforeTeaching =>
-      _setup?.teachingStartDate?.isAfter(DateTime.now()) ?? false;
+  String? _earlyReason;
+  List<_Pupil> _pupils = [];
 
   List<AssessmentStreamOption> get _classes => (_setup?.streams ?? [])
       .where((item) => item.gradeLevelId == 1 || item.gradeLevelId == 2)
       .toList();
   List<AssessmentSubjectOption> get _areas {
     final stream = _classes.where((item) => item.id == _stream).firstOrNull;
-    return (_setup?.subjects ?? [])
+    final areas = (_setup?.subjects ?? [])
         .where(
           (item) =>
               item.gradeLevelId == stream?.gradeLevelId &&
               item.isAvailableIn(_stream),
         )
         .toList();
+    final selected = areas.indexWhere((area) => area.id == widget.subjectId);
+    if (selected > 0) areas.insert(0, areas.removeAt(selected));
+    return areas;
   }
 
-  bool get _dirty => _rows.any((row) {
-    final id = row['studentId'].toString();
-    return _ratings[id] != row['rating'] ||
-        (_notes[id]?.text ?? '').trim() != (row['observation'] ?? '');
-  });
+  AssessmentStreamOption? get _class =>
+      _classes.where((c) => c.id == _stream).firstOrNull;
 
   @override
   void initState() {
     super.initState();
-    _start();
-  }
-
-  Future<void> _start() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final setup =
-          widget.setup ?? await widget.api.getFormSetup(widget.schoolId);
-      final reference = await widget.api.getHandbookReference();
-      if (!mounted) return;
-      _setup = setup;
-      _options = (reference['kgRatings'] as List)
-          .map((item) => Map<String, dynamic>.from(item as Map))
-          .toList();
-      _stream =
-          _classes.where((c) => c.id == widget.streamId).firstOrNull?.id ??
-          _classes.firstOrNull?.id;
-      _subject =
-          _areas.where((a) => a.id == widget.subjectId).firstOrNull?.id ??
-          _areas.firstOrNull?.id;
-      await _load();
-    } on AssessmentApiException catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error.message;
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final rows = _stream == null || _subject == null
-          ? <Map<String, dynamic>>[]
-          : await widget.api.getKgObservations(
-              schoolId: widget.schoolId,
-              streamId: _stream!,
-              subjectId: _subject!,
-              term: _setup!.termSequence,
-              academicYearId: _setup!.academicYearId,
-            );
-      if (!mounted) return;
-      for (final note in _notes.values) {
-        note.dispose();
-      }
-      _notes.clear();
-      _ratings.clear();
-      _rows = rows;
-      for (final row in rows) {
-        final id = row['studentId'].toString();
-        _ratings[id] = row['rating'] as String?;
-        _notes[id] = TextEditingController(
-          text: row['observation']?.toString() ?? '',
-        );
-      }
-      setState(() => _loading = false);
-    } on AssessmentApiException catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error.message;
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _save() async {
-    if (_beforeTeaching && _overrideReason.text.trim().length < 5) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Enter a reason of at least 5 characters for recording before teaching begins.',
-          ),
-        ),
-      );
-      return;
-    }
-    final entries = <Map<String, dynamic>>[];
-    for (final row in _rows.where((row) => row['reportGenerated'] != true)) {
-      final id = row['studentId'].toString();
-      final rating = _ratings[id];
-      final observation = _notes[id]!.text.trim();
-      if (rating == row['rating'] &&
-          observation == (row['observation'] ?? '')) {
-        continue;
-      }
-      if (rating == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Choose a final rating for each student you changed.',
-            ),
-          ),
-        );
-        return;
-      }
-      entries.add({
-        'studentId': id,
-        'rating': rating,
-        'observation': observation,
-      });
-    }
-    if (entries.isEmpty) return;
-    setState(() => _saving = true);
-    try {
-      await widget.api.saveKgObservations(
-        schoolId: widget.schoolId,
-        streamId: _stream!,
-        subjectId: _subject!,
-        term: _setup!.termSequence,
-        academicYearId: _setup!.academicYearId,
-        entries: entries,
-        vacationOverrideReason: _overrideReason.text.trim().isEmpty
-            ? null
-            : _overrideReason.text.trim(),
-      );
-      if (!mounted) return;
-      await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              widget.setup == null
-                  ? 'KG observations saved.'
-                  : 'Final ratings saved.',
-            ),
-          ),
-        );
-      }
-    } on AssessmentApiException catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(error.message)));
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+    _load();
   }
 
   @override
   void dispose() {
-    _overrideReason.dispose();
-    for (final note in _notes.values) {
-      note.dispose();
-    }
+    _horizontal.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Review term progress')),
-    body: _loading
-        ? const Center(child: CircularProgressIndicator())
-        : _error != null
-        ? Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(_error!),
-                TextButton(
-                  onPressed: _setup == null ? _start : _load,
-                  child: const Text('Try again'),
-                ),
-              ],
-            ),
-          )
-        : ListView(
-            padding: const EdgeInsets.all(24),
-            children: [
-              Text(
-                '${_setup?.termName ?? ''} • ${_setup?.academicYearName ?? ''}',
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Review each child’s work and choose a final rating for this learning area. Assignment scores do not automatically determine the rating.',
-              ),
-              const SizedBox(height: 16),
-              for (final option in _options)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Text(
-                    '${option['label']} (${option['code']}): ${option['description']}',
-                  ),
-                ),
-              const SizedBox(height: 16),
-              if (_classes.isEmpty)
-                const Text(
-                  'No KG1 or KG2 classes are available in this school.',
-                ),
-              if (widget.streamId != null)
-                Text(
-                  _classes.where((c) => c.id == _stream).firstOrNull?.label ??
-                      '',
-                )
-              else
-                DropdownButtonFormField<int>(
-                  value: _stream,
-                  decoration: const InputDecoration(labelText: 'KG class'),
-                  items: _classes
-                      .map(
-                        (item) => DropdownMenuItem(
-                          value: item.id,
-                          child: Text(item.label),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _dirty || _saving
-                      ? null
-                      : (value) {
-                          _stream = value;
-                          _subject = _areas.firstOrNull?.id;
-                          _load();
-                        },
-                ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                isExpanded: true,
-                value: _subject,
-                decoration: const InputDecoration(labelText: 'Learning area'),
-                items: _areas
-                    .map(
-                      (item) => DropdownMenuItem(
-                        value: item.id,
-                        child: Text(item.name),
-                      ),
-                    )
-                    .toList(),
-                onChanged: _dirty || _saving
-                    ? null
-                    : (value) {
-                        _subject = value;
-                        _load();
-                      },
-              ),
-              const SizedBox(height: 16),
-              if (_beforeTeaching) ...[
-                Text(
-                  'Teaching begins on ${_setup!.teachingStartDate!.toIso8601String().split('T').first}. Explain why these observations are being recorded early.',
-                ),
-                TextField(
-                  controller: _overrideReason,
-                  maxLength: 500,
-                  decoration: const InputDecoration(
-                    labelText: 'Reason for early recording',
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              if (_setup?.termClosed == true)
-                const Text('This term is closed. Observations are read only.'),
-              if (_rows.isEmpty && _subject != null)
-                const Text('No students are enrolled in this class.'),
-              for (final row in _rows) _student(row),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 12,
-                children: [
-                  FilledButton(
-                    onPressed: _saving || !_dirty || _setup?.termClosed == true
-                        ? null
-                        : _save,
-                    child: Text(
-                      _saving
-                          ? 'Saving…'
-                          : widget.setup == null
-                          ? 'Save observations'
-                          : 'Save final ratings',
-                    ),
-                  ),
-                  if (_dirty)
-                    TextButton(
-                      onPressed: _saving ? null : _load,
-                      child: const Text('Discard changes'),
-                    ),
-                ],
-              ),
-            ],
+  Future<void> _load() async {
+    setState(() {
+      _error = null;
+      _loading = true;
+    });
+    try {
+      _setup ??= widget.setup ?? await widget.api.getFormSetup(widget.schoolId);
+      if (!mounted) return;
+      if (_options.isEmpty) {
+        final reference = await widget.api.getHandbookReference();
+        if (!mounted) return;
+        _options = (reference['kgRatings'] as List)
+            .cast<Map<String, dynamic>>();
+      }
+      _stream ??=
+          _classes.where((c) => c.id == widget.streamId).firstOrNull?.id ??
+          _classes.firstOrNull?.id;
+      final areas = _areas;
+      final rosters = await Future.wait([
+        for (final area in areas)
+          widget.api.getKgObservations(
+            schoolId: widget.schoolId,
+            streamId: _stream!,
+            subjectId: area.id,
+            term: _setup!.termSequence,
+            academicYearId: _setup!.academicYearId,
           ),
-  );
+      ]);
+      if (!mounted) return;
+      final pupils = <String, _Pupil>{};
+      for (int i = 0; i < areas.length; i++) {
+        for (final row in rosters[i]) {
+          final id = row['studentId'].toString();
+          final pupil = pupils.putIfAbsent(
+            id,
+            () => _Pupil(id, row['studentName'].toString()),
+          );
+          pupil.subjects[areas[i].id] = row;
+        }
+      }
+      if (pupils.values.any((p) => p.subjects.length != areas.length)) {
+        throw const AssessmentApiException(
+          'The class list changed while loading. Please try again.',
+        );
+      }
+      setState(() {
+        _pupils = pupils.values.toList();
+        _loading = false;
+      });
+    } on AssessmentApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.message;
+          _loading = false;
+        });
+      }
+    }
+  }
 
-  Widget _student(Map<String, dynamic> row) {
-    final id = row['studentId'].toString();
-    final work = (row['work'] as List? ?? const []).whereType<Map>().toList();
-    final locked =
-        row['reportGenerated'] == true || _setup?.termClosed == true || _saving;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
+  Future<void> _open(_Pupil pupil, AssessmentSubjectOption area) async {
+    final row = pupil.subjects[area.id]!;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _RatingEditor(
+        row: row,
+        subject: area.name,
+        options: _options,
+        setup: _setup!,
+        reason: _earlyReason,
+        onSave: (rating, comment, reason) async {
+          await widget.api.saveKgObservations(
+            schoolId: widget.schoolId,
+            streamId: _stream!,
+            subjectId: area.id,
+            term: _setup!.termSequence,
+            academicYearId: _setup!.academicYearId,
+            entries: [
+              {'studentId': pupil.id, 'rating': rating, 'observation': comment},
+            ],
+            vacationOverrideReason: reason,
+          );
+          _earlyReason = reason;
+          row['rating'] = rating;
+          row['observation'] = comment;
+        },
+      ),
+    );
+    if (mounted && saved == true) setState(() {});
+  }
+
+  static const _teal = Color(0xff104e47);
+  static const _background = Color(0xffeff5f3);
+  static const _line = Color(0xffd3dfdc);
+  static const _ink = Color(0xff14332f);
+
+  @override
+  Widget build(BuildContext context) {
+    final areas = _areas;
+    final total = areas.length * _pupils.length;
+    final counts = <String, int>{};
+    int complete = 0;
+    int entered = 0;
+    for (final pupil in _pupils) {
+      if (pupil.remaining == 0) complete++;
+      for (final row in pupil.subjects.values) {
+        final code = row['rating'] as String?;
+        if (code == null) continue;
+        counts[code] = (counts[code] ?? 0) + 1;
+        entered++;
+      }
+    }
+    final left = total - entered;
+    final ready =
+        total > 0 &&
+        left == 0 &&
+        !_loading &&
+        _error == null &&
+        !_setup!.termClosed;
+    final wide = MediaQuery.sizeOf(context).width >= 780;
+    final showReview =
+        widget.onReviewClass != null &&
+        total > 0 &&
+        !_loading &&
+        _error == null &&
+        !_setup!.termClosed;
+    final reviewButton = FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: wide ? Colors.white : _teal,
+        foregroundColor: wide ? _teal : Colors.white,
+        disabledBackgroundColor: wide ? const Color(0xffd2e2df) : null,
+        disabledForegroundColor: wide ? const Color(0xff47625e) : null,
+      ),
+      onPressed: ready ? () => widget.onReviewClass!(_class!) : null,
+      child: const Text('Submit class for review'),
+    );
+    final remaining = '$left rating${left == 1 ? '' : 's'} left';
+    return Scaffold(
+      backgroundColor: _background,
+      appBar: AppBar(
+        backgroundColor: _teal,
+        foregroundColor: Colors.white,
+        toolbarHeight: 84,
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              row['studentName']?.toString() ?? id,
-              style: const TextStyle(fontWeight: FontWeight.bold),
+              _class?.label ?? 'KG',
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
             ),
-            Text(id),
-            if (row['reportGenerated'] == true)
-              const Text('Locked because a report has been generated.'),
-            if (work.isEmpty)
-              const Text('No assignments recorded for this learning area yet.')
-            else
-              ExpansionTile(
-                key: ValueKey('kg-work-$_subject-$id'),
-                initiallyExpanded: true,
-                tilePadding: EdgeInsets.zero,
-                title: Text('Work this term · ${work.length}'),
-                children: [
-                  for (final item in work)
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(item['title']?.toString() ?? ''),
-                      subtitle: Text(
-                        [
-                          if (item['date'] != null) item['date'],
-                          if ((item['skill'] ?? '').toString().isNotEmpty)
-                            item['skill'],
-                          if ((item['observation'] ?? '').toString().isNotEmpty)
-                            item['observation'],
-                        ].join('\n'),
-                      ),
-                      trailing: item['score'] == null
-                          ? null
-                          : Text("${item['score']} / ${item['maxScore']}"),
+            Text(
+              'Term progress ratings · ${_setup?.termName ?? ''}',
+              style: const TextStyle(fontSize: 14),
+            ),
+          ],
+        ),
+        actions: [
+          if (wide && showReview) ...[
+            if (left > 0)
+              Text(remaining, style: const TextStyle(color: Colors.white)),
+            const SizedBox(width: 16),
+            reviewButton,
+            const SizedBox(width: 8),
+          ],
+          IconButton(
+            tooltip: 'Rating guide',
+            icon: const Icon(Icons.help_outline),
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Choosing a final rating'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Consider how independently the child applies the skill. Assignment scores do not set the final rating.',
                     ),
+                    for (final option in _options)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Text(
+                          "${option['label']} · ${option['description']}",
+                        ),
+                      ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'),
+                  ),
                 ],
               ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              key: ValueKey('kg-rating-$id'),
-              value: _ratings[id],
-              decoration: const InputDecoration(
-                labelText: 'Final subject rating',
-              ),
-              items: _options
-                  .map(
-                    (item) => DropdownMenuItem(
-                      value: item['code'].toString(),
-                      child: Text(item['label'].toString()),
-                    ),
-                  )
-                  .toList(),
-              onChanged: locked
-                  ? null
-                  : (value) => setState(() => _ratings[id] = value),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              key: ValueKey('kg-note-$id'),
-              controller: _notes[id],
-              readOnly: locked,
-              minLines: 2,
-              maxLines: 4,
-              maxLength: 1000,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                labelText: 'Comment for the terminal report',
-                hintText: 'Describe what the child can do and any help needed.',
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_error!),
+                  TextButton(onPressed: _load, child: const Text('Try again')),
+                ],
+              ),
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_classes.length > 1 && widget.streamId == null)
+                    DropdownButton<int>(
+                      value: _stream,
+                      items: [
+                        for (final c in _classes)
+                          DropdownMenuItem(value: c.id, child: Text(c.label)),
+                      ],
+                      onChanged: (value) {
+                        _stream = value;
+                        _earlyReason = null;
+                        _load();
+                      },
+                    ),
+                  if (_setup!.termClosed)
+                    const Text('This term is closed. Ratings are read only.')
+                  else if (showReview && !wide)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Wrap(
+                        spacing: 14,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          reviewButton,
+                          Text(
+                            left > 0
+                                ? remaining
+                                : 'Continue to class evaluations and confirm submission.',
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (_pupils.isEmpty)
+                    Text(
+                      _class == null
+                          ? 'No KG classes available.'
+                          : areas.isEmpty
+                          ? 'No subjects assigned to this class.'
+                          : 'No pupils enrolled.',
+                    )
+                  else ...[
+                    LayoutBuilder(
+                      builder: (context, size) {
+                        final columns = size.maxWidth >= 800 ? 5 : 2;
+                        final width =
+                            (size.maxWidth - 12 * (columns - 1)) / columns;
+                        return Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: [
+                            _summary(
+                              'Ratings entered',
+                              '$entered of $total',
+                              width,
+                            ),
+                            _summary(
+                              'Pupils complete',
+                              '$complete of ${_pupils.length}',
+                              width,
+                            ),
+                            for (final option in _options)
+                              _summary(
+                                option['label'].toString(),
+                                '${counts[option['code']] ?? 0}',
+                                width,
+                                option['code'] as String,
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 20),
+                    _grid(areas),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Select a rating to review the pupil’s work and report comment. Choose Rate to enter a missing rating.',
+                      style: TextStyle(color: Color(0xff435e59)),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _summary(String title, String value, double width, [String? code]) =>
+      Container(
+        width: width,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        decoration: BoxDecoration(
+          color: _fill(code),
+          border: Border.all(color: _line),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(color: _ink)),
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.bold,
+                color: _ink,
+                height: 1.2,
               ),
             ),
           ],
         ),
+      );
+
+  Color _fill(String? code) => switch (code) {
+    'G' => const Color(0xffffe5a1),
+    'S' => const Color(0xffe0e5eb),
+    'B' => const Color(0xfff4d2ba),
+    _ => Colors.white,
+  };
+
+  Widget _name(_Pupil pupil) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        pupil.name,
+        style: const TextStyle(color: _ink, fontWeight: FontWeight.bold),
+      ),
+      Text(
+        pupil.id,
+        style: const TextStyle(fontSize: 12, color: Color(0xff435e59)),
+      ),
+    ],
+  );
+
+  Widget _status(_Pupil pupil) => Text(
+    pupil.remaining == 0 ? 'Complete' : '${pupil.remaining} left',
+    textAlign: TextAlign.center,
+    style: TextStyle(
+      fontWeight: FontWeight.bold,
+      color: pupil.remaining == 0 ? _teal : const Color(0xff8a4807),
+    ),
+  );
+
+  Widget _compactGrid(List<AssessmentSubjectOption> areas) => Column(
+    children: [
+      for (final pupil in _pupils)
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: _line),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(child: _name(pupil)),
+                  _status(pupil),
+                ],
+              ),
+              const SizedBox(height: 8),
+              for (final area in areas)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        area.name,
+                        style: const TextStyle(color: _ink),
+                      ),
+                    ),
+                    _cell(pupil, area),
+                  ],
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
+
+  Widget _grid(List<AssessmentSubjectOption> areas) => LayoutBuilder(
+    builder: (context, size) {
+      if (size.maxWidth < 740) return _compactGrid(areas);
+      final minimum = 340.0 + areas.length * 145.0;
+      final width = size.maxWidth > minimum ? size.maxWidth : minimum;
+      Widget heading(String name) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 13),
+        child: Text(
+          name,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontWeight: FontWeight.bold, color: _ink),
+        ),
+      );
+      return Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Scrollbar(
+          controller: _horizontal,
+          thumbVisibility: minimum > size.maxWidth,
+          child: SingleChildScrollView(
+            controller: _horizontal,
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: width,
+              child: Table(
+                defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+                columnWidths: const {0: FixedColumnWidth(220)},
+                border: const TableBorder(
+                  horizontalInside: BorderSide(color: _line),
+                ),
+                children: [
+                  TableRow(
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(left: 20),
+                        child: Text(
+                          'Pupil',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: _ink,
+                          ),
+                        ),
+                      ),
+                      for (final area in areas) heading(area.name),
+                      heading('Ratings'),
+                    ],
+                  ),
+                  for (final pupil in _pupils)
+                    TableRow(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          child: _name(pupil),
+                        ),
+                        for (final area in areas) _cell(pupil, area),
+                        _status(pupil),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  Widget _cell(_Pupil pupil, AssessmentSubjectOption area) {
+    final row = pupil.subjects[area.id]!;
+    final code = row['rating'] as String?;
+    final locked = _setup!.termClosed || row['reportGenerated'] == true;
+    final label =
+        _options
+            .where((o) => o['code'] == code)
+            .firstOrNull?['label']
+            ?.toString() ??
+        (locked ? 'View' : 'Rate');
+    final color = switch (code) {
+      'G' => const Color(0xff725000),
+      'S' => const Color(0xff34414f),
+      'B' => const Color(0xff813d14),
+      _ => _teal,
+    };
+    final button = Semantics(
+      label: '${pupil.name}, ${area.name}',
+      child: OutlinedButton(
+        key: ValueKey('kg-cell-${pupil.id}-${area.id}'),
+        onPressed: () => _open(pupil, area),
+        style: OutlinedButton.styleFrom(
+          backgroundColor: _fill(code),
+          foregroundColor: color,
+          side: label == 'Rate' ? BorderSide.none : BorderSide(color: color),
+          minimumSize: const Size(104, 44),
+          textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+        ),
+        child: Text(label),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Center(
+        child: label == 'Rate'
+            ? CustomPaint(painter: const _RateOutline(), child: button)
+            : button,
+      ),
+    );
+  }
+}
+
+class _RateOutline extends CustomPainter {
+  const _RateOutline();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          (Offset.zero & size).deflate(0.5),
+          Radius.circular(size.height / 2),
+        ),
+      );
+    final paint = Paint()
+      ..color = _KgObservationScreenState._teal
+      ..style = PaintingStyle.stroke;
+    final outline = path.computeMetrics().first;
+    for (double start = 0; start < outline.length; start += 6) {
+      canvas.drawPath(outline.extractPath(start, start + 3), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RateOutline oldDelegate) => false;
+}
+
+class _Pupil {
+  _Pupil(this.id, this.name);
+  final String id;
+  final String name;
+  final subjects = <int, Map<String, dynamic>>{};
+  int get remaining => subjects.values.where((r) => r['rating'] == null).length;
+}
+
+class _RatingEditor extends StatefulWidget {
+  const _RatingEditor({
+    required this.row,
+    required this.subject,
+    required this.options,
+    required this.setup,
+    required this.reason,
+    required this.onSave,
+  });
+  final Map<String, dynamic> row;
+  final String subject;
+  final List<Map<String, dynamic>> options;
+  final AssessmentFormSetup setup;
+  final String? reason;
+  final Future<void> Function(String rating, String comment, String? reason)
+  onSave;
+
+  @override
+  State<_RatingEditor> createState() => _RatingEditorState();
+}
+
+class _RatingEditorState extends State<_RatingEditor> {
+  late String? _rating = widget.row['rating'] as String?;
+  late final _note = TextEditingController(
+    text: widget.row['observation']?.toString(),
+  );
+  late final _reason = TextEditingController(text: widget.reason);
+  late bool _needsReason =
+      widget.setup.teachingStartDate?.isAfter(DateTime.now()) ?? false;
+  bool _saving = false;
+  String? _error;
+  bool get _locked =>
+      widget.setup.termClosed || widget.row['reportGenerated'] == true;
+
+  @override
+  void dispose() {
+    _note.dispose();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_needsReason && _reason.text.trim().length < 5) {
+      setState(
+        () => _error =
+            'Enter a reason of at least 5 characters for recording before teaching begins.',
+      );
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave(
+        _rating!,
+        _note.text.trim(),
+        _needsReason ? _reason.text.trim() : null,
+      );
+      if (mounted) Navigator.pop(context, true);
+    } on AssessmentApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = error.message;
+          if (error.message.toLowerCase().contains('teaching begins')) {
+            _needsReason = true;
+          }
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final row = widget.row;
+    final id = row['studentId'].toString();
+    final work = (row['work'] as List? ?? const []).whereType<Map>();
+    final locked = _locked || _saving;
+    return PopScope(
+      canPop: !_saving,
+      child: AlertDialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.all(12),
+        title: Text('${row['studentName']} · ${widget.subject}'),
+        content: SizedBox(
+          width: 580,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(id, style: const TextStyle(color: Color(0xFF536574))),
+                const SizedBox(height: 22),
+                const Text(
+                  'Work this term',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                ),
+                if (work.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: Text(
+                      'No assignments recorded for this learning area yet.',
+                    ),
+                  ),
+                for (final item in work) ...[
+                  const Divider(height: 20),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          item['title']?.toString() ?? '',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        item['score'] == null
+                            ? 'Observation only'
+                            : "${item['score']} / ${item['maxScore']}",
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF24665E),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (item['date'] != null)
+                    Text(
+                      item['date'].toString(),
+                      style: const TextStyle(
+                        color: Color(0xFF536574),
+                        fontSize: 13,
+                      ),
+                    ),
+                  if ((item['skill'] ?? '').toString().isNotEmpty)
+                    Text("Skill · ${item['skill']}"),
+                  if ((item['observation'] ?? '').toString().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(item['observation'].toString()),
+                    ),
+                ],
+                const Divider(height: 32),
+                const Text(
+                  'Terminal report',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+                if (row['reportGenerated'] == true)
+                  const Text('Locked because a report has been generated.'),
+                const SizedBox(height: 14),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 300),
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey('kg-rating-$id'),
+                    value: _rating,
+                    decoration: const InputDecoration(
+                      labelText: 'Final subject rating',
+                    ),
+                    items: [
+                      for (final item in widget.options)
+                        DropdownMenuItem(
+                          value: item['code'].toString(),
+                          child: Text(item['label'].toString()),
+                        ),
+                    ],
+                    onChanged: locked
+                        ? null
+                        : (value) => setState(() => _rating = value),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  key: ValueKey('kg-note-$id'),
+                  controller: _note,
+                  readOnly: locked,
+                  minLines: 2,
+                  maxLines: 4,
+                  maxLength: 1000,
+
+                  decoration: const InputDecoration(
+                    labelText: 'Comment for the terminal report',
+                    hintText:
+                        'Describe what the child can do and any help needed.',
+                  ),
+                ),
+
+                if (_needsReason && !_locked)
+                  TextField(
+                    controller: _reason,
+                    readOnly: _saving,
+                    maxLength: 500,
+                    decoration: const InputDecoration(
+                      labelText: 'Reason for early recording',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (_error != null)
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context),
+            child: Text(_locked ? 'Close' : 'Cancel'),
+          ),
+          if (!_locked)
+            FilledButton(
+              onPressed: _saving || _rating == null ? null : _save,
+              child: Text(_saving ? 'Saving…' : 'Save rating'),
+            ),
+        ],
       ),
     );
   }
