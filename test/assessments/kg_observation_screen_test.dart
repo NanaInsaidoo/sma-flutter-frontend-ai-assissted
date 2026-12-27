@@ -140,6 +140,27 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('term review shows the work alongside the final rating', (
+    tester,
+  ) async {
+    final api = FakeKgApi();
+    api.row['work'] = [
+      {
+        'title': 'Counting',
+        'score': 0,
+        'maxScore': 5,
+        'observation': 'Needed help',
+      },
+      {'title': 'Sharing', 'observation': 'Shared independently'},
+    ];
+    await start(tester, api);
+    expect(find.text('Counting'), findsOneWidget);
+    expect(find.text('0 / 5'), findsOneWidget);
+    expect(find.text('Needed help'), findsOneWidget);
+    expect(find.text('Shared independently'), findsOneWidget);
+    expect(find.text('Final subject rating'), findsOneWidget);
+  });
+
   testWidgets('teacher selects a qualitative rating and saves an observation', (
     tester,
   ) async {

@@ -566,6 +566,8 @@ class _CompleteAssessmentWorkflowState
   Future<void> _duplicateAssessment(_AssessmentRecord source) async {
     try {
       final parsedDate = _apiDate(source.date);
+      final setup = await _assessmentFormSetup;
+      final custom = setup.isCustomClass(source.gradeLevelId, source.gradeName);
       await _assessmentApi.createAssessment(
         customSchoolId: widget.customSchoolId,
         body: {
@@ -574,14 +576,16 @@ class _CompleteAssessmentWorkflowState
           'type': _assessmentTypeApiValue(source.type),
           'title': '${source.title} (Copy)',
           'date': parsedDate,
-          'maxScore': source.maxScore,
+          'maxScore': source.maxScore == 0 ? null : source.maxScore,
           'term': source.termSequence,
           'academicYearId': source.academicYearId,
           'description': source.description,
           'isOfficialSBA': source.officialSba,
-          'curriculumIndicatorCodes': source.curriculumIndicators
-              .map((indicator) => indicator.code)
-              .toList(),
+          'curriculumIndicatorCodes': custom
+              ? <String>[]
+              : source.curriculumIndicators
+                    .map((indicator) => indicator.code)
+                    .toList(),
         },
       );
       await _loadLiveAssessments();
@@ -933,7 +937,9 @@ class _CompleteAssessmentWorkflowState
                 const SizedBox(height: 8),
                 Text(
                   snapshot.met
-                      ? 'Great work! All required assessments and student scores are complete for $_selectedClass and meet the configured GES grading requirements.'
+                      ? _selectedIsKg
+                            ? 'All final subject ratings are recorded.'
+                            : 'Great work! All required assessments and student scores are complete for $_selectedClass and meet the configured GES grading requirements.'
                       : _gradingRequirementsLead(snapshot),
                   style: const TextStyle(
                     color: AppColors.text,
@@ -963,6 +969,8 @@ class _CompleteAssessmentWorkflowState
     if (snapshot.totalSubjects == 0) {
       return 'No grading requirements are available for this class yet.';
     }
+    if (_selectedIsKg)
+      return 'Use Review term progress to complete the missing subject ratings.';
     if (snapshot.noAssessmentsCreated) {
       return 'No grading data has been entered for this class.';
     }
@@ -995,12 +1003,14 @@ class _CompleteAssessmentWorkflowState
           ),
           const SizedBox(height: 5),
           Text(
-            '${snapshot.presentAssessments} of ${snapshot.requiredAssessments} required assessments created',
+            _selectedIsKg
+                ? '${snapshot.completeSubjects} of ${snapshot.totalSubjects} subjects complete'
+                : '${snapshot.presentAssessments} of ${snapshot.requiredAssessments} required assessments created',
             style: const TextStyle(color: AppColors.text),
           ),
           const SizedBox(height: 3),
           Text(
-            '${snapshot.enteredScores} of ${snapshot.requiredScores} required scores entered',
+            '${snapshot.enteredScores} of ${snapshot.requiredScores} required ${_selectedIsKg ? 'ratings recorded' : 'scores entered'}',
             style: const TextStyle(color: AppColors.text),
           ),
         ],
@@ -1019,7 +1029,7 @@ class _CompleteAssessmentWorkflowState
       children: [
         _gradingRequirementCheckRow(
           complete: snapshot.assessmentComponentsComplete,
-          title: 'Required assessments',
+          title: _selectedIsKg ? 'Learning areas' : 'Required assessments',
           detail: _selectedIsKg
               ? 'Each learning area has a Gold, Silver or Bronze observation.'
               : 'All subjects have CAT 1, CAT 2, CAT 3, CAT 4 and Examination.',
@@ -1027,8 +1037,10 @@ class _CompleteAssessmentWorkflowState
         const Divider(height: 1),
         _gradingRequirementCheckRow(
           complete: snapshot.allScoresEntered,
-          title: 'Score entry',
-          detail: 'All required assessments are fully graded.',
+          title: _selectedIsKg ? 'Final ratings' : 'Score entry',
+          detail: _selectedIsKg
+              ? 'Every child has a rating in each learning area.'
+              : 'All required assessments are fully graded.',
         ),
       ],
     ),
@@ -1138,7 +1150,9 @@ class _CompleteAssessmentWorkflowState
               ),
               const SizedBox(height: 2),
               Text(
-                issue.detail,
+                _selectedIsKg
+                    ? issue.detail.replaceAll('score', 'rating')
+                    : issue.detail,
                 style: const TextStyle(color: AppColors.muted),
               ),
             ],
@@ -1165,7 +1179,7 @@ class _CompleteAssessmentWorkflowState
 
   String _readinessAssessmentTypeLabel(String value) =>
       switch (value.toUpperCase()) {
-        'KG_OBSERVATION' => 'KG learning observation',
+        'KG_OBSERVATION' => 'Final subject rating',
         'CAT1' => 'CAT 1',
         'CAT2' => 'CAT 2',
         'CAT3' => 'CAT 3',
@@ -1977,9 +1991,33 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
+  Future<void> _reviewKgProgress({int? subjectId}) async {
+    final setup = _loadedSetup;
+    final stream = setup?.streams
+        .where((s) => s.label == _selectedClass)
+        .firstOrNull;
+    if (setup == null || stream == null || !_selectedIsKg) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => KgObservationScreen(
+          api: _assessmentApi,
+          schoolId: widget.customSchoolId,
+          setup: setup,
+          streamId: stream.id,
+          subjectId: subjectId,
+        ),
+      ),
+    );
+    if (mounted && _teacherViewer) await _refreshGradingRequirements();
+  }
+
   Widget _dashboard() {
     final completed = _assessments
-        .where((assessment) => assessment.entered >= assessment.totalStudents)
+        .where(
+          (assessment) =>
+              assessment.totalStudents > 0 &&
+              assessment.entered >= assessment.totalStudents,
+        )
         .length;
     final enteredScores = _assessments.fold<int>(
       0,
@@ -1989,13 +2027,16 @@ class _CompleteAssessmentWorkflowState
       0,
       (total, assessment) => total + assessment.totalStudents,
     );
-    final average = _assessments.isEmpty
+    final scored = _selectedIsKg
+        ? _assessments.where((a) => a.maxScore > 0 && a.entered > 0)
+        : _assessments;
+    final average = scored.isEmpty
         ? 0.0
-        : _assessments.fold<double>(
+        : scored.fold<double>(
                 0,
                 (total, assessment) => total + assessment.average,
               ) /
-              _assessments.length;
+              scored.length;
     final assignedClassCount = _loadedSetup?.streams.length ?? 0;
     final selectedStream = _loadedSetup?.streams
         .where((stream) => stream.label == _selectedClass)
@@ -2012,18 +2053,11 @@ class _CompleteAssessmentWorkflowState
           : '$_displayTerm - $_displayAcademicYear',
       showBack: false,
       actions: [
-        if (_teacherViewer || _evaluationManager)
+        if (_selectedIsKg && (_teacherViewer || _evaluationManager))
           OutlinedButton.icon(
-            icon: const Icon(Icons.child_care),
-            label: const Text('KG learning observations'),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => KgObservationScreen(
-                  api: _assessmentApi,
-                  schoolId: widget.customSchoolId,
-                ),
-              ),
-            ),
+            icon: const Icon(Icons.insights_outlined),
+            label: const Text('Review term progress'),
+            onPressed: () => _reviewKgProgress(),
           ),
         if (_teacherViewer && assignedClassCount > 1)
           _outlineButton(
@@ -2086,18 +2120,26 @@ class _CompleteAssessmentWorkflowState
               '${_assessments.length}',
               _teacherViewer ? 'For $_selectedClass' : 'For the selected term',
             ),
-            ('FULLY GRADED', '$completed', 'Assessments with all scores'),
+            (
+              'FULLY GRADED',
+              '$completed',
+              _selectedIsKg
+                  ? 'All student entries complete'
+                  : 'Assessments with all scores',
+            ),
             (
               'AVG SCORE',
-              average.toStringAsFixed(1),
+              _selectedIsKg && scored.isEmpty
+                  ? '—'
+                  : average.toStringAsFixed(1),
               'Raw score across assessments',
             ),
             (
-              'SCORE ENTRY',
+              _selectedIsKg ? 'ENTRY PROGRESS' : 'SCORE ENTRY',
               requiredScores == 0
                   ? '0%'
                   : '${(enteredScores * 100 / requiredScores).toStringAsFixed(0)}%',
-              '$enteredScores of $requiredScores scores entered',
+              '$enteredScores of $requiredScores ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
             ),
           ]),
         ),
@@ -2310,7 +2352,9 @@ class _CompleteAssessmentWorkflowState
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Great work! All required assessments and student scores are complete.',
+                      _selectedIsKg
+                          ? 'All final subject ratings are recorded.'
+                          : 'Great work! All required assessments and student scores are complete.',
                       style: const TextStyle(color: AppColors.text),
                     ),
                     const SizedBox(height: 5),
@@ -2491,16 +2535,22 @@ class _CompleteAssessmentWorkflowState
                       const SizedBox(height: 12),
                       step(
                         number: '1',
-                        title: 'Create the required assessments',
-                        detail:
-                            'Create the term-report assessments for each assigned class and subject.',
+                        title: _selectedIsKg
+                            ? 'Record assignments'
+                            : 'Create the required assessments',
+                        detail: _selectedIsKg
+                            ? 'Open an assignment and record each child’s work. Add a score for marked activities and describe any help needed.'
+                            : 'Create the term-report assessments for each assigned class and subject.',
                         color: AppColors.green,
                       ),
                       step(
                         number: '2',
-                        title: 'Enter and verify every score',
-                        detail:
-                            'Complete score entry for every student. Correct mistakes before the assessment is treated as fully graded.',
+                        title: _selectedIsKg
+                            ? 'Confirm final subject ratings'
+                            : 'Enter and verify every score',
+                        detail: _selectedIsKg
+                            ? 'Open Review term progress and choose Gold, Silver or Bronze for each child in each learning area.'
+                            : 'Complete score entry for every student. Correct mistakes before the assessment is treated as fully graded.',
                         color: AppColors.green,
                       ),
                       step(
@@ -2519,7 +2569,7 @@ class _CompleteAssessmentWorkflowState
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: const Text(
-                          'Handoff: when scores, evaluations and remarks are complete, the class becomes ready for the head teacher’s review.',
+                          'When grading, evaluations and remarks are complete, the class becomes ready for the head teacher’s review.',
                           style: TextStyle(
                             color: Color(0xFF92400E),
                             fontSize: 12,
@@ -2840,7 +2890,9 @@ class _CompleteAssessmentWorkflowState
                             onSort: _sortAssessmentRegister,
                           ),
                           DataColumn(
-                            label: const Text('SCORE ENTRY'),
+                            label: Text(
+                              _selectedIsKg ? 'ENTRIES' : 'SCORE ENTRY',
+                            ),
                             onSort: _sortAssessmentRegister,
                           ),
                           DataColumn(
@@ -2848,7 +2900,7 @@ class _CompleteAssessmentWorkflowState
                             onSort: _sortAssessmentRegister,
                           ),
                           DataColumn(
-                            label: const Text('PASS RATE'),
+                            label: Text(_selectedIsKg ? 'ACTION' : 'PASS RATE'),
                             onSort: _sortAssessmentRegister,
                           ),
                           DataColumn(
@@ -3167,7 +3219,7 @@ class _CompleteAssessmentWorkflowState
         DataCell(SizedBox(width: 105, child: Text(assessment.date))),
         DataCell(
           Text(
-            '${assessment.maxScore}',
+            assessment.maxScore == 0 ? '—' : '${assessment.maxScore}',
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
@@ -3199,7 +3251,7 @@ class _CompleteAssessmentWorkflowState
         ),
         DataCell(
           Text(
-            assessment.entered == 0
+            assessment.entered == 0 || assessment.maxScore == 0
                 ? '—'
                 : assessment.average.toStringAsFixed(1),
             style: TextStyle(
@@ -3210,19 +3262,27 @@ class _CompleteAssessmentWorkflowState
             ),
           ),
         ),
-        DataCell(
-          Text(
-            assessment.entered == 0
-                ? '—'
-                : '${assessment.passRate.toStringAsFixed(1)}%',
-            style: TextStyle(
-              color: assessment.entered == 0
-                  ? const Color(0xFF9CA3AF)
-                  : const Color(0xFF009688),
-              fontWeight: FontWeight.w700,
+        if (_selectedIsKg)
+          DataCell(
+            TextButton(
+              onPressed: () => _openAssessment(assessment),
+              child: const Text('Open'),
+            ),
+          )
+        else
+          DataCell(
+            Text(
+              assessment.entered == 0
+                  ? '—'
+                  : '${assessment.passRate.toStringAsFixed(1)}%',
+              style: TextStyle(
+                color: assessment.entered == 0
+                    ? const Color(0xFF9CA3AF)
+                    : const Color(0xFF009688),
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-        ),
         DataCell(
           _oldRegisterBadge(
             assessment.status,
@@ -3359,7 +3419,11 @@ class _CompleteAssessmentWorkflowState
                       OutlinedButton.icon(
                         onPressed: scores,
                         icon: const Icon(Icons.link, size: 16),
-                        label: const Text('View Score Sheet'),
+                        label: Text(
+                          _selectedIsKg
+                              ? 'Scores and observations'
+                              : 'View Score Sheet',
+                        ),
                       ),
                       FilledButton.icon(
                         onPressed: canChange ? edit : null,
@@ -3423,7 +3487,9 @@ class _CompleteAssessmentWorkflowState
                               _oldInfoField('Date Given', a.date),
                               _oldInfoField(
                                 'Max Score',
-                                '${a.maxScore}',
+                                a.maxScore == 0
+                                    ? 'Observation only'
+                                    : '${a.maxScore}',
                                 valueColor: const Color(0xFF009688),
                                 large: true,
                               ),
@@ -3464,6 +3530,13 @@ class _CompleteAssessmentWorkflowState
                         ),
                       ),
                       const SizedBox(height: 16),
+                      if (_selectedIsKg && a.description.isNotEmpty) ...[
+                        _oldDetailCard(
+                          title: 'Learning objective',
+                          child: Text(a.description),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       _oldDetailCard(
                         title: 'Curriculum Indicators',
                         count: a.curriculumIndicators.length,
@@ -3490,52 +3563,63 @@ class _CompleteAssessmentWorkflowState
                   final right = Column(
                     children: [
                       _oldDetailCard(
-                        title: 'Score Statistics',
+                        title: _selectedIsKg
+                            ? 'Assignment progress'
+                            : 'Score Statistics',
                         child: Column(
                           children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _oldStat(
-                                    'Avg Score',
-                                    a.entered == 0
-                                        ? '—'
-                                        : a.average.toStringAsFixed(1),
-                                    const Color(0xFF009688),
-                                  ),
+                            if (_selectedIsKg)
+                              OutlinedButton(
+                                onPressed: () => _reviewKgProgress(
+                                  subjectId: a.schoolSubjectId,
                                 ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _oldStat(
-                                    'Pass Rate',
-                                    a.entered == 0
-                                        ? '—'
-                                        : '${a.passRate.toStringAsFixed(1)}%',
-                                    const Color(0xFF009688),
+                                child: const Text('Review term progress'),
+                              )
+                            else
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _oldStat(
+                                      'Avg Score',
+                                      a.entered == 0
+                                          ? '—'
+                                          : a.average.toStringAsFixed(1),
+                                      const Color(0xFF009688),
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _oldStat(
+                                      'Pass Rate',
+                                      a.entered == 0
+                                          ? '—'
+                                          : '${a.passRate.toStringAsFixed(1)}%',
+                                      const Color(0xFF009688),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _oldStat(
-                                    'Highest',
-                                    highest,
-                                    const Color(0xFF111827),
+                            if (!_selectedIsKg)
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _oldStat(
+                                      'Highest',
+                                      highest,
+                                      const Color(0xFF111827),
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _oldStat(
-                                    'Lowest',
-                                    lowest,
-                                    const Color(0xFFDC2626),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _oldStat(
+                                      'Lowest',
+                                      lowest,
+                                      const Color(0xFFDC2626),
+                                    ),
                                   ),
-                                ),
-                              ],
-                            ),
+                                ],
+                              ),
                             const SizedBox(height: 14),
                             Container(
                               padding: const EdgeInsets.all(14),
@@ -3550,10 +3634,12 @@ class _CompleteAssessmentWorkflowState
                                 children: [
                                   Row(
                                     children: [
-                                      const Expanded(
+                                      Expanded(
                                         child: Text(
-                                          'Score Entry',
-                                          style: TextStyle(
+                                          _selectedIsKg
+                                              ? 'Entries'
+                                              : 'Score Entry',
+                                          style: const TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                           ),
@@ -4016,9 +4102,14 @@ class _CompleteAssessmentWorkflowState
               : 'Score sheet CSV copied to the clipboard.',
         );
       },
+      onReview: () => _reviewKgProgress(subjectId: a.schoolSubjectId),
       onSaved: () {
         _loadLiveAssessments();
-        _notice('Scores saved successfully.');
+        _notice(
+          _selectedIsKg
+              ? 'Entries saved successfully.'
+              : 'Scores saved successfully.',
+        );
       },
     );
   }
@@ -10838,7 +10929,7 @@ class _CompleteAssessmentWorkflowState
 
   Future<List<_CurriculumIndicator>?> _showCurriculumDrawer(
     List<_CurriculumIndicator> initialSelection,
-    String className,
+    String gradeName,
     String subject,
   ) {
     return showGeneralDialog<List<_CurriculumIndicator>>(
@@ -10850,7 +10941,7 @@ class _CompleteAssessmentWorkflowState
       pageBuilder: (_, __, ___) => _CurriculumDialog(
         initialSelection: initialSelection,
         api: _assessmentApi,
-        grade: _curriculumGrade(className),
+        grade: gradeName,
         subject: subject,
       ),
       transitionBuilder: (_, animation, __, child) => SlideTransition(
@@ -10861,27 +10952,6 @@ class _CompleteAssessmentWorkflowState
         child: child,
       ),
     );
-  }
-
-  String _curriculumGrade(String className) {
-    final normalized = className.trim().toLowerCase();
-    final isPreBasic =
-        normalized.contains('creche') ||
-        normalized.contains('nursery') ||
-        normalized.contains('kindergarten') ||
-        RegExp(r'\bkg\s*[12]?\b').hasMatch(normalized) ||
-        normalized.contains('pre-basic') ||
-        normalized.contains('pre basic');
-    if (isPreBasic) return 'Grade 1';
-    final match = RegExp(
-      r'(?:Grade|Basic|KG|JHS)\s*\d+',
-      caseSensitive: false,
-    ).firstMatch(className);
-    final value = match?.group(0) ?? className.trim();
-    if (value.toLowerCase().startsWith('basic ')) {
-      return 'Grade ${value.substring(6)}';
-    }
-    return value;
   }
 
   Future<void> _showParentDialog() async {
@@ -11710,7 +11780,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
     super.initState();
     _title = TextEditingController(text: widget.source?.title ?? '');
     _maxScore = TextEditingController(
-      text: widget.source?.maxScore.toString() ?? '',
+      text: widget.source?.maxScore == 0
+          ? ''
+          : widget.source?.maxScore.toString() ?? '',
     );
     _description = TextEditingController();
     _indicatorSearch = TextEditingController();
@@ -11727,6 +11799,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
       _selectedIndicators.addAll(widget.source!.curriculumIndicators);
     } else {
       _selectedClass = widget.selectedStream?.label;
+      if (_kg) _assessmentCategory = _practiceBasedAssessmentCategory;
       _term = widget.setup.termName;
       _academicYear = widget.setup.academicYearName;
     }
@@ -11760,6 +11833,16 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
     super.dispose();
   }
 
+  bool get _kg => const {1, 2}.contains(_selectedStream?.gradeLevelId);
+
+  String get _gradeName =>
+      _selectedStream?.gradeName ?? widget.source?.gradeName ?? '';
+
+  bool get _customClass => widget.setup.isCustomClass(
+    _selectedStream?.gradeLevelId ?? widget.source?.gradeLevelId,
+    _gradeName,
+  );
+
   Future<void> _openCurriculumDrawer() async {
     if (_selectedClass == null || _subject == null) {
       setState(() {
@@ -11769,7 +11852,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
     }
     final selection = await widget.onCurriculum(
       _selectedIndicators,
-      _selectedClass!,
+      _gradeName,
       _subject!,
     );
     if (!mounted || selection == null) return;
@@ -11946,7 +12029,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                             label: 'Assessment Category',
                             hint: 'Select category',
                             value: _assessmentCategory,
-                            values: _assessmentCategories,
+                            values: _kg
+                                ? [_assessmentCategory!]
+                                : _assessmentCategories,
                             onChanged: _hasEnteredScores
                                 ? null
                                 : _selectAssessmentCategory,
@@ -12002,7 +12087,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                               keyboardType: TextInputType.number,
                               readOnly: _hasEnteredScores,
                               decoration: InputDecoration(
-                                labelText: 'Max Score',
+                                labelText: _kg
+                                    ? 'Max Score (optional)'
+                                    : 'Max Score',
                                 hintText: 'Max marks',
                                 helperText: _hasEnteredScores
                                     ? 'Reset entered scores before changing this value.'
@@ -12011,6 +12098,8 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                               autovalidateMode:
                                   AutovalidateMode.onUserInteraction,
                               validator: (value) {
+                                if (_kg && (value ?? '').trim().isEmpty)
+                                  return null;
                                 final score = num.tryParse(value ?? '');
                                 return score == null ||
                                         !score.isFinite ||
@@ -12045,8 +12134,10 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                             controller: _description,
                             maxLength: 500,
                             maxLines: 3,
-                            decoration: const InputDecoration(
-                              labelText: 'Description (optional)',
+                            decoration: InputDecoration(
+                              labelText: _kg
+                                  ? 'Learning objective'
+                                  : 'Description (optional)',
                             ),
                           ),
                         ],
@@ -12450,7 +12541,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
               label: 'Assessment Category',
               hint: 'Select Category',
               value: _assessmentCategory,
-              values: _assessmentCategories,
+              values: _kg
+                  ? const [_practiceBasedAssessmentCategory]
+                  : _assessmentCategories,
               onChanged: _selectAssessmentCategory,
             ),
             const SizedBox(height: 14),
@@ -12483,7 +12576,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                 keyboardType: TextInputType.number,
                 readOnly: (widget.source?.entered ?? 0) > 0,
                 decoration: InputDecoration(
-                  labelText: 'Maximum Score *',
+                  labelText: _kg
+                      ? 'Maximum Score (optional)'
+                      : 'Maximum Score *',
                   hintText: '0',
                   helperText: (widget.source?.entered ?? 0) > 0
                       ? 'Reset entered scores before changing this value.'
@@ -12491,8 +12586,12 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                 ),
                 autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) {
-                  final score = int.tryParse(value ?? '');
-                  return score == null || score <= 0
+                  if (_kg && (value ?? '').trim().isEmpty) return null;
+                  final score = num.tryParse(value ?? '');
+                  return score == null ||
+                          !score.isFinite ||
+                          score < .01 ||
+                          score > 100
                       ? 'Enter a valid score'
                       : null;
                 },
@@ -12517,14 +12616,16 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(
-                      switch (_assessmentCategory) {
-                        _practiceBasedAssessmentCategory =>
-                          'This assessment records practice and classroom progress. It does not automatically affect the term report.',
-                        _reportBasedAssessmentCategory =>
-                          'This is an official CAT or examination score used for the term report.',
-                        _ =>
-                          'Select an assessment category to see how the score will be used.',
-                      },
+                      _kg
+                          ? 'Leave the maximum blank for observations only. Review this work when choosing a final subject rating.'
+                          : switch (_assessmentCategory) {
+                              _practiceBasedAssessmentCategory =>
+                                'This assessment records practice and classroom progress. It does not automatically affect the term report.',
+                              _reportBasedAssessmentCategory =>
+                                'This is an official CAT or examination score used for the term report.',
+                              _ =>
+                                'Select an assessment category to see how the score will be used.',
+                            },
                       style: const TextStyle(
                         fontSize: 12.5,
                         color: Color(0xFF245F59),
@@ -12582,11 +12683,22 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
               controller: _description,
               minLines: 3,
               maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: 'Description (optional)',
-                hintText: 'Brief description of what this assessment covers...',
+              decoration: InputDecoration(
+                labelText: _kg
+                    ? 'Learning objective'
+                    : 'Description (optional)',
+                hintText: _kg
+                    ? 'What will the child demonstrate?'
+                    : 'Brief description of what this assessment covers...',
                 alignLabelWithHint: true,
               ),
+              maxLength: _kg ? 500 : null,
+              validator: (value) =>
+                  _kg &&
+                      (value ?? '').trim().isEmpty &&
+                      _selectedIndicators.isEmpty
+                  ? 'Describe the skill or select an indicator'
+                  : null,
             ),
           ],
         ),
@@ -12595,6 +12707,14 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
   }
 
   Widget _curriculumCard() {
+    if (_customClass) {
+      return _formCard(
+        child: const Text(
+          'This custom class has no GES curriculum indicators. '
+          'Describe the learning objective in the assessment description.',
+        ),
+      );
+    }
     return _formCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -12957,7 +13077,10 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
     final source = widget.source;
     final subjectUnchanged = source != null && _subject == source.subject;
     final indicatorsAreValid =
-        subjectUnchanged || _selectedIndicators.isNotEmpty;
+        _kg ||
+        _customClass ||
+        subjectUnchanged ||
+        _selectedIndicators.isNotEmpty;
     setState(() {
       _indicatorError = indicatorsAreValid
           ? null
@@ -12973,7 +13096,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
       );
       return;
     }
-    final max = num.parse(_maxScore.text.trim());
+    final max = num.tryParse(_maxScore.text.trim());
     final date = _dateGiven!;
     final body = <String, dynamic>{
       if (widget.source == null) 'streamId': stream.id,
@@ -12988,9 +13111,9 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
       'description': _description.text.trim(),
       'isOfficialSBA': _schoolBasedAssessmentTypes.contains(_type),
       if (!subjectUnchanged || !_sameIndicators(source.curriculumIndicators))
-        'curriculumIndicatorCodes': _selectedIndicators
-            .map((indicator) => indicator.code)
-            .toList(),
+        'curriculumIndicatorCodes': _customClass
+            ? <String>[]
+            : _selectedIndicators.map((indicator) => indicator.code).toList(),
       if (vacationOverrideReason?.trim().isNotEmpty == true)
         'vacationOverrideReason': vacationOverrideReason!.trim(),
       if (changeReason?.trim().isNotEmpty == true)
@@ -13215,6 +13338,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
 
 class _ScoreSheetPage extends StatefulWidget {
   const _ScoreSheetPage({
+    required this.onReview,
     required this.assessment,
     required this.gradingGradeLevelId,
     required this.api,
@@ -13227,6 +13351,7 @@ class _ScoreSheetPage extends StatefulWidget {
 
   final _AssessmentRecord assessment;
   final int gradingGradeLevelId;
+  final VoidCallback onReview;
   final AssessmentApiClient api;
   final String customSchoolId;
   final String submittedBy;
@@ -13245,6 +13370,9 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
   String _query = '';
   List<AssessmentStudentScore> _students = const [];
   final Map<String, TextEditingController> _controllers = {};
+  final _observations = <String, TextEditingController>{};
+  bool get _kg => const {1, 2}.contains(widget.gradingGradeLevelId);
+  bool get _scored => widget.assessment.maxScore > 0;
   bool _loading = true;
   bool _saving = false;
   String? _error;
@@ -13310,7 +13438,16 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       controller.dispose();
     }
     _controllers.clear();
+    for (final controller in _observations.values) {
+      controller.dispose();
+    }
+    _observations.clear();
     for (final student in students) {
+      if (_kg) {
+        _observations[student.studentId] = TextEditingController(
+          text: student.remarks,
+        );
+      }
       _controllers[student.studentId] = TextEditingController(
         text: student.score == null
             ? ''
@@ -13328,6 +13465,9 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
   @override
   void dispose() {
     _searchController.dispose();
+    for (final controller in _observations.values) {
+      controller.dispose();
+    }
     for (final controller in _controllers.values) {
       controller.dispose();
     }
@@ -13470,7 +13610,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Score Sheet – ${widget.assessment.title}',
+                        '${_kg ? 'Assignment' : 'Score Sheet'} – ${widget.assessment.title}',
                         style: const TextStyle(
                           fontSize: 24,
                           fontWeight: FontWeight.w800,
@@ -13479,7 +13619,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                       ),
                       const SizedBox(height: 5),
                       Text(
-                        '${widget.assessment.className} • ${widget.assessment.subject} • Max: ${widget.assessment.maxScore} marks',
+                        '${widget.assessment.className} • ${widget.assessment.subject} • ${_scored ? 'Max: ${widget.assessment.maxScore} marks' : 'Observation only'}',
                         style: const TextStyle(
                           color: Color(0xFF6B7280),
                           fontSize: 13,
@@ -13492,10 +13632,18 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      TextButton(
-                        onPressed: _showGradingScale,
-                        child: const Text('View grading scale'),
-                      ),
+                      if (_kg)
+                        OutlinedButton(
+                          onPressed: _saving || _hasChanges
+                              ? null
+                              : widget.onReview,
+                          child: const Text('Review term progress'),
+                        )
+                      else
+                        TextButton(
+                          onPressed: _showGradingScale,
+                          child: const Text('View grading scale'),
+                        ),
                       OutlinedButton.icon(
                         onPressed: () => widget.onExport(_buildCsv()),
                         icon: const Icon(Icons.download_outlined, size: 16),
@@ -13518,7 +13666,9 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                           _saving
                               ? 'Saving…'
                               : allReportsLocked
-                              ? 'Scores locked'
+                              ? 'Entries locked'
+                              : _kg
+                              ? 'Save scores and observations'
                               : 'Save Scores',
                         ),
                       ),
@@ -13559,55 +13709,65 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                 _scoreSheetLockNotice(),
                 const SizedBox(height: 12),
               ],
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final stats = [
-                    _oldScoreStat(
-                      'Total Students',
-                      '${_students.length}',
-                      const Color(0xFF111827),
-                    ),
-                    _oldScoreStat(
-                      'Scores Entered',
-                      '${values.length}',
-                      const Color(0xFF009688),
-                    ),
-                    _oldScoreStat(
-                      'Average Score',
-                      average?.toStringAsFixed(1) ?? '—',
-                      const Color(0xFF009688),
-                    ),
-                    _oldScoreStat(
-                      'Pass Rate',
-                      passRate == null
-                          ? '—'
-                          : '${passRate.toStringAsFixed(1)}%',
-                      const Color(0xFF009688),
-                    ),
-                    _oldScoreStat(
-                      'Hi / Lo',
-                      high == null
-                          ? '—'
-                          : '${high.toStringAsFixed(1)} / ${low!.toStringAsFixed(1)}',
-                      const Color(0xFF111827),
-                    ),
-                  ];
-                  final columns = constraints.maxWidth < 620
-                      ? 2
-                      : constraints.maxWidth < 900
-                      ? 3
-                      : 5;
-                  final width =
-                      (constraints.maxWidth - ((columns - 1) * 12)) / columns;
-                  return Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: stats
-                        .map((stat) => SizedBox(width: width, child: stat))
-                        .toList(),
-                  );
-                },
-              ),
+              if (_kg)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    widget.assessment.description.isEmpty
+                        ? 'Record what each child demonstrated and any help needed.'
+                        : widget.assessment.description,
+                  ),
+                )
+              else
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final stats = [
+                      _oldScoreStat(
+                        'Total Students',
+                        '${_students.length}',
+                        const Color(0xFF111827),
+                      ),
+                      _oldScoreStat(
+                        'Scores Entered',
+                        '${values.length}',
+                        const Color(0xFF009688),
+                      ),
+                      _oldScoreStat(
+                        'Average Score',
+                        average?.toStringAsFixed(1) ?? '—',
+                        const Color(0xFF009688),
+                      ),
+                      _oldScoreStat(
+                        'Pass Rate',
+                        passRate == null
+                            ? '—'
+                            : '${passRate.toStringAsFixed(1)}%',
+                        const Color(0xFF009688),
+                      ),
+                      _oldScoreStat(
+                        'Hi / Lo',
+                        high == null
+                            ? '—'
+                            : '${high.toStringAsFixed(1)} / ${low!.toStringAsFixed(1)}',
+                        const Color(0xFF111827),
+                      ),
+                    ];
+                    final columns = constraints.maxWidth < 620
+                        ? 2
+                        : constraints.maxWidth < 900
+                        ? 3
+                        : 5;
+                    final width =
+                        (constraints.maxWidth - ((columns - 1) * 12)) / columns;
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: stats
+                          .map((stat) => SizedBox(width: width, child: stat))
+                          .toList(),
+                    );
+                  },
+                ),
               const SizedBox(height: 16),
               Container(
                 width: double.infinity,
@@ -13638,6 +13798,8 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                           style: TextStyle(color: Color(0xFF9CA3AF)),
                         ),
                       )
+                    else if (_kg)
+                      for (final student in visibleStudents) _kgEntry(student)
                     else
                       LayoutBuilder(
                         builder: (context, constraints) {
@@ -13746,6 +13908,82 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
     );
   }
 
+  bool get _hasChanges => _students.any(
+    (student) =>
+        !student.reportGenerated &&
+        (_scoreFor(student) != student.score ||
+            _observations[student.studentId]?.text.trim() !=
+                student.remarks.trim()),
+  );
+
+  Widget _kgEntry(AssessmentStudentScore student) {
+    final locked = student.reportGenerated || _saving;
+    final name = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(student.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Text(
+          displayPublicIds(student.studentId),
+          style: const TextStyle(fontSize: 12),
+        ),
+      ],
+    );
+    final note = TextField(
+      key: ValueKey('assignment-observation-${student.studentId}'),
+      controller: _observations[student.studentId],
+      readOnly: locked,
+      maxLength: 500,
+      minLines: 2,
+      maxLines: 4,
+      onChanged: (_) => setState(() {}),
+      decoration: const InputDecoration(
+        labelText: 'Teacher observation',
+        hintText: 'What did the child do? Did they need help?',
+      ),
+    );
+    final score = _scored
+        ? Column(
+            children: [
+              Text('Score / ${widget.assessment.maxScore}'),
+              const SizedBox(height: 6),
+              _oldScoreInput(student),
+            ],
+          )
+        : null;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final compact = box.maxWidth < 620;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: name),
+                  if (score != null) ...[const SizedBox(width: 12), score],
+                  if (!compact) ...[
+                    const SizedBox(width: 24),
+                    Expanded(flex: 2, child: note),
+                  ],
+                ],
+              ),
+              if (compact) ...[const SizedBox(height: 12), note],
+              if (!locked &&
+                  (student.score != null || student.remarks.isNotEmpty))
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: _resetScoreAction(student),
+                ),
+              if (student.reportGenerated)
+                const Text('Locked because a report has been generated.'),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   String get _scoreRangeError =>
       'Enter a score from 0 to ${widget.assessment.maxScore}.';
 
@@ -13785,7 +14023,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       width: 92,
       child: TextField(
         controller: _controllers[student.studentId],
-        readOnly: student.reportGenerated,
+        readOnly: student.reportGenerated || _saving,
         onChanged: (_) => setState(() {}),
         textAlign: TextAlign.center,
         keyboardType: const TextInputType.numberWithOptions(
@@ -14000,7 +14238,9 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       _ when active.isNotEmpty =>
         'Score corrections are in progress for $count $noun. See each row for its current status.',
       _ =>
-        'Scores locked — used in generated reports. Use Request correction to change a score.',
+        _kg
+            ? 'Entries are locked for students with generated reports.'
+            : 'Scores locked — used in generated reports. Use Request correction to change a score.',
     };
     final hasActiveCorrection = active.isNotEmpty;
     final foreground = hasActiveCorrection
@@ -14046,7 +14286,8 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
   }
 
   Widget _resetScoreAction(AssessmentStudentScore student) {
-    if (student.score == null) return const SizedBox.shrink();
+    if (student.score == null && (!_kg || student.remarks.isEmpty))
+      return const SizedBox.shrink();
     if (student.reportGenerated) {
       final status = student.correctionStatus.toUpperCase();
       final active = const {
@@ -14112,7 +14353,13 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.restart_alt, size: 16),
-      label: Text(resetting ? 'Resetting…' : 'Reset score'),
+      label: Text(
+        resetting
+            ? 'Resetting…'
+            : _kg
+            ? 'Reset entry'
+            : 'Reset score',
+      ),
     );
   }
 
@@ -14120,9 +14367,11 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Reset score?'),
+        title: Text(_kg ? 'Reset entry?' : 'Reset score?'),
         content: Text(
-          'Reset ${student.name}’s score? The recorded score will be removed, and the student will return to “Not entered”.',
+          _kg
+              ? 'Remove the saved entry, including the observation, for ${student.name}?'
+              : 'Reset ${student.name}’s score? The recorded score will be removed, and the student will return to “Not entered”.',
         ),
         actions: [
           TextButton(
@@ -14134,7 +14383,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
             style: FilledButton.styleFrom(
               backgroundColor: const Color(0xFFB91C1C),
             ),
-            child: const Text('Reset score'),
+            child: Text(_kg ? 'Reset entry' : 'Reset score'),
           ),
         ],
       ),
@@ -14376,12 +14625,36 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       final scoreChanged =
           score != null &&
           (student.score == null || (score - student.score!).abs() > .0001);
-      if (score != null && scoreChanged) {
+      final remarks =
+          _observations[student.studentId]?.text.trim() ?? student.remarks;
+      final noteChanged = _kg && remarks != student.remarks.trim();
+      if (_kg &&
+          _scored &&
+          score == null &&
+          (noteChanged || student.score != null)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Enter a score for ${student.name} or reset the entry.',
+            ),
+          ),
+        );
+        return;
+      }
+      if (_kg && !_scored && noteChanged && remarks.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Use Reset entry to remove a saved observation.'),
+          ),
+        );
+        return;
+      }
+      if (scoreChanged || noteChanged) {
         scores.add({
           'studentId': student.studentId,
           'score': score,
-          'maxScore': widget.assessment.maxScore,
-          'remarks': student.remarks,
+          'maxScore': _scored ? widget.assessment.maxScore : null,
+          'remarks': remarks,
         });
       }
     }
@@ -14423,6 +14696,20 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
   }
 
   String _buildCsv() {
+    if (_kg) {
+      String quoted(String value) => '"${value.replaceAll('"', '""')}"';
+      return [
+        'Student ID,Student Name,Score,Maximum Score,Teacher observation',
+        for (final student in _students)
+          [
+            student.studentId,
+            quoted(student.name),
+            _scoreText(student),
+            _scored ? widget.assessment.maxScore : '',
+            quoted(_observations[student.studentId]!.text),
+          ].join(','),
+      ].join('\n');
+    }
     final rows = <String>[
       'Student ID,Student Name,Score,Maximum Score,${widget.assessment.type == 'CAT 4' ? 'Project Feedback' : 'Grade'},Result',
       for (final student in _students)

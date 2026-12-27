@@ -7,9 +7,15 @@ class KgObservationScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.schoolId,
+    this.setup,
+    this.streamId,
+    this.subjectId,
   });
   final AssessmentApiClient api;
   final String schoolId;
+  final AssessmentFormSetup? setup;
+  final int? streamId;
+  final int? subjectId;
 
   @override
   State<KgObservationScreen> createState() => _KgObservationScreenState();
@@ -62,15 +68,20 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
       _error = null;
     });
     try {
-      final setup = await widget.api.getFormSetup(widget.schoolId);
+      final setup =
+          widget.setup ?? await widget.api.getFormSetup(widget.schoolId);
       final reference = await widget.api.getHandbookReference();
       if (!mounted) return;
       _setup = setup;
       _options = (reference['kgRatings'] as List)
           .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
-      _stream = _classes.firstOrNull?.id;
-      _subject = _areas.firstOrNull?.id;
+      _stream =
+          _classes.where((c) => c.id == widget.streamId).firstOrNull?.id ??
+          _classes.firstOrNull?.id;
+      _subject =
+          _areas.where((a) => a.id == widget.subjectId).firstOrNull?.id ??
+          _areas.firstOrNull?.id;
       await _load();
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -138,13 +149,16 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
       final id = row['studentId'].toString();
       final rating = _ratings[id];
       final observation = _notes[id]!.text.trim();
-      if (rating == row['rating'] && observation == (row['observation'] ?? '')) {
+      if (rating == row['rating'] &&
+          observation == (row['observation'] ?? '')) {
         continue;
       }
       if (rating == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Choose a rating for each observation you changed.'),
+            content: Text(
+              'Choose a final rating for each student you changed.',
+            ),
           ),
         );
         return;
@@ -172,9 +186,15 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
       if (!mounted) return;
       await _load();
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('KG observations saved.')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              widget.setup == null
+                  ? 'KG observations saved.'
+                  : 'Final ratings saved.',
+            ),
+          ),
+        );
       }
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -198,7 +218,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('KG learning observations')),
+    appBar: AppBar(title: const Text('Review term progress')),
     body: _loading
         ? const Center(child: CircularProgressIndicator())
         : _error != null
@@ -222,7 +242,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Choose Gold, Silver or Bronze from your observations of each child’s learning. These ratings do not use percentage cutoffs.',
+                'Review each child’s work and choose a final rating for this learning area. Assignment scores do not automatically determine the rating.',
               ),
               const SizedBox(height: 16),
               for (final option in _options)
@@ -237,27 +257,34 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
                 const Text(
                   'No KG1 or KG2 classes are available in this school.',
                 ),
-              DropdownButtonFormField<int>(
-                value: _stream,
-                decoration: const InputDecoration(labelText: 'KG class'),
-                items: _classes
-                    .map(
-                      (item) => DropdownMenuItem(
-                        value: item.id,
-                        child: Text(item.label),
-                      ),
-                    )
-                    .toList(),
-                onChanged: _dirty || _saving
-                    ? null
-                    : (value) {
-                        _stream = value;
-                        _subject = _areas.firstOrNull?.id;
-                        _load();
-                      },
-              ),
+              if (widget.streamId != null)
+                Text(
+                  _classes.where((c) => c.id == _stream).firstOrNull?.label ??
+                      '',
+                )
+              else
+                DropdownButtonFormField<int>(
+                  value: _stream,
+                  decoration: const InputDecoration(labelText: 'KG class'),
+                  items: _classes
+                      .map(
+                        (item) => DropdownMenuItem(
+                          value: item.id,
+                          child: Text(item.label),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _dirty || _saving
+                      ? null
+                      : (value) {
+                          _stream = value;
+                          _subject = _areas.firstOrNull?.id;
+                          _load();
+                        },
+                ),
               const SizedBox(height: 12),
               DropdownButtonFormField<int>(
+                isExpanded: true,
                 value: _subject,
                 decoration: const InputDecoration(labelText: 'Learning area'),
                 items: _areas
@@ -302,7 +329,13 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
                     onPressed: _saving || !_dirty || _setup?.termClosed == true
                         ? null
                         : _save,
-                    child: Text(_saving ? 'Saving…' : 'Save observations'),
+                    child: Text(
+                      _saving
+                          ? 'Saving…'
+                          : widget.setup == null
+                          ? 'Save observations'
+                          : 'Save final ratings',
+                    ),
                   ),
                   if (_dirty)
                     TextButton(
@@ -317,6 +350,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
 
   Widget _student(Map<String, dynamic> row) {
     final id = row['studentId'].toString();
+    final work = (row['work'] as List? ?? const []).whereType<Map>().toList();
     final locked =
         row['reportGenerated'] == true || _setup?.termClosed == true || _saving;
     return Card(
@@ -333,11 +367,41 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
             Text(id),
             if (row['reportGenerated'] == true)
               const Text('Locked because a report has been generated.'),
+            if (work.isEmpty)
+              const Text('No assignments recorded for this learning area yet.')
+            else
+              ExpansionTile(
+                key: ValueKey('kg-work-$_subject-$id'),
+                initiallyExpanded: true,
+                tilePadding: EdgeInsets.zero,
+                title: Text('Work this term · ${work.length}'),
+                children: [
+                  for (final item in work)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(item['title']?.toString() ?? ''),
+                      subtitle: Text(
+                        [
+                          if (item['date'] != null) item['date'],
+                          if ((item['skill'] ?? '').toString().isNotEmpty)
+                            item['skill'],
+                          if ((item['observation'] ?? '').toString().isNotEmpty)
+                            item['observation'],
+                        ].join('\n'),
+                      ),
+                      trailing: item['score'] == null
+                          ? null
+                          : Text("${item['score']} / ${item['maxScore']}"),
+                    ),
+                ],
+              ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               key: ValueKey('kg-rating-$id'),
               value: _ratings[id],
-              decoration: const InputDecoration(labelText: 'Learning rating'),
+              decoration: const InputDecoration(
+                labelText: 'Final subject rating',
+              ),
               items: _options
                   .map(
                     (item) => DropdownMenuItem(
@@ -360,7 +424,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
               maxLength: 1000,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                labelText: 'Teacher observation',
+                labelText: 'Comment for the terminal report',
                 hintText: 'Describe what the child can do and any help needed.',
               ),
             ),

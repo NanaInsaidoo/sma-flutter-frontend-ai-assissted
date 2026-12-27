@@ -153,6 +153,7 @@ class AssessmentApiClient {
           return AssessmentGradeLevelOption(
             id: _int(item['gradeLevelId'] ?? item['id'] ?? nested['id']) ?? 0,
             name: name,
+            isCustom: (item['isCustom'] ?? nested['isCustom']) == true,
             status: _string(item['status']),
             displayOrder:
                 _int(item['displayOrder'] ?? nested['displayOrder']) ?? 0,
@@ -1699,6 +1700,18 @@ class AssessmentFormSetup {
   final int termSequence;
   final bool termClosed;
   final DateTime? teachingStartDate;
+
+  bool isCustomClass(int? id, String name) {
+    if (id != null && id >= 100000) return true;
+    if (gradeLevels.any((grade) => grade.id == id && grade.isCustom)) {
+      return true;
+    }
+    // Older school records may only identify early-years classes by name.
+    return RegExp(
+      r'cr[eè]che|nurser(?:y|ies)|pre[- ]?basic',
+      caseSensitive: false,
+    ).hasMatch(name);
+  }
 }
 
 class AssessmentGradeLevelOption {
@@ -1706,12 +1719,14 @@ class AssessmentGradeLevelOption {
     required this.id,
     required this.name,
     required this.status,
+    this.isCustom = false,
     this.displayOrder = 0,
   });
 
   final int id;
   final String name;
   final String status;
+  final bool isCustom;
   final int displayOrder;
 }
 
