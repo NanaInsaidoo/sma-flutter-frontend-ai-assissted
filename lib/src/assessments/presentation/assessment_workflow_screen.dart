@@ -1031,7 +1031,7 @@ class _CompleteAssessmentWorkflowState
           complete: snapshot.assessmentComponentsComplete,
           title: _selectedIsKg ? 'Learning areas' : 'Required assessments',
           detail: _selectedIsKg
-              ? 'Each learning area has a Gold, Silver or Bronze observation.'
+              ? 'Each learning area has a rating or a reason for Not assessed.'
               : 'All subjects have CAT 1, CAT 2, CAT 3, CAT 4 and Examination.',
         ),
         const Divider(height: 1),
@@ -2552,7 +2552,7 @@ class _CompleteAssessmentWorkflowState
                             ? 'Confirm final subject ratings'
                             : 'Enter and verify every score',
                         detail: _selectedIsKg
-                            ? 'Open Review term progress and choose Gold, Silver or Bronze for each child in each learning area.'
+                            ? 'Choose Gold, Silver or Bronze for each learning area. If there is too little evidence, choose Not assessed and give a reason.'
                             : 'Complete score entry for every student. Correct mistakes before the assessment is treated as fully graded.',
                         color: AppColors.green,
                       ),
@@ -8556,7 +8556,11 @@ class _CompleteAssessmentWorkflowState
               ? _tableCard(
                   embedded: true,
                   fillWidth: true,
-                  columns: const ['LEARNING AREA', 'RATING', 'OBSERVATION'],
+                  columns: const [
+                    'LEARNING AREA',
+                    'RATING',
+                    'OBSERVATION / REASON',
+                  ],
                   rows: kgRows,
                 )
               : _tableCard(

@@ -87,6 +87,11 @@ class FakeKgApi extends AssessmentApiClient {
         'label': 'Bronze',
         'description': 'Needs guidance or ongoing help',
       },
+      {
+        'code': 'N',
+        'label': 'Not assessed',
+        'description': 'Too little evidence to rate the pupil',
+      },
     ],
   };
   @override
@@ -221,6 +226,53 @@ void main() {
     expect(find.text('Silver'), findsNWidgets(2));
     await tester.tap(button);
     expect(reviewStream, 5);
+  });
+
+  testWidgets('Not assessed needs its own reason and completes the subject', (
+    tester,
+  ) async {
+    final api = FakeKgApi(early: true);
+    api.row['observation'] = 'Previous report comment';
+    await start(tester, api);
+    await open(tester);
+    await tester.tap(find.byKey(const ValueKey('kg-rating-STU-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Not assessed').last);
+    await tester.pumpAndSettle();
+    final reason = find.byKey(const ValueKey('kg-unassessed-STU-1'));
+    expect(tester.widget<TextField>(reason).controller!.text, isEmpty);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Reason for early recording'),
+      'Orientation review',
+    );
+    await tester.enterText(reason, '   ');
+    await tester.tap(find.text('Save rating'));
+    await tester.pumpAndSettle();
+    expect(api.saved, isEmpty);
+    expect(
+      find.text('Explain why the pupil was not assessed.'),
+      findsOneWidget,
+    );
+    await tester.enterText(reason, '  Joined after the last activity.  ');
+    await tester.tap(find.text('Save rating'));
+    await tester.pumpAndSettle();
+    expect(api.saved.single['rating'], 'N');
+    expect(api.saved.single['observation'], 'Joined after the last activity.');
+    expect(api.lastReason, 'Orientation review');
+    expect(find.text('Complete'), findsOneWidget);
+    expect(find.text('1 of 1'), findsNWidgets(2));
+    expect(find.text('0'), findsNWidgets(3));
+    await open(tester);
+    expect(
+      tester.widget<TextField>(reason).controller!.text,
+      'Joined after the last activity.',
+    );
+    await tester.tap(find.byKey(const ValueKey('kg-rating-STU-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Silver').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('kg-note-STU-1')), findsOneWidget);
+    expect(find.text('Joined after the last activity.'), findsNothing);
   });
 
   testWidgets('term review shows the work alongside the final rating', (

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../data/assessment_api_client.dart';
 
+const _notAssessed = 'N';
+
 class KgObservationScreen extends StatefulWidget {
   const KgObservationScreen({
     super.key,
@@ -320,7 +322,11 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
                   else ...[
                     LayoutBuilder(
                       builder: (context, size) {
-                        final columns = size.maxWidth >= 800 ? 5 : 2;
+                        final columns = size.maxWidth >= 960
+                            ? _options.length + 2
+                            : size.maxWidth >= 520
+                            ? 3
+                            : 2;
                         final width =
                             (size.maxWidth - 12 * (columns - 1)) / columns;
                         return Wrap(
@@ -392,6 +398,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
     'G' => const Color(0xffffe5a1),
     'S' => const Color(0xffe0e5eb),
     'B' => const Color(0xfff4d2ba),
+    _notAssessed => AppColors.greenSoft,
     _ => Colors.white,
   };
 
@@ -459,7 +466,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
   Widget _grid(List<AssessmentSubjectOption> areas) => LayoutBuilder(
     builder: (context, size) {
       if (size.maxWidth < 740) return _compactGrid(areas);
-      final minimum = 340.0 + areas.length * 145.0;
+      final minimum = 340.0 + areas.length * 160.0;
       final width = size.maxWidth > minimum ? size.maxWidth : minimum;
       Widget heading(String name) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 13),
@@ -556,6 +563,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
           foregroundColor: color,
           side: label == 'Rate' ? BorderSide.none : BorderSide(color: color),
           minimumSize: const Size(104, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
         child: Text(label),
@@ -628,8 +636,16 @@ class _RatingEditor extends StatefulWidget {
 
 class _RatingEditorState extends State<_RatingEditor> {
   late String? _rating = widget.row['rating'] as String?;
+  bool get _unassessed => _rating == _notAssessed;
   late final _note = TextEditingController(
-    text: widget.row['observation']?.toString(),
+    text: widget.row['rating'] == _notAssessed
+        ? null
+        : widget.row['observation']?.toString(),
+  );
+  late final _assessmentReason = TextEditingController(
+    text: widget.row['rating'] == _notAssessed
+        ? widget.row['observation']?.toString()
+        : null,
   );
   late final _reason = TextEditingController(text: widget.reason);
   late bool _needsReason =
@@ -637,17 +653,27 @@ class _RatingEditorState extends State<_RatingEditor> {
   bool _saving = false;
   String? _error;
   String? _reasonError;
+  String? _assessmentReasonError;
   bool get _locked =>
       widget.setup.termClosed || widget.row['reportGenerated'] == true;
 
   @override
   void dispose() {
     _note.dispose();
+    _assessmentReason.dispose();
     _reason.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
+    final comment = (_unassessed ? _assessmentReason : _note).text.trim();
+    if (_unassessed && comment.isEmpty) {
+      setState(
+        () =>
+            _assessmentReasonError = 'Explain why the pupil was not assessed.',
+      );
+      return;
+    }
     if (_needsReason && _reason.text.trim().length < 5) {
       setState(() => _reasonError = 'Enter at least 5 characters.');
       return;
@@ -659,7 +685,7 @@ class _RatingEditorState extends State<_RatingEditor> {
     try {
       await widget.onSave(
         _rating!,
-        _note.text.trim(),
+        comment,
         _needsReason ? _reason.text.trim() : null,
       );
       if (mounted) Navigator.pop(context, true);
@@ -794,21 +820,40 @@ class _RatingEditorState extends State<_RatingEditor> {
                     ],
                     onChanged: locked
                         ? null
-                        : (value) => setState(() => _rating = value),
+                        : (value) => setState(() {
+                            _rating = value;
+                            _assessmentReasonError = null;
+                          }),
                   ),
                 ),
                 const SizedBox(height: 14),
                 TextField(
-                  key: ValueKey('kg-note-$id'),
-                  controller: _note,
+                  key: ValueKey(
+                    _unassessed ? 'kg-unassessed-$id' : 'kg-note-$id',
+                  ),
+                  controller: _unassessed ? _assessmentReason : _note,
                   readOnly: locked,
                   minLines: 2,
                   maxLines: 4,
                   maxLength: 1000,
-                  decoration: const InputDecoration(
-                    labelText: 'Comment for the terminal report',
-                    hintText:
-                        'Describe what the child can do and any help needed.',
+                  onChanged: (_) {
+                    if (_assessmentReasonError != null) {
+                      setState(() => _assessmentReasonError = null);
+                    }
+                  },
+                  decoration: InputDecoration(
+                    labelText: _unassessed
+                        ? 'Why was the pupil not assessed? (required)'
+                        : 'Comment for the terminal report',
+                    hintText: _unassessed
+                        ? 'e.g. The pupil joined after the last activity.'
+                        : 'Describe what the child can do and any help needed.',
+                    helperText: _unassessed
+                        ? 'This reason appears on the terminal report.'
+                        : null,
+                    helperMaxLines: 2,
+                    errorText: _assessmentReasonError,
+                    errorMaxLines: 2,
                   ),
                 ),
                 if (_needsReason && !_locked)
