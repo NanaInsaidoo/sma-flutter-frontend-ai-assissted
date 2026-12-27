@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../theme/app_theme.dart';
 import '../data/assessment_api_client.dart';
 
 class KgObservationScreen extends StatefulWidget {
@@ -158,9 +159,8 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
   }
 
   static const _teal = Color(0xff104e47);
-  static const _background = Color(0xffeff5f3);
-  static const _line = Color(0xffd3dfdc);
-  static const _ink = Color(0xff14332f);
+  static const _line = AppColors.border;
+  static const _ink = AppColors.text;
 
   @override
   Widget build(BuildContext context) {
@@ -193,21 +193,16 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
         _error == null &&
         !_setup!.termClosed;
     final reviewButton = FilledButton(
-      style: FilledButton.styleFrom(
-        backgroundColor: wide ? Colors.white : _teal,
-        foregroundColor: wide ? _teal : Colors.white,
-        disabledBackgroundColor: wide ? const Color(0xffd2e2df) : null,
-        disabledForegroundColor: wide ? const Color(0xff47625e) : null,
-      ),
       onPressed: ready ? () => widget.onReviewClass!(_class!) : null,
       child: const Text('Submit class for review'),
     );
     final remaining = '$left rating${left == 1 ? '' : 's'} left';
     return Scaffold(
-      backgroundColor: _background,
+      backgroundColor: AppColors.background,
       appBar: AppBar(
-        backgroundColor: _teal,
-        foregroundColor: Colors.white,
+        backgroundColor: Colors.white,
+        foregroundColor: AppColors.text,
+        surfaceTintColor: Colors.transparent,
         toolbarHeight: 84,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -225,7 +220,7 @@ class _KgObservationScreenState extends State<KgObservationScreen> {
         actions: [
           if (wide && showReview) ...[
             if (left > 0)
-              Text(remaining, style: const TextStyle(color: Colors.white)),
+              Text(remaining, style: const TextStyle(color: AppColors.text)),
             const SizedBox(width: 16),
             reviewButton,
             const SizedBox(width: 8),
