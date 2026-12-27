@@ -737,7 +737,7 @@ class _RatingEditorState extends State<_RatingEditor> {
                       ),
                     ),
                     if (work.isNotEmpty)
-                      const Flexible(
+                      const Expanded(
                         child: Text(
                           'Score / Observation',
                           textAlign: TextAlign.end,
@@ -843,8 +843,11 @@ class _RatingEditorState extends State<_RatingEditor> {
                   },
                   decoration: InputDecoration(
                     labelText: _unassessed
-                        ? 'Why was the pupil not assessed? (required)'
+                        ? 'Reason for not assessing (required)'
                         : 'Comment for the terminal report',
+                    floatingLabelBehavior: _unassessed
+                        ? FloatingLabelBehavior.always
+                        : FloatingLabelBehavior.auto,
                     hintText: _unassessed
                         ? 'e.g. The pupil joined after the last activity.'
                         : 'Describe what the child can do and any help needed.',
@@ -856,7 +859,8 @@ class _RatingEditorState extends State<_RatingEditor> {
                     errorMaxLines: 2,
                   ),
                 ),
-                if (_needsReason && !_locked)
+                if (_needsReason && !_locked) ...[
+                  const SizedBox(height: 14),
                   TextField(
                     controller: _reason,
                     readOnly: _saving,
@@ -880,6 +884,7 @@ class _RatingEditorState extends State<_RatingEditor> {
                       errorMaxLines: 3,
                     ),
                   ),
+                ],
               ],
             ),
           ),
