@@ -636,6 +636,7 @@ class _RatingEditorState extends State<_RatingEditor> {
       widget.setup.teachingStartDate?.isAfter(DateTime.now()) ?? false;
   bool _saving = false;
   String? _error;
+  String? _reasonError;
   bool get _locked =>
       widget.setup.termClosed || widget.row['reportGenerated'] == true;
 
@@ -648,10 +649,7 @@ class _RatingEditorState extends State<_RatingEditor> {
 
   Future<void> _save() async {
     if (_needsReason && _reason.text.trim().length < 5) {
-      setState(
-        () => _error =
-            'Enter a reason of at least 5 characters for recording before teaching begins.',
-      );
+      setState(() => _reasonError = 'Enter at least 5 characters.');
       return;
     }
     setState(() {
@@ -669,9 +667,11 @@ class _RatingEditorState extends State<_RatingEditor> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = error.message;
           if (error.message.toLowerCase().contains('teaching begins')) {
             _needsReason = true;
+            _reasonError = error.message;
+          } else {
+            _error = error.message;
           }
         });
       }
@@ -684,6 +684,7 @@ class _RatingEditorState extends State<_RatingEditor> {
     final id = row['studentId'].toString();
     final work = (row['work'] as List? ?? const []).whereType<Map>();
     final locked = _locked || _saving;
+    final startDate = widget.setup.teachingStartDate;
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
@@ -698,9 +699,29 @@ class _RatingEditorState extends State<_RatingEditor> {
               children: [
                 Text(id, style: const TextStyle(color: Color(0xFF536574))),
                 const SizedBox(height: 22),
-                const Text(
-                  'Work this term',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Work this term',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    if (work.isNotEmpty)
+                      const Flexible(
+                        child: Text(
+                          'Score / Observation',
+                          textAlign: TextAlign.end,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 16,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 if (work.isEmpty)
                   const Padding(
@@ -784,21 +805,34 @@ class _RatingEditorState extends State<_RatingEditor> {
                   minLines: 2,
                   maxLines: 4,
                   maxLength: 1000,
-
                   decoration: const InputDecoration(
                     labelText: 'Comment for the terminal report',
                     hintText:
                         'Describe what the child can do and any help needed.',
                   ),
                 ),
-
                 if (_needsReason && !_locked)
                   TextField(
                     controller: _reason,
                     readOnly: _saving,
                     maxLength: 500,
-                    decoration: const InputDecoration(
+                    onChanged: (_) {
+                      if (_reasonError != null) {
+                        setState(() => _reasonError = null);
+                      }
+                    },
+                    decoration: InputDecoration(
                       labelText: 'Reason for early recording',
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                      hintText:
+                          'e.g. We assessed the pupil during orientation.',
+                      hintMaxLines: 2,
+                      helperText: startDate == null
+                          ? null
+                          : 'Teaching begins on ${MaterialLocalizations.of(context).formatMediumDate(startDate)}.',
+                      helperMaxLines: 2,
+                      errorText: _reasonError,
+                      errorMaxLines: 3,
                     ),
                   ),
               ],

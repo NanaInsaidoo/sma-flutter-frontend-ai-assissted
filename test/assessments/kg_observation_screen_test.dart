@@ -181,12 +181,17 @@ void main() {
       'studentName': 'Second Child',
       'rating': 'S',
       'observation': 'Needs a prompt',
+      'work': [
+        {'title': 'Reading aloud', 'observation': 'Read with help'},
+      ],
     });
     await start(tester, api);
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     await open(tester, pupil: 'STU-2', subject: 8);
     expect(find.text('Second Child · Literacy'), findsOneWidget);
+    expect(find.text('Score / Observation'), findsOneWidget);
+    expect(find.text('Observation only'), findsOneWidget);
     expect(find.text('Needs a prompt'), findsOneWidget);
     expect(find.byKey(const ValueKey('kg-note-STU-1')), findsNothing);
   });
@@ -233,6 +238,8 @@ void main() {
     ];
     await start(tester, api);
     await open(tester);
+    expect(find.text('Work this term'), findsOneWidget);
+    expect(find.text('Score / Observation'), findsOneWidget);
     expect(find.text('Counting'), findsOneWidget);
     expect(find.text('0 / 5'), findsOneWidget);
     expect(find.text('Needed help'), findsOneWidget);
@@ -327,20 +334,20 @@ void main() {
     final api = FakeKgApi(early: true);
     await start(tester, api);
     await edit(tester);
+    final reason = find.widgetWithText(TextField, 'Reason for early recording');
+    final input = tester.widget<TextField>(reason);
+    expect(input.controller!.text, isEmpty);
+    expect(
+      input.decoration!.floatingLabelBehavior,
+      FloatingLabelBehavior.always,
+    );
+    expect(input.decoration!.hintText, isNotEmpty);
     await tester.ensureVisible(find.text('Save rating'));
     await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
     expect(api.saved, isEmpty);
-    expect(
-      find.text(
-        'Enter a reason of at least 5 characters for recording before teaching begins.',
-      ),
-      findsOneWidget,
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Reason for early recording'),
-      'A recorded development observation',
-    );
+    expect(find.text('Enter at least 5 characters.'), findsOneWidget);
+    await tester.enterText(reason, 'A recorded development observation');
     await tester.ensureVisible(find.text('Save rating'));
     await tester.tap(find.text('Save rating'));
     await tester.pumpAndSettle();
