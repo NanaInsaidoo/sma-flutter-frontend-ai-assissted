@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:school_management_app/src/assessments/data/assessment_api_client.dart';
@@ -5,6 +7,7 @@ import 'package:school_management_app/src/assessments/presentation/assessment_wo
 
 class _KgDashboardApi extends AssessmentApiClient {
   _KgDashboardApi() : super(accessToken: 'test');
+  Future<void>? readinessDelay;
 
   @override
   Future<AssessmentFormSetup> getFormSetup(String customSchoolId) async =>
@@ -90,34 +93,37 @@ class _KgDashboardApi extends AssessmentApiClient {
     required int term,
     required int academicYearId,
     int? academicTermId,
-  }) async => {
-    'totalStudents': 3,
-    'studentReadinessDetails': [
-      for (int i = 0; i < 3; i++)
-        {
-          'customStudentId': 'S$i',
-          'studentName': 'Student $i',
-          'reportStatus': i == 0 ? 'GENERATED' : 'NOT_GENERATED',
-          'assessmentDataReady': true,
-          'evaluationReady': true,
-          'classTeacherCommentReady': true,
-          'canGenerateReport': true,
-        },
-    ],
-    'subjectBreakdown': [
-      for (int i = 0; i < 6; i++)
-        {
-          'subjectName': 'Subject $i',
-          'assessmentBreakdown': {
-            'KG_OBSERVATION': {
-              'exists': true,
-              'totalStudents': 3,
-              'studentsScored': streamId == 41 && i == 0 ? 2 : 3,
+  }) async {
+    await readinessDelay;
+    return {
+      'totalStudents': 3,
+      'studentReadinessDetails': [
+        for (int i = 0; i < 3; i++)
+          {
+            'customStudentId': 'S$i',
+            'studentName': 'Student $i',
+            'reportStatus': i == 0 ? 'GENERATED' : 'NOT_GENERATED',
+            'assessmentDataReady': true,
+            'evaluationReady': true,
+            'classTeacherCommentReady': true,
+            'canGenerateReport': true,
+          },
+      ],
+      'subjectBreakdown': [
+        for (int i = 0; i < 6; i++)
+          {
+            'subjectName': 'Subject $i',
+            'assessmentBreakdown': {
+              'KG_OBSERVATION': {
+                'exists': true,
+                'totalStudents': 3,
+                'studentsScored': streamId == 41 && i == 0 ? 2 : 3,
+              },
             },
           },
-        },
-    ],
-  };
+      ],
+    };
+  }
 
   @override
   Future<Map<String, dynamic>> getTermEvaluationDashboard({
@@ -271,10 +277,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('KG2').last);
       await tester.pumpAndSettle();
+      final readiness = Completer<void>();
+      api.readinessDelay = readiness.future;
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(find.text('KG2 - Section 1'), findsOneWidget);
+      expect(find.text('Review term progress'), findsOneWidget);
+      expect(find.text('Across 2 classes'), findsNothing);
       await tester.tap(find.text('Dashboard'));
+      await tester.pumpAndSettle();
+      readiness.complete();
       await tester.pumpAndSettle();
       for (int i = 0; i < 2; i++) {
         expect(find.text('Assessment Dashboard'), findsOneWidget);

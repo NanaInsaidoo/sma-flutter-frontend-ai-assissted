@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -368,7 +370,7 @@ class _CompleteAssessmentWorkflowState
         _loadingAssessments = false;
       });
       if (!schoolwide && (_teacherViewer || _selectedIsKg)) {
-        await _refreshGradingRequirements();
+        unawaited(_refreshGradingRequirements());
       }
     } on AssessmentApiException catch (error) {
       if (!mounted || request != _assessmentRequest) return;
@@ -1280,7 +1282,12 @@ class _CompleteAssessmentWorkflowState
     );
     if (stream == null || !mounted) return;
     final result = stream.label;
-    if (stream.id != _selectedStream?.id || action == 'Manage Assessments') {
+    if (action == 'Manage Assessments') {
+      _open(_Route.assessments);
+      await _loadLiveAssessments(selected: stream);
+      return;
+    }
+    if (stream.id != _selectedStream?.id) {
       await _loadLiveAssessments(selected: stream);
       if (!mounted || _selectedStream?.id != stream.id) return;
     }
@@ -1288,8 +1295,6 @@ class _CompleteAssessmentWorkflowState
       case 'Enter Assessment':
         _editingAssessment = false;
         _open(_Route.assessmentForm);
-      case 'Manage Assessments':
-        _open(_Route.assessments);
       case 'Generate Report Cards':
         if (!_evaluationManager) {
           _notice(
