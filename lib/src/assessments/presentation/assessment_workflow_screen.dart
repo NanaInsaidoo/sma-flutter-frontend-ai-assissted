@@ -111,6 +111,7 @@ class CompleteAssessmentWorkflow extends StatefulWidget {
     this.initialStreamId,
     this.openFinalReportsOnLoad = false,
     this.onRefreshAccessToken,
+    this.api,
   });
 
   final String schoolName;
@@ -123,6 +124,7 @@ class CompleteAssessmentWorkflow extends StatefulWidget {
   final String viewerName;
   final int? initialStreamId;
   final bool openFinalReportsOnLoad;
+  final AssessmentApiClient? api;
 
   @override
   State<CompleteAssessmentWorkflow> createState() =>
@@ -135,6 +137,8 @@ class _CompleteAssessmentWorkflowState
   late Future<AssessmentFormSetup> _assessmentFormSetup;
   AssessmentFormSetup? _loadedSetup;
   bool _loadingAssessments = true;
+  int _assessmentRequest = 0;
+  int _requirementsRequest = 0;
   String? _assessmentLoadError;
   _GradingRequirementsSnapshot? _gradingRequirements;
   bool _checkingGradingRequirements = false;
@@ -147,6 +151,12 @@ class _CompleteAssessmentWorkflowState
   _StudentRecord? _selectedEvaluationStudent;
   _StudentRecord? _selectedReportStudent;
   String _selectedClass = '';
+  Object get _selectionKey =>
+      (widget.customSchoolId, widget.viewerRole, widget.viewerName);
+
+  AssessmentStreamOption? get _selectedStream => _loadedSetup?.streams
+      .where((stream) => stream.label == _selectedClass)
+      .firstOrNull;
   bool _editingAssessment = false;
   final TextEditingController _assessmentSearchController =
       TextEditingController();
@@ -229,10 +239,12 @@ class _CompleteAssessmentWorkflowState
     if (widget.openFinalReportsOnLoad && _evaluationManager) {
       _route = _Route.finalReports;
     }
-    _assessmentApi = AssessmentApiClient(
-      accessToken: widget.accessToken,
-      onRefreshAccessToken: widget.onRefreshAccessToken,
-    );
+    _assessmentApi =
+        widget.api ??
+        AssessmentApiClient(
+          accessToken: widget.accessToken,
+          onRefreshAccessToken: widget.onRefreshAccessToken,
+        );
     _assessmentFormSetup = widget.customSchoolId.trim().isEmpty
         ? Future.error(
             const AssessmentApiException(
@@ -272,20 +284,23 @@ class _CompleteAssessmentWorkflowState
     return scopeAssessmentSetupForTeacher(setup, workspace);
   }
 
-  Future<void> _loadLiveAssessments() async {
-    if (mounted) {
-      setState(() {
-        _loadingAssessments = true;
-        _assessmentLoadError = null;
-      });
-    }
+  Future<void> _loadLiveAssessments({AssessmentStreamOption? selected}) async {
+    if (!mounted) return;
+    final request = ++_assessmentRequest;
+    _requirementsRequest++;
+    setState(() {
+      _loadingAssessments = true;
+      _assessmentLoadError = null;
+      _gradingRequirements = null;
+      _checkingGradingRequirements = false;
+      _gradingRequirementsError = null;
+      _assessments.clear();
+      if (selected != null) _selectedClass = selected.label;
+    });
     try {
       final setup = await _assessmentFormSetup;
-      if (mounted) {
-        setState(() => _loadedSetup = setup);
-      } else {
-        _loadedSetup = setup;
-      }
+      if (!mounted || request != _assessmentRequest) return;
+      _loadedSetup = setup;
       final orderedGrades = [...setup.gradeLevels]
         ..sort((a, b) {
           final aOrder = a.displayOrder == 0 ? a.id : a.displayOrder;
@@ -304,30 +319,25 @@ class _CompleteAssessmentWorkflowState
               : 'No active class streams are configured for this school.',
         );
       }
-      var stream = setup.streams.first;
-      if (_selectedClass.isEmpty && widget.initialStreamId != null) {
-        for (final option in setup.streams) {
-          if (option.id == widget.initialStreamId) {
-            stream = option;
-            break;
-          }
-        }
-      }
-      for (final option in setup.streams) {
-        if (option.label == _selectedClass) {
-          stream = option;
-          break;
-        }
-      }
+      final storage = PageStorage.maybeOf(context);
+      final remembered = storage?.readState(context, identifier: _selectionKey);
+      final stream =
+          selected ??
+          _selectedStream ??
+          setup.streams
+              .where((s) => s.id == (widget.initialStreamId ?? remembered))
+              .firstOrNull ??
+          setup.streams.first;
+      storage?.writeState(context, stream.id, identifier: _selectionKey);
+      setState(() => _selectedClass = stream.label);
       final values = await _assessmentApi.getAssessments(
         customSchoolId: widget.customSchoolId,
         streamId: stream.id,
         term: setup.termSequence,
         academicYearId: setup.academicYearId,
       );
-      if (!mounted) return;
+      if (!mounted || request != _assessmentRequest) return;
       setState(() {
-        _selectedClass = stream.label;
         final selectedId = _selectedAssessment?.id;
         _assessments
           ..clear()
@@ -343,11 +353,11 @@ class _CompleteAssessmentWorkflowState
         }
         _loadingAssessments = false;
       });
-      if (_teacherViewer) {
+      if (_teacherViewer || _selectedIsKg) {
         await _refreshGradingRequirements();
       }
     } on AssessmentApiException catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _assessmentRequest) return;
       setState(() {
         _assessmentLoadError = error.message;
         _loadingAssessments = false;
@@ -678,6 +688,7 @@ class _CompleteAssessmentWorkflowState
   }
 
   Future<_GradingRequirementsSnapshot?> _refreshGradingRequirements() async {
+    final request = ++_requirementsRequest;
     if (mounted) {
       setState(() {
         _checkingGradingRequirements = true;
@@ -686,21 +697,21 @@ class _CompleteAssessmentWorkflowState
     }
     try {
       final snapshot = await _fetchGradingRequirements();
-      if (!mounted) return snapshot;
+      if (!mounted || request != _requirementsRequest) return null;
       setState(() {
         _gradingRequirements = snapshot;
         _checkingGradingRequirements = false;
       });
       return snapshot;
     } on AssessmentApiException catch (error) {
-      if (!mounted) return null;
+      if (!mounted || request != _requirementsRequest) return null;
       setState(() {
         _checkingGradingRequirements = false;
         _gradingRequirementsError = error.message;
       });
       return null;
     } catch (_) {
-      if (!mounted) return null;
+      if (!mounted || request != _requirementsRequest) return null;
       setState(() {
         _checkingGradingRequirements = false;
         _gradingRequirementsError =
@@ -734,7 +745,10 @@ class _CompleteAssessmentWorkflowState
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
-    final duplicates = _duplicateReportComponentsBySubject();
+    final kg = const {1, 2}.contains(streams.first.gradeLevelId);
+    final duplicates = kg
+        ? const <String, List<String>>{}
+        : _duplicateReportComponentsBySubject();
     final issues = <_GradingSubjectIssue>[];
     var requiredAssessments = 0;
     var presentAssessments = 0;
@@ -753,6 +767,7 @@ class _CompleteAssessmentWorkflowState
       var missingScores = 0;
       if (rawBreakdown is Map && rawBreakdown.isNotEmpty) {
         for (final entry in rawBreakdown.entries) {
+          if (kg && entry.key != 'KG_OBSERVATION') continue;
           if (entry.value is! Map) continue;
           final component = Map<String, dynamic>.from(entry.value as Map);
           final componentLabel = _readinessAssessmentTypeLabel(
@@ -772,6 +787,10 @@ class _CompleteAssessmentWorkflowState
             missingComponents.add(componentLabel);
           }
         }
+      } else if (kg) {
+        missingComponents.add('Final subject rating');
+        requiredAssessments++;
+        requiredScores += classStudentCount;
       } else {
         missingComponents.addAll(_reportBasedAssessmentTypes);
         requiredAssessments += _reportBasedAssessmentTypes.length;
@@ -1171,11 +1190,7 @@ class _CompleteAssessmentWorkflowState
   );
 
   bool get _selectedIsKg =>
-      (_loadedSetup?.streams ?? const <AssessmentStreamOption>[]).any(
-        (stream) =>
-            stream.label == _selectedClass &&
-            (stream.gradeLevelId == 1 || stream.gradeLevelId == 2),
-      );
+      const {1, 2}.contains(_selectedStream?.gradeLevelId);
 
   String _readinessAssessmentTypeLabel(String value) =>
       switch (value.toUpperCase()) {
@@ -1217,22 +1232,25 @@ class _CompleteAssessmentWorkflowState
       _notice('No active class streams are configured for this school.');
       return;
     }
-    final result = await showDialog<String>(
+    final stream = await showDialog<AssessmentStreamOption>(
       context: context,
-      builder: (_) =>
-          _ClassSelectorDialog(action: action, streams: setup.streams),
+      builder: (_) => _ClassSelectorDialog(
+        action: action,
+        streams: setup.streams,
+        initialStream: _selectedStream,
+      ),
     );
-    if (result == null || !mounted) return;
-    setState(() => _selectedClass = result);
+    if (stream == null || !mounted) return;
+    final result = stream.label;
+    if (stream.id != _selectedStream?.id || action == 'Manage Assessments') {
+      await _loadLiveAssessments(selected: stream);
+      if (!mounted || _selectedStream?.id != stream.id) return;
+    }
     switch (action) {
       case 'Enter Assessment':
         _editingAssessment = false;
         _open(_Route.assessmentForm);
       case 'Manage Assessments':
-        if (widget.customSchoolId.trim().isNotEmpty) {
-          await _loadLiveAssessments();
-          if (!mounted) return;
-        }
         _open(_Route.assessments);
       case 'Generate Report Cards':
         if (!_evaluationManager) {
@@ -1271,16 +1289,16 @@ class _CompleteAssessmentWorkflowState
       return;
     }
     if (!mounted || setup.streams.length < 2) return;
-    final result = await showDialog<String>(
+    final result = await showDialog<AssessmentStreamOption>(
       context: context,
       builder: (_) => _ClassSelectorDialog(
         action: 'View assessments for',
         streams: setup.streams,
+        initialStream: _selectedStream,
       ),
     );
-    if (result == null || !mounted || result == _selectedClass) return;
-    setState(() => _selectedClass = result);
-    await _loadLiveAssessments();
+    if (result == null || !mounted || result.id == _selectedStream?.id) return;
+    await _loadLiveAssessments(selected: result);
   }
 
   Future<void> _openFinalReportManagement() async {
@@ -1993,9 +2011,7 @@ class _CompleteAssessmentWorkflowState
 
   Future<void> _reviewKgProgress({int? subjectId}) async {
     final setup = _loadedSetup;
-    final stream = setup?.streams
-        .where((s) => s.label == _selectedClass)
-        .firstOrNull;
+    final stream = _selectedStream;
     if (setup == null || stream == null || !_selectedIsKg) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -2011,7 +2027,9 @@ class _CompleteAssessmentWorkflowState
         ),
       ),
     );
-    if (mounted && _teacherViewer) await _refreshGradingRequirements();
+    if (mounted && _selectedStream?.id == stream.id) {
+      await _refreshGradingRequirements();
+    }
   }
 
   Widget _dashboard() {
@@ -2041,9 +2059,7 @@ class _CompleteAssessmentWorkflowState
               ) /
               scored.length;
     final assignedClassCount = _loadedSetup?.streams.length ?? 0;
-    final selectedStream = _loadedSetup?.streams
-        .where((stream) => stream.label == _selectedClass)
-        .firstOrNull;
+    final selectedStream = _selectedStream;
     final assignedSubjectCount =
         _loadedSetup?.subjects
             .where((subject) => subject.isAvailableIn(selectedStream?.id))
@@ -2051,7 +2067,7 @@ class _CompleteAssessmentWorkflowState
         0;
     return _page(
       title: _teacherViewer ? 'My Assessments' : 'Assessment Dashboard',
-      subtitle: _teacherViewer && _selectedClass.isNotEmpty
+      subtitle: _selectedClass.isNotEmpty
           ? '$_selectedClass • $_displayTerm • $_displayAcademicYear'
           : '$_displayTerm - $_displayAcademicYear',
       showBack: false,
@@ -2062,7 +2078,7 @@ class _CompleteAssessmentWorkflowState
             label: const Text('Review term progress'),
             onPressed: () => _reviewKgProgress(),
           ),
-        if (_teacherViewer && assignedClassCount > 1)
+        if (assignedClassCount > 1)
           _outlineButton(
             'Change class',
             Icons.swap_horiz_rounded,
@@ -2116,36 +2132,60 @@ class _CompleteAssessmentWorkflowState
           ),
           const SizedBox(height: 18),
         ],
-        LayoutBuilder(
-          builder: (_, constraints) => _statGrid(constraints.maxWidth, [
-            (
-              _teacherViewer ? 'MY ASSESSMENTS' : 'ACTIVE ASSESSMENTS',
-              '${_assessments.length}',
-              _teacherViewer ? 'For $_selectedClass' : 'For the selected term',
-            ),
-            (
-              'FULLY GRADED',
-              '$completed',
-              _selectedIsKg
-                  ? 'All student entries complete'
-                  : 'Assessments with all scores',
-            ),
-            (
-              'AVG SCORE',
-              _selectedIsKg && scored.isEmpty
-                  ? '—'
-                  : average.toStringAsFixed(1),
-              'Raw score across assessments',
-            ),
-            (
-              _selectedIsKg ? 'ENTRY PROGRESS' : 'SCORE ENTRY',
-              requiredScores == 0
-                  ? '0%'
-                  : '${(enteredScores * 100 / requiredScores).toStringAsFixed(0)}%',
-              '$enteredScores of $requiredScores ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
-            ),
-          ]),
-        ),
+        if (_loadingAssessments && widget.customSchoolId.isNotEmpty)
+          const LinearProgressIndicator()
+        else if (_assessmentLoadError != null &&
+            widget.customSchoolId.isNotEmpty)
+          OutlinedButton.icon(
+            onPressed: _loadLiveAssessments,
+            icon: const Icon(Icons.refresh),
+            label: Text('$_assessmentLoadError · Try again'),
+          )
+        else
+          LayoutBuilder(
+            builder: (_, constraints) => _statGrid(constraints.maxWidth, [
+              (
+                _teacherViewer ? 'MY ASSESSMENTS' : 'ACTIVE ASSESSMENTS',
+                '${_assessments.length}',
+                _selectedClass.isNotEmpty
+                    ? 'For $_selectedClass'
+                    : 'For the selected term',
+              ),
+              (
+                'FULLY GRADED',
+                '$completed',
+                _selectedIsKg
+                    ? 'All student entries complete'
+                    : 'Assessments with all scores',
+              ),
+              (
+                'AVG SCORE',
+                _selectedIsKg && scored.isEmpty
+                    ? '—'
+                    : average.toStringAsFixed(1),
+                'Raw score across assessments',
+              ),
+              (
+                _selectedIsKg ? 'ENTRY PROGRESS' : 'SCORE ENTRY',
+                requiredScores == 0
+                    ? '0%'
+                    : '${(enteredScores * 100 / requiredScores).toStringAsFixed(0)}%',
+                '$enteredScores of $requiredScores ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
+              ),
+              if (_selectedIsKg)
+                (
+                  'FINAL SUBJECT RATINGS',
+                  _gradingRequirements == null
+                      ? '—'
+                      : '${_gradingRequirements!.enteredScores} of ${_gradingRequirements!.requiredScores}',
+                  _checkingGradingRequirements
+                      ? 'Checking ratings…'
+                      : _gradingRequirementsError != null
+                      ? 'Unable to load ratings'
+                      : 'Across ${_gradingRequirements?.totalSubjects ?? 0} learning areas',
+                ),
+            ]),
+          ),
         if (_teacherViewer) ...[
           if (_gradingRequirements?.met == true) ...[
             const SizedBox(height: 18),
@@ -2235,7 +2275,7 @@ class _CompleteAssessmentWorkflowState
                         (a) => _listTile(
                           title: a.title,
                           subtitle:
-                              '${a.subject} - ${a.entered}/${a.totalStudents} scores entered',
+                              '${a.subject} - ${a.entered}/${a.totalStudents} ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
                           badge: a.status,
                           onTap: () => _openAssessment(a),
                         ),
@@ -11354,6 +11394,7 @@ class _CompleteAssessmentWorkflowState
       children: items
           .map(
             (item) => SizedBox(
+              key: ValueKey(item.$1),
               width: width,
               child: _card(
                 Padding(
@@ -14740,20 +14781,23 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
 }
 
 class _ClassSelectorDialog extends StatefulWidget {
-  const _ClassSelectorDialog({required this.action, required this.streams});
+  const _ClassSelectorDialog({
+    required this.action,
+    required this.streams,
+    this.initialStream,
+  });
 
   final String action;
   final List<AssessmentStreamOption> streams;
+  final AssessmentStreamOption? initialStream;
 
   @override
   State<_ClassSelectorDialog> createState() => _ClassSelectorDialogState();
 }
 
 class _ClassSelectorDialogState extends State<_ClassSelectorDialog> {
-  late String _grade = widget.streams.first.gradeName;
-  late int _streamId = widget.streams
-      .firstWhere((stream) => stream.gradeName == _grade)
-      .id;
+  late String _grade = (widget.initialStream ?? widget.streams.first).gradeName;
+  late int _streamId = (widget.initialStream ?? widget.streams.first).id;
 
   List<String> get _grades =>
       widget.streams.map((stream) => stream.gradeName).toSet().toList();
@@ -14818,7 +14862,7 @@ class _ClassSelectorDialogState extends State<_ClassSelectorDialog> {
         FilledButton(
           onPressed: () => Navigator.pop(
             context,
-            widget.streams.firstWhere((stream) => stream.id == _streamId).label,
+            widget.streams.firstWhere((stream) => stream.id == _streamId),
           ),
           child: const Text('Continue'),
         ),

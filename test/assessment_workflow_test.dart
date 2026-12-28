@@ -1,8 +1,154 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:school_management_app/src/assessments/data/assessment_api_client.dart';
 import 'package:school_management_app/src/assessments/presentation/assessment_workflow_screen.dart';
 
+class _KgDashboardApi extends AssessmentApiClient {
+  _KgDashboardApi() : super(accessToken: 'test');
+
+  @override
+  Future<AssessmentFormSetup> getFormSetup(String customSchoolId) async =>
+      const AssessmentFormSetup(
+        streams: [
+          AssessmentStreamOption(
+            id: 41,
+            gradeLevelId: 1,
+            gradeName: 'KG1',
+            streamName: 'Section 1',
+            studentCount: 3,
+          ),
+          AssessmentStreamOption(
+            id: 52,
+            gradeLevelId: 2,
+            gradeName: 'KG2',
+            streamName: 'Section 1',
+            studentCount: 3,
+          ),
+        ],
+        gradeLevels: [],
+        subjects: [],
+        academicYearId: 1,
+        academicYearName: '2026-2027',
+        termId: 2,
+        termName: 'Second Term',
+        termSequence: 2,
+        termClosed: false,
+      );
+
+  @override
+  Future<List<Map<String, dynamic>>> getAssessments({
+    required String customSchoolId,
+    required int streamId,
+    required int term,
+    required int academicYearId,
+  }) async => [
+    for (int i = 0; i < (streamId == 41 ? 1 : 4); i++)
+      {
+        'assessmentId': 'A$i',
+        'title': 'Assignment $i',
+        'streamId': streamId,
+        'subjectName': 'Mathematics',
+        'totalStudents': 3,
+        'scoresEntered': 3,
+        'maxScore': i == 0 ? 5 : null,
+        'status': 'COMPLETE',
+      },
+  ];
+
+  @override
+  Future<Map<String, dynamic>> getStreamReportReadiness({
+    required String customSchoolId,
+    required int streamId,
+    required int term,
+    required int academicYearId,
+    int? academicTermId,
+  }) async => {
+    'totalStudents': 3,
+    'subjectBreakdown': [
+      for (int i = 0; i < 6; i++)
+        {
+          'subjectName': 'Subject $i',
+          'assessmentBreakdown': {
+            'KG_OBSERVATION': {
+              'exists': true,
+              'totalStudents': 3,
+              'studentsScored': streamId == 41 && i == 0 ? 2 : 3,
+            },
+          },
+        },
+    ],
+  };
+}
+
 void main() {
+  testWidgets(
+    'KG dashboard retains the selected stream and counts ratings separately',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _KgDashboardApi();
+      Widget workflow(int revision) => CompleteAssessmentWorkflow(
+        key: ValueKey(revision),
+        api: api,
+        schoolName: 'SMA School',
+        term: 'Second Term',
+        academicYear: '2026-2027',
+        customSchoolId: 'SCH',
+        accessToken: 'test',
+        viewerName: 'Test Administrator',
+        viewerRole: 'Administrator',
+      );
+      final revision = ValueNotifier(0);
+      addTearDown(revision.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<int>(
+              valueListenable: revision,
+              builder: (_, value, _) => workflow(value),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('17 of 18'), findsOneWidget);
+      expect(find.text('3 of 3 entries recorded'), findsOneWidget);
+      await tester.tap(find.text('Manage Assessments'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('KG1'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('KG2').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(find.text('KG2 - Section 1'), findsOneWidget);
+      await tester.tap(find.text('Dashboard'));
+      await tester.pumpAndSettle();
+      for (int i = 0; i < 2; i++) {
+        expect(
+          find.text('KG2 - Section 1 • Second Term • 2026-2027'),
+          findsOneWidget,
+        );
+        expect(find.text('12 of 12 entries recorded'), findsOneWidget);
+        expect(find.text('FINAL SUBJECT RATINGS'), findsOneWidget);
+        expect(find.text('18 of 18'), findsOneWidget);
+        for (final metric in ['ACTIVE ASSESSMENTS', 'FULLY GRADED']) {
+          expect(
+            find.descendant(
+              of: find.byKey(ValueKey(metric)),
+              matching: find.text('4'),
+            ),
+            findsOneWidget,
+          );
+        }
+        revision.value++;
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
   Future<void> pumpWorkflow(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1440, 1000);
     tester.view.devicePixelRatio = 1;
