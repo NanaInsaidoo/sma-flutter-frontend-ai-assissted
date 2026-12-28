@@ -105,14 +105,6 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
       type: _SubjectType.core,
       source: _SubjectSource.ges,
     ),
-    _Subject(
-      name: 'Physical Education & Health',
-      code: 'PEH-KG1-001',
-      description: 'Motor skills and health',
-      icon: '⚽',
-      type: _SubjectType.core,
-      source: _SubjectSource.ges,
-    ),
   ];
 
   final List<_Subject> _customSubjects = [

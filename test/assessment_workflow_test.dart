@@ -26,7 +26,32 @@ class _KgDashboardApi extends AssessmentApiClient {
           ),
         ],
         gradeLevels: [],
-        subjects: [],
+        subjects: [
+          AssessmentSubjectOption(
+            id: 101,
+            gradeLevelId: 1,
+            name: 'Language and Literacy',
+            availableStreamIds: {41},
+          ),
+          AssessmentSubjectOption(
+            id: 102,
+            gradeLevelId: 1,
+            name: 'Our World and Our People',
+            availableStreamIds: {41},
+          ),
+          AssessmentSubjectOption(
+            id: 201,
+            gradeLevelId: 2,
+            name: 'Language and Literacy',
+            availableStreamIds: {52},
+          ),
+          AssessmentSubjectOption(
+            id: 202,
+            gradeLevelId: 2,
+            name: 'Our World and Our People',
+            availableStreamIds: {52},
+          ),
+        ],
         academicYearId: 1,
         academicYearName: '2026-2027',
         termId: 2,
@@ -44,7 +69,10 @@ class _KgDashboardApi extends AssessmentApiClient {
   }) async => [
     for (int i = 0; i < (streamId == 41 ? 1 : 4); i++)
       {
-        'assessmentId': 'A$i',
+        'assessmentId': 'A$streamId-$i',
+        'createdAt': streamId == 41
+            ? '2027-01-20T10:00:00'
+            : [2027, 1, 21, 10, i],
         'title': 'Assignment $i',
         'streamId': streamId,
         'subjectName': 'Mathematics',
@@ -90,6 +118,12 @@ class _KgDashboardApi extends AssessmentApiClient {
         },
     ],
   };
+
+  @override
+  Future<Map<String, dynamic>> getTermEvaluationDashboard({
+    required String schoolId,
+    required int termId,
+  }) async => {};
 
   @override
   Future<List<Map<String, dynamic>>> getReportCardRemarks({
@@ -141,15 +175,13 @@ void main() {
             accessToken: 'test',
             viewerName: 'Test Administrator',
             viewerRole: 'Administrator',
-            initialStreamId: 52,
+            openFinalReportsOnLoad: true,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Generate Report Cards'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Continue'));
+    await tester.tap(find.text('Open class').last);
     await tester.pumpAndSettle();
     await tester.tap(
       find.byKey(const ValueKey('select-all-visible-report-students')),
@@ -194,7 +226,7 @@ void main() {
   });
 
   testWidgets(
-    'KG dashboard retains the selected stream and counts ratings separately',
+    'admin dashboard shows school totals and one latest assessment per section',
     (tester) async {
       tester.view.physicalSize = const Size(1440, 1000);
       tester.view.devicePixelRatio = 1;
@@ -225,8 +257,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('17 of 18'), findsOneWidget);
-      expect(find.text('3 of 3 entries recorded'), findsOneWidget);
+      expect(find.text('AVG SCORE'), findsNothing);
+      expect(find.text('15 of 15 entries recorded'), findsOneWidget);
+      expect(find.text('Assignment 3'), findsOneWidget);
+      expect(find.text('Assignment 1'), findsNothing);
+      expect(find.text('21 Jan 2027'), findsOneWidget);
+      expect(find.text('20 Jan 2027'), findsOneWidget);
+      expect(find.text('KG1 - Section 1'), findsOneWidget);
+      expect(find.text('KG2 - Section 1'), findsOneWidget);
       await tester.tap(find.text('Manage Assessments'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('KG1'));
@@ -239,24 +277,68 @@ void main() {
       await tester.tap(find.text('Dashboard'));
       await tester.pumpAndSettle();
       for (int i = 0; i < 2; i++) {
-        expect(
-          find.text('KG2 - Section 1 • Second Term • 2026-2027'),
-          findsOneWidget,
-        );
-        expect(find.text('12 of 12 entries recorded'), findsOneWidget);
-        expect(find.text('FINAL SUBJECT RATINGS'), findsOneWidget);
-        expect(find.text('18 of 18'), findsOneWidget);
+        expect(find.text('Assessment Dashboard'), findsOneWidget);
+        expect(find.text('15 of 15 entries recorded'), findsOneWidget);
+        expect(find.text('FINAL SUBJECT RATINGS'), findsNothing);
         for (final metric in ['ACTIVE ASSESSMENTS', 'FULLY GRADED']) {
           expect(
             find.descendant(
               of: find.byKey(ValueKey(metric)),
-              matching: find.text('4'),
+              matching: find.text('5'),
             ),
             findsOneWidget,
           );
         }
         revision.value++;
         await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'KG assignments guide teachers to name the language in the title',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final stream in [41, 52]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CompleteAssessmentWorkflow(
+                key: ValueKey(stream),
+                initialStreamId: stream,
+                api: _KgDashboardApi(),
+                schoolName: 'SMA School',
+                term: 'Second Term',
+                academicYear: '2026-2027',
+                customSchoolId: 'SCH',
+                accessToken: 'test',
+                viewerName: 'Test Administrator',
+                viewerRole: 'Administrator',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('New Assessment'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Select Subject'));
+        await tester.pumpAndSettle();
+        expect(find.text('Our World and Our People'), findsOneWidget);
+        await tester.tap(find.text('Language and Literacy'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Include the language and skill in the title.'),
+          findsOneWidget,
+        );
+        expect(find.text('Learning indicators (optional)'), findsOneWidget);
+        await tester.enterText(
+          find.byType(TextFormField).first,
+          'Ga – naming objects',
+        );
+        expect(find.text('Ga – naming objects'), findsOneWidget);
       }
     },
   );

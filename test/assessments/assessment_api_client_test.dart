@@ -157,6 +157,32 @@ void main() {
       expect(result['assessmentId'], 'ASM-100');
     });
 
+    test(
+      'loads every assessment page for the selected stream and term',
+      () async {
+        final api = AssessmentApiClient(
+          accessToken: 'test-token',
+          client: MockClient((request) async {
+            final query = request.url.queryParameters;
+            expect(query['streamId'], '7');
+            expect(query['term'], '2');
+            expect(query['academicYearId'], '3');
+            return http.Response(
+              '{"assessments":[{"assessmentId":"ASM-${query['page']}"}],"totalPages":2}',
+              200,
+            );
+          }),
+        );
+        final records = await api.getAssessments(
+          customSchoolId: 'SCHOOL-1',
+          streamId: 7,
+          term: 2,
+          academicYearId: 3,
+        );
+        expect(records.map((item) => item['assessmentId']), ['ASM-0', 'ASM-1']);
+      },
+    );
+
     test('loads and deletes persisted assessments', () async {
       final requests = <http.Request>[];
       final api = AssessmentApiClient(

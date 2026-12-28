@@ -86,6 +86,49 @@ class AssessmentApiClient {
     );
   }
 
+  Future<Map<String, dynamic>> getKgMotorNote({
+    required String schoolId,
+    required int streamId,
+    required String studentId,
+    required int term,
+    required int academicYearId,
+  }) async {
+    final query = Uri(
+      queryParameters: {
+        'streamId': '$streamId',
+        'studentId': studentId,
+        'term': '$term',
+        'academicYearId': '$academicYearId',
+      },
+    ).query;
+    final path =
+        '/api/grades/schools/${Uri.encodeComponent(schoolId)}/kg-observations/motor-skills';
+    return _map(_decodeBody(await _send('$path?$query')));
+  }
+
+  Future<void> saveKgMotorNote({
+    required String schoolId,
+    required int streamId,
+    required String studentId,
+    required int term,
+    required int academicYearId,
+    required String observation,
+    String? vacationOverrideReason,
+  }) async {
+    await _send(
+      '/api/grades/schools/${Uri.encodeComponent(schoolId)}/kg-observations/motor-skills',
+      method: 'PUT',
+      body: {
+        'streamId': streamId,
+        'studentId': studentId,
+        'term': term,
+        'academicYearId': academicYearId,
+        'observation': observation,
+        'vacationOverrideReason': vacationOverrideReason,
+      },
+    );
+  }
+
   Future<AssessmentFormSetup> getFormSetup(String customSchoolId) async {
     final schoolPath = Uri.encodeComponent(customSchoolId);
     final responses = await Future.wait([
@@ -281,21 +324,29 @@ class AssessmentApiClient {
     required int academicYearId,
   }) async {
     final schoolPath = Uri.encodeComponent(customSchoolId);
-    final query = Uri(
-      queryParameters: {
-        'streamId': '$streamId',
-        'term': '$term',
-        'academicYearId': '$academicYearId',
-        'page': '0',
-        'size': '100',
-      },
-    ).query;
-    final decoded = _map(
-      _decodeBody(
-        await _send('/api/sba-new/schools/$schoolPath/assessments?$query'),
-      ),
-    );
-    return _list(decoded['assessments']).map(_map).toList();
+    final assessments = <Map<String, dynamic>>[];
+    var page = 0;
+    int totalPages;
+    do {
+      final query = Uri(
+        queryParameters: {
+          'streamId': '$streamId',
+          'term': '$term',
+          'academicYearId': '$academicYearId',
+          'page': '$page',
+          'size': '100',
+        },
+      ).query;
+      final decoded = _map(
+        _decodeBody(
+          await _send('/api/sba-new/schools/$schoolPath/assessments?$query'),
+        ),
+      );
+      assessments.addAll(_list(decoded['assessments']).map(_map));
+      totalPages = _int(decoded['totalPages']) ?? 1;
+      page++;
+    } while (page < totalPages);
+    return assessments;
   }
 
   Future<Map<String, dynamic>> getAssessment({

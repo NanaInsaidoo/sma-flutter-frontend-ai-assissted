@@ -238,6 +238,8 @@ class _CompleteAssessmentWorkflowState
     super.initState();
     if (widget.openFinalReportsOnLoad && _evaluationManager) {
       _route = _Route.finalReports;
+    } else if (_evaluationManager && widget.initialStreamId != null) {
+      _route = _Route.assessments;
     }
     _assessmentApi =
         widget.api ??
@@ -286,6 +288,8 @@ class _CompleteAssessmentWorkflowState
 
   Future<void> _loadLiveAssessments({AssessmentStreamOption? selected}) async {
     if (!mounted) return;
+    final schoolwide =
+        _evaluationManager && _route == _Route.dashboard && selected == null;
     final request = ++_assessmentRequest;
     _requirementsRequest++;
     setState(() {
@@ -295,6 +299,7 @@ class _CompleteAssessmentWorkflowState
       _checkingGradingRequirements = false;
       _gradingRequirementsError = null;
       _assessments.clear();
+      if (schoolwide) _selectedClass = '';
       if (selected != null) _selectedClass = selected.label;
     });
     try {
@@ -312,36 +317,45 @@ class _CompleteAssessmentWorkflowState
           .where((name) => name.isNotEmpty)
           .toSet()
           .toList();
-      if (setup.streams.isEmpty) {
+      if (setup.streams.isEmpty && !schoolwide) {
         throw AssessmentApiException(
           _teacherViewer
               ? 'No active class is assigned to this teacher account.'
               : 'No active class streams are configured for this school.',
         );
       }
-      final storage = PageStorage.maybeOf(context);
-      final remembered = storage?.readState(context, identifier: _selectionKey);
-      final stream =
-          selected ??
-          _selectedStream ??
-          setup.streams
-              .where((s) => s.id == (widget.initialStreamId ?? remembered))
-              .firstOrNull ??
-          setup.streams.first;
-      storage?.writeState(context, stream.id, identifier: _selectionKey);
-      setState(() => _selectedClass = stream.label);
-      final values = await _assessmentApi.getAssessments(
-        customSchoolId: widget.customSchoolId,
-        streamId: stream.id,
-        term: setup.termSequence,
-        academicYearId: setup.academicYearId,
-      );
+      final streams = schoolwide
+          ? setup.streams
+          : [_resolveStream(setup, selected)];
+      final records = <_AssessmentRecord>[];
+      // Keep requests bounded for schools with many sections.
+      for (var offset = 0; offset < streams.length; offset += 5) {
+        final batches = await Future.wait(
+          streams
+              .skip(offset)
+              .take(5)
+              .map(
+                (stream) => _assessmentApi.getAssessments(
+                  customSchoolId: widget.customSchoolId,
+                  streamId: stream.id,
+                  term: setup.termSequence,
+                  academicYearId: setup.academicYearId,
+                ),
+              ),
+        );
+        if (!mounted || request != _assessmentRequest) return;
+        records.addAll(
+          batches
+              .expand((batch) => batch)
+              .map((item) => _assessmentFromApi(item, setup)),
+        );
+      }
       if (!mounted || request != _assessmentRequest) return;
       setState(() {
         final selectedId = _selectedAssessment?.id;
         _assessments
           ..clear()
-          ..addAll(values.map((item) => _assessmentFromApi(item, setup)));
+          ..addAll(records);
         if (selectedId != null) {
           final refreshed = _assessments.where(
             (assessment) => assessment.id == selectedId,
@@ -353,7 +367,7 @@ class _CompleteAssessmentWorkflowState
         }
         _loadingAssessments = false;
       });
-      if (_teacherViewer || _selectedIsKg) {
+      if (!schoolwide && (_teacherViewer || _selectedIsKg)) {
         await _refreshGradingRequirements();
       }
     } on AssessmentApiException catch (error) {
@@ -363,6 +377,29 @@ class _CompleteAssessmentWorkflowState
         _loadingAssessments = false;
       });
     }
+  }
+
+  AssessmentStreamOption _resolveStream(
+    AssessmentFormSetup setup,
+    AssessmentStreamOption? selected,
+  ) {
+    final storage = PageStorage.maybeOf(context);
+    final remembered = storage?.readState(context, identifier: _selectionKey);
+    final stream =
+        selected ??
+        _selectedStream ??
+        setup.streams
+            .where((s) => s.id == (widget.initialStreamId ?? remembered))
+            .firstOrNull;
+    if (stream == null && _evaluationManager) {
+      throw const AssessmentApiException(
+        'This section is no longer available. Return to the dashboard to choose a class.',
+      );
+    }
+    final current = stream ?? setup.streams.first;
+    storage?.writeState(context, current.id, identifier: _selectionKey);
+    setState(() => _selectedClass = current.label);
+    return current;
   }
 
   _AssessmentRecord _assessmentFromApi(
@@ -447,6 +484,7 @@ class _CompleteAssessmentWorkflowState
       createdBy: item['createdBy']?.toString() ?? '',
       updatedBy: item['updatedBy']?.toString() ?? '',
       createdAt: _displayApiDateTime(item['createdAt']),
+      createdOn: _parseApiDate(item['createdAt']),
       updatedAt: _displayApiDateTime(item['updatedAt']),
     );
   }
@@ -456,17 +494,24 @@ class _CompleteAssessmentWorkflowState
   double _jsonNumber(dynamic value) =>
       value is num ? value.toDouble() : double.tryParse('$value') ?? 0;
 
-  String _displayApiDate(dynamic value) {
-    DateTime? date;
+  DateTime? _parseApiDate(dynamic value) {
+    if (value is DateTime) return value;
     if (value is List && value.length >= 3) {
-      date = DateTime(
+      return DateTime(
         _jsonInt(value[0]),
         _jsonInt(value[1]),
         _jsonInt(value[2]),
+        value.length > 3 ? _jsonInt(value[3]) : 0,
+        value.length > 4 ? _jsonInt(value[4]) : 0,
+        value.length > 5 ? _jsonInt(value[5]) : 0,
+        value.length > 6 ? _jsonInt(value[6]) ~/ 1000000 : 0,
       );
-    } else {
-      date = DateTime.tryParse(value?.toString() ?? '');
     }
+    return DateTime.tryParse(value?.toString() ?? '');
+  }
+
+  String _displayApiDate(dynamic value) {
+    final date = _parseApiDate(value);
     if (date == null) return value?.toString() ?? '';
     const months = [
       'Jan',
@@ -487,18 +532,7 @@ class _CompleteAssessmentWorkflowState
 
   String _displayApiDateTime(dynamic value) {
     if (value == null) return '';
-    DateTime? date;
-    if (value is List && value.length >= 5) {
-      date = DateTime(
-        _jsonInt(value[0]),
-        _jsonInt(value[1]),
-        _jsonInt(value[2]),
-        _jsonInt(value[3]),
-        _jsonInt(value[4]),
-      );
-    } else {
-      date = DateTime.tryParse(value.toString());
-    }
+    final date = _parseApiDate(value);
     if (date == null) return value.toString();
     return '${_displayApiDate(date.toIso8601String())} '
         '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
@@ -548,6 +582,9 @@ class _CompleteAssessmentWorkflowState
         ? _Route.dashboard
         : _history.removeLast();
     setState(() => _route = destination);
+    if (destination == _Route.dashboard && _evaluationManager) {
+      _loadLiveAssessments();
+    }
     if (destination == _Route.finalReports) {
       _loadFinalReportOverview();
     }
@@ -567,6 +604,7 @@ class _CompleteAssessmentWorkflowState
       final setup = await _assessmentFormSetup;
       if (!mounted) return;
       _selectedAssessment = _assessmentFromApi(detail, setup);
+      _selectedClass = _selectedAssessment!.className;
       _open(_Route.assessmentDetail);
     } on AssessmentApiException catch (error) {
       if (mounted) _notice(error.message);
@@ -2017,6 +2055,8 @@ class _CompleteAssessmentWorkflowState
       MaterialPageRoute<void>(
         builder: (_) => KgObservationScreen(
           api: _assessmentApi,
+          showMotorNotes:
+              widget.viewerRole.trim().toUpperCase() != 'SUBJECT_TEACHER',
           schoolId: widget.customSchoolId,
           setup: setup,
           streamId: stream.id,
@@ -2032,7 +2072,215 @@ class _CompleteAssessmentWorkflowState
     }
   }
 
+  Widget _adminDashboard() {
+    final streams = _loadedSetup?.streams ?? const <AssessmentStreamOption>[];
+    final completed = _assessments
+        .where((a) => a.totalStudents > 0 && a.entered >= a.totalStudents)
+        .length;
+    final entered = _assessments.fold<int>(0, (sum, a) => sum + a.entered);
+    final required = _assessments.fold<int>(
+      0,
+      (sum, a) => sum + a.totalStudents,
+    );
+    final percent = required == 0 ? 0 : (100 * entered / required).round();
+    final ordered = [..._assessments]
+      ..sort((a, b) {
+        final byDate = (b.createdOn?.microsecondsSinceEpoch ?? 0).compareTo(
+          a.createdOn?.microsecondsSinceEpoch ?? 0,
+        );
+        return byDate != 0 ? byDate : a.id.compareTo(b.id);
+      });
+    final seen = <int>{};
+    final recent = ordered.where((a) => seen.add(a.streamId)).take(5).toList();
+    return _page(
+      title: 'Assessment Dashboard',
+      subtitle: '$_displayTerm • $_displayAcademicYear',
+      showBack: false,
+      actions: [
+        FilledButton.icon(
+          onPressed: _loadingAssessments && widget.customSchoolId.isNotEmpty
+              ? null
+              : () => _selectClass('Manage Assessments'),
+          icon: const Icon(Icons.assignment_outlined, size: 18),
+          label: const Text('Manage Assessments'),
+        ),
+      ],
+      children: [
+        if (_loadingAssessments && widget.customSchoolId.isNotEmpty)
+          const LinearProgressIndicator()
+        else if (_assessmentLoadError != null &&
+            widget.customSchoolId.isNotEmpty)
+          OutlinedButton.icon(
+            onPressed: _loadLiveAssessments,
+            icon: const Icon(Icons.refresh),
+            label: Text('$_assessmentLoadError · Try again'),
+          )
+        else ...[
+          LayoutBuilder(
+            builder: (_, constraints) => _statGrid(
+              constraints.maxWidth,
+              [
+                (
+                  'ACTIVE ASSESSMENTS',
+                  '${_assessments.length}',
+                  'Across ${streams.length} ${streams.length == 1 ? 'class' : 'classes'}',
+                ),
+                ('FULLY GRADED', '$completed', 'All entries recorded'),
+                (
+                  'ENTRY PROGRESS',
+                  '$percent%',
+                  '$entered of $required entries recorded',
+                ),
+              ],
+              entryProgress: required == 0 ? 0 : entered / required,
+            ),
+          ),
+          const SizedBox(height: 18),
+          _section(
+            title: 'Recent Assessments',
+            child: recent.isEmpty
+                ? const Text('No assessments recorded this term.')
+                : LayoutBuilder(
+                    builder: (_, constraints) => Column(
+                      children: [
+                        if (constraints.maxWidth >= 700)
+                          const Row(
+                            children: [
+                              Expanded(
+                                flex: 5,
+                                child: _FinalReportHeader('ASSESSMENT'),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: _FinalReportHeader('CLASS'),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: _FinalReportHeader('DATE CREATED'),
+                              ),
+                              SizedBox(
+                                width: 100,
+                                child: _FinalReportHeader(
+                                  'ENTRIES',
+                                  centered: true,
+                                ),
+                              ),
+                            ],
+                          ),
+                        if (constraints.maxWidth >= 700)
+                          const SizedBox(height: 10),
+                        for (final assessment in recent) ...[
+                          const Divider(height: 1),
+                          _recentAssessment(
+                            assessment,
+                            compact: constraints.maxWidth < 700,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _recentAssessment(
+    _AssessmentRecord assessment, {
+    required bool compact,
+  }) {
+    final created = assessment.createdOn == null
+        ? '—'
+        : _displayApiDate(assessment.createdOn);
+    final status = assessment.entered == 0
+        ? 'Not started'
+        : assessment.entered >= assessment.totalStudents
+        ? 'Graded'
+        : 'In progress';
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          assessment.title,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        Text(
+          assessment.subject,
+          style: const TextStyle(color: AppColors.muted, fontSize: 13),
+        ),
+        if (compact) ...[
+          Text(assessment.className),
+          Text(
+            'Created $created',
+            style: const TextStyle(color: AppColors.muted, fontSize: 12),
+          ),
+        ],
+      ],
+    );
+    return InkWell(
+      onTap: () => _openAssessment(assessment),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 5,
+              child: Row(
+                children: [
+                  if (!compact) ...[
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: AppColors.greenSoft,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        status == 'Graded'
+                            ? Icons.assignment_turned_in_outlined
+                            : Icons.assignment_outlined,
+                        color: AppColors.green,
+                        size: 19,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(child: details),
+                ],
+              ),
+            ),
+            if (!compact) ...[
+              Expanded(flex: 3, child: Text(assessment.className)),
+              Expanded(flex: 2, child: Text(created)),
+            ],
+            SizedBox(
+              width: compact ? 82 : 100,
+              child: Column(
+                children: [
+                  Text('${assessment.entered}/${assessment.totalStudents}'),
+                  Text(
+                    status,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: status == 'Graded'
+                          ? AppColors.green
+                          : status == 'In progress'
+                          ? AppColors.amber
+                          : AppColors.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _dashboard() {
+    if (_evaluationManager) return _adminDashboard();
     final completed = _assessments
         .where(
           (assessment) =>
@@ -2769,9 +3017,16 @@ class _CompleteAssessmentWorkflowState
                   ),
                 ],
               );
-              final actions = Row(
-                mainAxisSize: MainAxisSize.min,
+              final actions = Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
+                  if (_selectedIsKg && _evaluationManager)
+                    OutlinedButton.icon(
+                      onPressed: _reviewKgProgress,
+                      icon: const Icon(Icons.insights_outlined, size: 16),
+                      label: const Text('Review term progress'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: _checkingGradingRequirements
                         ? null
@@ -2779,7 +3034,6 @@ class _CompleteAssessmentWorkflowState
                     icon: const Icon(Icons.fact_check_outlined, size: 15),
                     label: const Text('Check grading requirements'),
                   ),
-                  const SizedBox(width: 8),
                   FilledButton.icon(
                     onPressed: () {
                       _editingAssessment = false;
@@ -2799,7 +3053,7 @@ class _CompleteAssessmentWorkflowState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: title),
-                        actions,
+                        Flexible(child: actions),
                       ],
                     );
             },
@@ -4119,7 +4373,9 @@ class _CompleteAssessmentWorkflowState
                   : 'Assessment created.',
             );
             _back();
-            _loadLiveAssessments();
+            if (_route != _Route.dashboard || !_evaluationManager) {
+              _loadLiveAssessments();
+            }
           },
         );
       },
@@ -11407,7 +11663,11 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
-  Widget _statGrid(double maxWidth, List<(String, String, String)> items) {
+  Widget _statGrid(
+    double maxWidth,
+    List<(String, String, String)> items, {
+    double? entryProgress,
+  }) {
     final columns = maxWidth >= 1050
         ? (items.length > 5 ? 5 : items.length)
         : maxWidth >= 620
@@ -11450,6 +11710,19 @@ class _CompleteAssessmentWorkflowState
                         item.$3,
                         style: const TextStyle(color: AppColors.muted),
                       ),
+                      if (entryProgress != null) ...[
+                        const SizedBox(height: 8),
+                        if (item.$1 == 'ENTRY PROGRESS')
+                          LinearProgressIndicator(
+                            value: entryProgress,
+                            minHeight: 5,
+                            borderRadius: BorderRadius.circular(5),
+                            color: AppColors.green,
+                            backgroundColor: AppColors.border,
+                          )
+                        else
+                          const SizedBox(height: 5),
+                      ],
                     ],
                   ),
                 ),
@@ -11911,6 +12184,25 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
 
   bool get _kg => const {1, 2}.contains(_selectedStream?.gradeLevelId);
 
+  bool get _kgLiteracy =>
+      _kg &&
+      (_subject == 'Language and Literacy' || _subject == 'English Language');
+
+  InputDecoration _titleDecoration({required bool editing}) {
+    return InputDecoration(
+      labelText: editing ? 'Title' : 'Assessment Title *',
+      hintText: _kgLiteracy
+          ? 'e.g., Twi spelling – familiar words'
+          : editing
+          ? 'Enter assessment title'
+          : 'e.g., Fractions Exercise 1',
+      helperText: _kgLiteracy
+          ? 'Include the language and skill in the title.'
+          : null,
+      helperMaxLines: 2,
+    );
+  }
+
   String get _gradeName =>
       _selectedStream?.gradeName ?? widget.source?.gradeName ?? '';
 
@@ -12089,10 +12381,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
                         children: [
                           TextFormField(
                             controller: _title,
-                            decoration: const InputDecoration(
-                              labelText: 'Title',
-                              hintText: 'Enter assessment title',
-                            ),
+                            decoration: _titleDecoration(editing: true),
                             autovalidateMode:
                                 AutovalidateMode.onUserInteraction,
                             validator: (value) =>
@@ -12638,10 +12927,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
             _responsivePair(
               TextFormField(
                 controller: _title,
-                decoration: const InputDecoration(
-                  labelText: 'Assessment Title *',
-                  hintText: 'e.g., Fractions Exercise 1',
-                ),
+                decoration: _titleDecoration(editing: false),
                 autovalidateMode: AutovalidateMode.onUserInteraction,
                 validator: (value) => value == null || value.trim().isEmpty
                     ? 'Enter the assessment title'
@@ -12836,9 +13122,11 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
             ),
           ),
           const Divider(height: 28),
-          const Text(
-            'Search Learning Indicators *',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          Text(
+            _kg
+                ? 'Learning indicators (optional)'
+                : 'Search Learning Indicators *',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
           TextField(
@@ -12846,8 +13134,11 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
             readOnly: true,
             onTap: _openCurriculumDrawer,
             decoration: InputDecoration(
-              hintText:
-                  'Type indicator code or keyword... (e.g., B5.1.2 or fractions)',
+              hintText: _kgLiteracy
+                  ? 'Search by skill, e.g., letter sounds'
+                  : _kg
+                  ? 'Search by skill or indicator code'
+                  : 'Type indicator code or keyword... (e.g., B5.1.2 or fractions)',
               prefixIcon: const Icon(Icons.search),
               errorText: _indicatorError,
               suffixIcon: IconButton(
@@ -15837,6 +16128,7 @@ class _AssessmentRecord {
     this.createdBy = '',
     this.updatedBy = '',
     this.createdAt = '',
+    this.createdOn,
     this.updatedAt = '',
     this.editDeleteBlockedReason,
   });
@@ -15871,6 +16163,7 @@ class _AssessmentRecord {
   final String createdBy;
   final String updatedBy;
   final String createdAt;
+  final DateTime? createdOn;
   final String updatedAt;
   final String? editDeleteBlockedReason;
 }

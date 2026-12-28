@@ -17,6 +17,7 @@ class FakeKgApi extends AssessmentApiClient {
   final bool early;
   final bool twoSubjects;
   int? savedSubject;
+  String motorNote = '';
   String? lastReason;
   List<Map<String, dynamic>> saved = [];
   final otherRows = <Map<String, dynamic>>[];
@@ -105,6 +106,30 @@ class FakeKgApi extends AssessmentApiClient {
     {...row, 'reportGenerated': locked, if (subjectId == 8) 'rating': 'S'},
     ...otherRows,
   ];
+  @override
+  Future<Map<String, dynamic>> getKgMotorNote({
+    required String schoolId,
+    required int streamId,
+    required String studentId,
+    required int term,
+    required int academicYearId,
+  }) async => {'observation': motorNote, 'reportGenerated': locked};
+
+  @override
+  Future<void> saveKgMotorNote({
+    required String schoolId,
+    required int streamId,
+    required String studentId,
+    required int term,
+    required int academicYearId,
+    required String observation,
+    String? vacationOverrideReason,
+  }) async {
+    expect(studentId, 'STU-1');
+    expect(streamId, 5);
+    motorNote = observation;
+  }
+
   @override
   Future<void> saveKgObservations({
     required String schoolId,
@@ -200,6 +225,30 @@ void main() {
     expect(find.text('Needs a prompt'), findsOneWidget);
     expect(find.byKey(const ValueKey('kg-note-STU-1')), findsNothing);
   });
+
+  testWidgets(
+    'motor notes can be saved and reopened without affecting ratings',
+    (tester) async {
+      final api = FakeKgApi();
+      await start(tester, api, onReviewClass: (_) {});
+      final motor = find.byKey(const ValueKey('kg-motor-STU-1'));
+      await tester.tap(motor);
+      await tester.pumpAndSettle();
+      expect(find.text('Final subject rating'), findsNothing);
+      await tester.enterText(
+        find.byKey(const ValueKey('kg-note-STU-1')),
+        'Balances on one foot.',
+      );
+      await tester.tap(find.text('Save observation'));
+      await tester.pumpAndSettle();
+      expect(api.motorNote, 'Balances on one foot.');
+      expect(api.saved, isEmpty);
+      expect(find.text('0 of 1'), findsNWidgets(2));
+      await tester.tap(motor);
+      await tester.pumpAndSettle();
+      expect(find.text('Balances on one foot.'), findsOneWidget);
+    },
+  );
 
   testWidgets('only saved ratings count toward class review', (tester) async {
     final api = FakeKgApi(twoSubjects: true);
