@@ -75,11 +75,11 @@ void main() {
       );
       expect(
         bulkPublishLabel(selectedCount: 2, eligibleCount: 2),
-        'Publish selected (2)',
+        'Publish (2)',
       );
       expect(
         bulkPublishLabel(selectedCount: 4, eligibleCount: 2),
-        'Publish eligible (2)',
+        'Publish (2)',
       );
     });
 

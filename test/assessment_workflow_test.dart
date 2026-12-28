@@ -156,7 +156,31 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('3 selected'), findsOneWidget);
-    expect(find.text('Generate Selected (2)'), findsOneWidget);
+    expect(find.text('Generate (2)'), findsOneWidget);
+    expect(find.text('Publish (0)'), findsOneWidget);
+    final selectAll = find.byKey(
+      const ValueKey('select-all-visible-report-students'),
+    );
+    final rowCheckbox = find.descendant(
+      of: find.byKey(const ValueKey('report-card-row-S0')),
+      matching: find.byType(Checkbox),
+    );
+    expect(
+      tester.getCenter(selectAll).dx,
+      closeTo(tester.getCenter(rowCheckbox).dx, 0.5),
+    );
+    expect(
+      tester.getCenter(selectAll).dy,
+      tester.getCenter(find.text('Generate (2)')).dy,
+    );
+    expect(
+      tester.getCenter(find.text('All Students')).dy,
+      lessThan(tester.getCenter(selectAll).dy),
+    );
+    expect(
+      tester.getCenter(find.text('Refresh')).dy,
+      lessThan(tester.getCenter(selectAll).dy),
+    );
     await tester.tap(find.text('Set Progression (3)'));
     await tester.pumpAndSettle();
     expect(

@@ -6408,6 +6408,13 @@ class _CompleteAssessmentWorkflowState
     final republicationTargets = actionScope
         .where(_canRepublishResult)
         .toList();
+    final publicationHint =
+        _classPublicationBlocker ??
+        (selectedStudents.isNotEmpty &&
+                publicationTargets.length < selectedStudents.length
+            ? '${publicationTargets.length} of ${selectedStudents.length} selected can be published. '
+                  'Check report status and any outstanding corrections.'
+            : null);
     final batchBusy =
         _isGeneratingReports ||
         _regeneratingReportBatch ||
@@ -6430,13 +6437,13 @@ class _CompleteAssessmentWorkflowState
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
             child: Wrap(
-              spacing: 12,
-              runSpacing: 10,
-              alignment: WrapAlignment.spaceBetween,
+              spacing: 10,
+              runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SizedBox(
@@ -6473,176 +6480,187 @@ class _CompleteAssessmentWorkflowState
                         setState(() => _reportCardFilter = value!),
                   ),
                 ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FilledButton.icon(
-                      style: _isGeneratingReports
-                          ? FilledButton.styleFrom(
-                              disabledForegroundColor: const Color(0xFF0F766E),
-                              disabledBackgroundColor: const Color(0xFFE6F4F1),
-                            )
-                          : null,
-                      onPressed: batchBusy || generationTargets.isEmpty
-                          ? null
-                          : () => _generateReports(generationTargets),
-                      icon: _isGeneratingReports
-                          ? const SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Color(0xFF0F766E),
-                              ),
-                            )
-                          : const Icon(Icons.description_outlined, size: 14),
-                      label: Text(
-                        _isGeneratingReports
-                            ? 'Generating ${_processingReportStudents.length}…'
-                            : selectedStudents.isEmpty
-                            ? 'Generate Results (${generationTargets.length})'
-                            : 'Generate Selected (${generationTargets.length})',
-                      ),
-                    ),
-                    if (_evaluationManager &&
-                        _reportCardStudents.any(_canRegenerateResult))
-                      OutlinedButton.icon(
-                        onPressed: batchBusy || regenerationTargets.isEmpty
-                            ? null
-                            : () => _regenerateSelectedReports(
-                                regenerationTargets,
-                              ),
-                        icon: const Icon(Icons.refresh, size: 14),
-                        label: Text(
-                          selectedStudents.isEmpty
-                              ? '${_reportCardFilter == 'All Students' ? 'Regenerate All' : 'Regenerate Shown'} (${regenerationTargets.length})'
-                              : 'Regenerate Selected (${regenerationTargets.length})',
-                        ),
-                      ),
-                    FilledButton.icon(
-                      key: const ValueKey('bulk-publish-reports'),
-                      onPressed: batchBusy || publicationTargets.isEmpty
-                          ? null
-                          : () => _confirmAndPublishStudentReports(
-                              publicationTargets,
-                            ),
-                      icon: const Icon(Icons.publish_outlined, size: 14),
-                      label: Text(
-                        bulkPublishLabel(
-                          selectedCount: selectedStudents.length,
-                          eligibleCount: publicationTargets.length,
-                        ),
-                      ),
-                    ),
-                    if (_evaluationManager &&
-                        _reportCardStudents.any(_canRepublishResult))
-                      FilledButton.tonalIcon(
-                        onPressed: batchBusy || republicationTargets.isEmpty
-                            ? null
-                            : () => _confirmAndPublishStudentReports(
-                                republicationTargets,
-                                republish: true,
-                              ),
-                        icon: const Icon(Icons.publish_outlined, size: 14),
-                        label: Text(
-                          selectedStudents.isEmpty
-                              ? '${_reportCardFilter == 'All Students' ? 'Republish All' : 'Republish Shown'} (${republicationTargets.length})'
-                              : 'Republish Selected (${republicationTargets.length})',
-                        ),
-                      ),
-                    if (_evaluationManager)
-                      OutlinedButton.icon(
-                        onPressed: !batchBusy && progressionTargets.isNotEmpty
-                            ? () => _openBulkPromotion(
-                                progressionTargets,
-                                edit: editProgression,
-                              )
-                            : null,
-                        icon: const Icon(Icons.trending_up, size: 14),
-                        label: Text(
-                          '${editProgression ? 'Edit Progression' : 'Set Progression'}'
-                          '${selectedStudents.isEmpty ? '' : ' (${progressionTargets.length})'}',
-                        ),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: _refreshingReportCards || batchBusy
-                          ? null
-                          : _refreshReportCards,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 34),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                      ),
-                      icon: _refreshingReportCards
-                          ? const SizedBox(
-                              width: 13,
-                              height: 13,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh, size: 14),
-                      label: Text(
-                        _refreshingReportCards ? 'Refreshing…' : 'Refresh',
-                      ),
-                    ),
-                  ],
+                OutlinedButton.icon(
+                  onPressed: _refreshingReportCards || batchBusy
+                      ? null
+                      : _refreshReportCards,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  icon: _refreshingReportCards
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh, size: 14),
+                  label: Text(
+                    _refreshingReportCards ? 'Refreshing…' : 'Refresh',
+                  ),
                 ),
               ],
             ),
           ),
-          if (students.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Checkbox(
-                    key: const ValueKey('select-all-visible-report-students'),
-                    tristate: true,
-                    value: allVisibleSelected
-                        ? true
-                        : someVisibleSelected
-                        ? null
-                        : false,
-                    onChanged: batchBusy
-                        ? null
-                        : (_) => setState(() {
-                            final visibleIds = students.map(
-                              (student) => student.id,
-                            );
-                            if (allVisibleSelected) {
-                              _selectedReportStudents.removeAll(visibleIds);
-                            } else {
-                              _selectedReportStudents.addAll(visibleIds);
-                            }
-                          }),
-                    semanticLabel: _reportCardFilter == 'All Students'
-                        ? 'Select all students'
-                        : 'Select all shown',
+          Padding(
+            padding: const EdgeInsets.fromLTRB(3, 4, 14, 10),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (students.isNotEmpty)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 46,
+                        child: Checkbox(
+                          key: const ValueKey(
+                            'select-all-visible-report-students',
+                          ),
+                          tristate: true,
+                          value: allVisibleSelected
+                              ? true
+                              : someVisibleSelected
+                              ? null
+                              : false,
+                          onChanged: batchBusy
+                              ? null
+                              : (_) => setState(() {
+                                  final visibleIds = students.map(
+                                    (student) => student.id,
+                                  );
+                                  if (allVisibleSelected) {
+                                    _selectedReportStudents.removeAll(
+                                      visibleIds,
+                                    );
+                                  } else {
+                                    _selectedReportStudents.addAll(visibleIds);
+                                  }
+                                }),
+                          semanticLabel: _reportCardFilter == 'All Students'
+                              ? 'Select all students'
+                              : 'Select all shown',
+                        ),
+                      ),
+                      Text(
+                        _reportCardFilter == 'All Students'
+                            ? 'Select all students'
+                            : 'Select all shown',
+                      ),
+                    ],
                   ),
-                  Text(
-                    _reportCardFilter == 'All Students'
-                        ? 'Select all students'
-                        : 'Select all shown',
+                if (selectedStudents.isNotEmpty)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${selectedStudents.length} selected',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      TextButton(
+                        onPressed: batchBusy
+                            ? null
+                            : () => setState(_selectedReportStudents.clear),
+                        child: const Text('Clear'),
+                      ),
+                    ],
                   ),
-                  if (selectedStudents.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    Text('${selectedStudents.length} selected'),
-                    TextButton(
-                      onPressed: batchBusy
-                          ? null
-                          : () => setState(_selectedReportStudents.clear),
-                      child: const Text('Clear'),
+                FilledButton.icon(
+                  style: _isGeneratingReports
+                      ? FilledButton.styleFrom(
+                          disabledForegroundColor: const Color(0xFF0F766E),
+                          disabledBackgroundColor: const Color(0xFFE6F4F1),
+                        )
+                      : null,
+                  onPressed: batchBusy || generationTargets.isEmpty
+                      ? null
+                      : () => _generateReports(generationTargets),
+                  icon: _isGeneratingReports
+                      ? const SizedBox.square(
+                          dimension: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF0F766E),
+                          ),
+                        )
+                      : const Icon(Icons.description_outlined, size: 14),
+                  label: Text(
+                    _isGeneratingReports
+                        ? 'Generating ${_processingReportStudents.length}…'
+                        : selectedStudents.isEmpty
+                        ? 'Generate Results (${generationTargets.length})'
+                        : 'Generate (${generationTargets.length})',
+                  ),
+                ),
+                if (_evaluationManager &&
+                    _reportCardStudents.any(_canRegenerateResult))
+                  OutlinedButton.icon(
+                    onPressed: batchBusy || regenerationTargets.isEmpty
+                        ? null
+                        : () => _regenerateSelectedReports(regenerationTargets),
+                    icon: const Icon(Icons.refresh, size: 14),
+                    label: Text(
+                      selectedStudents.isEmpty
+                          ? '${_reportCardFilter == 'All Students' ? 'Regenerate All' : 'Regenerate Shown'} (${regenerationTargets.length})'
+                          : 'Regenerate (${regenerationTargets.length})',
                     ),
-                  ],
-                ],
-              ),
+                  ),
+                if (_evaluationManager)
+                  OutlinedButton.icon(
+                    onPressed: !batchBusy && progressionTargets.isNotEmpty
+                        ? () => _openBulkPromotion(
+                            progressionTargets,
+                            edit: editProgression,
+                          )
+                        : null,
+                    icon: const Icon(Icons.trending_up, size: 14),
+                    label: Text(
+                      '${editProgression ? 'Edit Progression' : 'Set Progression'}'
+                      '${selectedStudents.isEmpty ? '' : ' (${progressionTargets.length})'}',
+                    ),
+                  ),
+                FilledButton.icon(
+                  key: const ValueKey('bulk-publish-reports'),
+                  onPressed: batchBusy || publicationTargets.isEmpty
+                      ? null
+                      : () => _confirmAndPublishStudentReports(
+                          publicationTargets,
+                        ),
+                  icon: const Icon(Icons.publish_outlined, size: 14),
+                  label: Text(
+                    bulkPublishLabel(
+                      selectedCount: selectedStudents.length,
+                      eligibleCount: publicationTargets.length,
+                    ),
+                  ),
+                ),
+                if (_evaluationManager &&
+                    _reportCardStudents.any(_canRepublishResult))
+                  FilledButton.tonalIcon(
+                    onPressed: batchBusy || republicationTargets.isEmpty
+                        ? null
+                        : () => _confirmAndPublishStudentReports(
+                            republicationTargets,
+                            republish: true,
+                          ),
+                    icon: const Icon(Icons.publish_outlined, size: 14),
+                    label: Text(
+                      selectedStudents.isEmpty
+                          ? '${_reportCardFilter == 'All Students' ? 'Republish All' : 'Republish Shown'} (${republicationTargets.length})'
+                          : 'Republish (${republicationTargets.length})',
+                    ),
+                  ),
+              ],
             ),
-          if (_classPublicationBlocker case final blocker?)
+          ),
+          if (publicationHint != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text(blocker),
+                child: Text(publicationHint),
               ),
             ),
           const Divider(height: 1),

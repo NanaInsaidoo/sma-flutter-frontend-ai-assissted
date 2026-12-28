@@ -90,10 +90,7 @@ String bulkPublishLabel({
   if (selectedCount == 0) {
     return 'Publish Results ($eligibleCount)';
   }
-  if (selectedCount == eligibleCount) {
-    return 'Publish selected ($eligibleCount)';
-  }
-  return 'Publish eligible ($eligibleCount)';
+  return 'Publish ($eligibleCount)';
 }
 
 String summarizeReportReadiness(List<String> blockers) {
