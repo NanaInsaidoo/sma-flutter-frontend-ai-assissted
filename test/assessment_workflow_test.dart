@@ -64,6 +64,18 @@ class _KgDashboardApi extends AssessmentApiClient {
     int? academicTermId,
   }) async => {
     'totalStudents': 3,
+    'studentReadinessDetails': [
+      for (int i = 0; i < 3; i++)
+        {
+          'customStudentId': 'S$i',
+          'studentName': 'Student $i',
+          'reportStatus': i == 0 ? 'GENERATED' : 'NOT_GENERATED',
+          'assessmentDataReady': true,
+          'evaluationReady': true,
+          'classTeacherCommentReady': true,
+          'canGenerateReport': true,
+        },
+    ],
     'subjectBreakdown': [
       for (int i = 0; i < 6; i++)
         {
@@ -78,9 +90,85 @@ class _KgDashboardApi extends AssessmentApiClient {
         },
     ],
   };
+
+  @override
+  Future<List<Map<String, dynamic>>> getReportCardRemarks({
+    required String customSchoolId,
+    required int termId,
+  }) async => [
+    {'customStudentId': 'S0', 'promotedTo': 'Grade 1'},
+  ];
+
+  @override
+  Future<List<Map<String, dynamic>>> getStreamGrades({
+    required String customSchoolId,
+    required int streamId,
+    required int term,
+    required int academicYearId,
+  }) async => [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getReportCorrections({
+    required String customSchoolId,
+    String? status,
+    String? studentId,
+  }) async => [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getStudentEvaluations({
+    required String customStudentId,
+    required int termId,
+  }) async => [];
 }
 
 void main() {
+  testWidgets('bulk progression includes ready pupils before generation', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CompleteAssessmentWorkflow(
+            api: _KgDashboardApi(),
+            schoolName: 'SMA School',
+            term: 'Second Term',
+            academicYear: '2026-2027',
+            customSchoolId: 'SCH',
+            accessToken: 'test',
+            viewerName: 'Test Administrator',
+            viewerRole: 'Administrator',
+            initialStreamId: 52,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Generate Report Cards'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('select-all-visible-report-students')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('3 selected'), findsOneWidget);
+    expect(find.text('Generate Selected (2)'), findsOneWidget);
+    await tester.tap(find.text('Set Progression (3)'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('2 of 3 students need a decision'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+  });
+
   testWidgets(
     'KG dashboard retains the selected stream and counts ratings separately',
     (tester) async {

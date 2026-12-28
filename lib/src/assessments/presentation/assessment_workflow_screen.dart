@@ -5441,8 +5441,9 @@ class _CompleteAssessmentWorkflowState
   );
 
   bool _canSetProgression(_StudentRecord student) =>
-      reportHasGeneratedVersion(_reportStatusFor(student)) &&
-      _activeCorrectionFor(student) == null;
+      _canGenerateResult(student) ||
+      (reportHasGeneratedVersion(_reportStatusFor(student)) &&
+          _activeCorrectionFor(student) == null);
 
   int? _assignedCorrectionFor(_StudentRecord student) {
     final correction = _activeCorrectionFor(student);
@@ -7281,6 +7282,9 @@ class _CompleteAssessmentWorkflowState
   }) async {
     if (targets.isEmpty) return;
     final existing = targets.map(_savedProgressionFor).nonNulls.toSet();
+    final pending = targets
+        .where((s) => _savedProgressionFor(s) == null)
+        .length;
     String? grade = edit ? existing.singleOrNull : null;
     var replaceExisting = edit;
     final publishedIds = targets
@@ -7336,12 +7340,16 @@ class _CompleteAssessmentWorkflowState
                     Text(
                       targets.length == 1
                           ? 'Progression for ${targets.single.name}'
+                          : !edit && existing.isNotEmpty
+                          ? '$pending of ${targets.length} students need a decision. '
+                                'Existing decisions are kept unless you replace them.'
                           : 'Apply a progression decision to ${targets.length} students.',
                       style: const TextStyle(color: Color(0xFF64748B)),
                     ),
                     const SizedBox(height: 18),
                     DropdownButtonFormField<String>(
                       value: grade,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Decision'),
                       hint: const Text('Promote, repeat, review or graduate'),
                       items: gradeOptions.map((item) {
