@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
+import 'package:school_management_app/src/assessments/presentation/assessment_workflow_screen.dart';
 import 'package:school_management_app/src/dashboard/data/dashboard_repository.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_dashboard_summary.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_workspace_api_client.dart';
@@ -37,6 +38,34 @@ ApprovalItem _pendingCorrection({required bool approver}) => ApprovalItem(
 );
 
 void main() {
+  testWidgets('resizing keeps the active assessment workflow mounted', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 1000);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: AdministratorDashboard(
+          repository: _EmptyDashboardRepository(),
+          schoolId: 'SCH-001',
+          role: 'ADMINISTRATOR',
+          initialPage: 'assessments',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final workflow = find.byType(CompleteAssessmentWorkflow);
+    final original = tester.state(workflow);
+    for (final width in [850.0, 1440.0]) {
+      tester.view.physicalSize = Size(width, 1000);
+      await tester.pumpAndSettle();
+      expect(tester.state(workflow), same(original));
+    }
+  });
+
   testWidgets(
     'dashboard opens the selected change discrepancy only for the requester',
     (tester) async {

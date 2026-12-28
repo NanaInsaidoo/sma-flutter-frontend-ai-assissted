@@ -725,197 +725,113 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
         return LayoutBuilder(
           builder: (context, constraints) {
             final desktop = constraints.maxWidth >= 1100;
-            if (desktop) {
-              return Scaffold(
-                body: Row(
-                  children: [
-                    _Sidebar(
-                      data: data,
-                      collapsed: _sidebarCollapsed,
-                      schoolName: widget.schoolName,
-                      role: _activeRole,
-                      roles: _availableRoles,
-                      onRoleChanged: _changeWorkspace,
-                      selectedPage: _selectedPage,
-                      approvalInbox: _approvalInbox,
-                      shopAccess: _shopAccess,
-                      payrollAccess: _payrollAccess,
-                      teacherWorkspace: _teacherWorkspace,
-                      onSelectPage: _selectPage,
-                      onLogout: widget.onLogout,
-                      onCollapse: () => setState(
-                        () => _sidebarCollapsed = !_sidebarCollapsed,
-                      ),
-                    ),
-                    Expanded(
-                      child: _DashboardBody(
-                        data: data,
-                        repository: widget.repository,
-                        feeWorkflowSummary: _feeWorkflowSummary,
-                        approvalInbox: _approvalInbox,
-                        loadApprovalInbox: _loadApprovalInbox,
-                        notifications: _notifications,
-                        onOpenNotifications: _openNotifications,
-                        dashboardUnavailable: dashboardUnavailable,
-                        onRefresh: _refresh,
-                        userDisplayName: widget.userDisplayName,
-                        role: _activeRole,
-                        userId: widget.userId,
-                        selectedPage: _selectedPage,
-                        pageReloadRevision: _pageReloadRevision,
-                        onSelectPage: _selectPage,
-                        recordToOpenId: _recordToOpenId,
-                        assessmentStreamId: _assessmentStreamId,
-                        evaluationStreamId: _evaluationStreamId,
-                        evaluationStreamName: _evaluationStreamName,
-                        evaluationOpenedFromInbox: _evaluationOpenedFromInbox,
-                        onOpenClassEvaluationFromInbox: _openClassEvaluationFromInbox,
-                        onEvaluationApprovalChanged: _refreshApprovalInbox,
-                        teacherClassStreamId: _teacherClassStreamId,
-                        onOpenTeacherClass: _openTeacherClass,
-                        onOpenAssessmentsForStream: _openAssessmentsForStream,
-                        onOpenFeeWorkflow: _openFeeWorkflow,
-                        onFeeWorkflowChanged: _refreshFeeWorkflowSummary,
-                        openFeeStructureOnNextFees: _openFeeStructureOnNextFees,
-                        feeStructureTermToOpen: _feeStructureTermToOpen,
-                        schoolId: _schoolId,
-                        schoolName: widget.schoolName,
-                        accessToken: widget.accessToken,
-                        onRefreshAccessToken: widget.onRefreshAccessToken,
-                        openStartAdmissionOnNextAdmissions:
-                            _openStartAdmissionOnNextAdmissions,
-                        onStartAdmissionRequestConsumed: () => setState(
-                          () => _openStartAdmissionOnNextAdmissions = false,
-                        ),
-                        openRecordPaymentOnNextFees:
-                            _openRecordPaymentOnNextFees,
-                        recordPaymentStudentId: _recordPaymentStudentId,
-                        onRecordPaymentRequestConsumed: () => setState(() {
-                          _openRecordPaymentOnNextFees = false;
-                          _recordPaymentStudentId = null;
-                        }),
-                        openAddEventOnNextCalendar: _openAddEventOnNextCalendar,
-                        onAddEventRequestConsumed: () =>
-                            setState(() => _openAddEventOnNextCalendar = false),
-                        openAddStaffOnNextStaff: _openAddStaffOnNextStaff,
-                        onAddStaffRequestConsumed: () =>
-                            setState(() => _openAddStaffOnNextStaff = false),
-                        onStartAdmission: _openStartAdmission,
-                        focusStudentSearchOnNextStudents:
-                            _focusStudentSearchOnNextStudents,
-                        studentProfileToOpenId: _studentProfileToOpenId,
-                        onOpenStudentProfile: _openStudentProfile,
-                        onFindStudent: _openFindStudent,
-                        onRecordPayment: _openRecordPayment,
-                        onCollectStudentPayment: _openRecordPaymentForStudent,
-                        openNewRequisitionOnNextExpenses:
-                            _openNewRequisitionOnNextExpenses,
-                        onNewRequisitionRequestConsumed: () => setState(
-                          () => _openNewRequisitionOnNextExpenses = false,
-                        ),
-                        onRecordExpense: _openRecordExpense,
-                        onAddCalendarEvent: _openAddCalendarEvent,
-                        onAddStaff: _openAddStaff,
-                        teacherDashboardLoader: widget.teacherDashboardLoader,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }
-
+            final sidebar = _Sidebar(
+              data: data,
+              isDrawer: !desktop,
+              collapsed: desktop && _sidebarCollapsed,
+              schoolName: widget.schoolName,
+              role: _activeRole,
+              roles: _availableRoles,
+              onRoleChanged: _changeWorkspace,
+              selectedPage: _selectedPage,
+              approvalInbox: _approvalInbox,
+              shopAccess: _shopAccess,
+              payrollAccess: _payrollAccess,
+              teacherWorkspace: _teacherWorkspace,
+              onSelectPage: (page) {
+                _selectPage(page);
+                if (!desktop) Navigator.pop(context);
+              },
+              onLogout: widget.onLogout,
+              onCollapse: !desktop
+                  ? null
+                  : () =>
+                        setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+            );
             return Scaffold(
               onDrawerChanged: (opened) {
                 if (opened) _refreshApprovalInbox();
               },
-              drawer: Drawer(
-                width: 280,
-                child: _Sidebar(
-                  data: data,
-                  isDrawer: true,
-                  schoolName: widget.schoolName,
-                  role: _activeRole,
-                  roles: _availableRoles,
-                  onRoleChanged: _changeWorkspace,
-                  selectedPage: _selectedPage,
-                  approvalInbox: _approvalInbox,
-                  shopAccess: _shopAccess,
-                  payrollAccess: _payrollAccess,
-                  teacherWorkspace: _teacherWorkspace,
-                  onSelectPage: (page) {
-                    _selectPage(page);
-                    Navigator.pop(context);
-                  },
-                  onLogout: widget.onLogout,
-                ),
-              ),
-              body: _DashboardBody(
-                data: data,
-                repository: widget.repository,
-                feeWorkflowSummary: _feeWorkflowSummary,
-                approvalInbox: _approvalInbox,
-                loadApprovalInbox: _loadApprovalInbox,
-                notifications: _notifications,
-                onOpenNotifications: _openNotifications,
-                dashboardUnavailable: dashboardUnavailable,
-                onRefresh: _refresh,
-                userDisplayName: widget.userDisplayName,
-                role: _activeRole,
-                userId: widget.userId,
-                showMenu: true,
-                selectedPage: _selectedPage,
-                pageReloadRevision: _pageReloadRevision,
-                onSelectPage: _selectPage,
-                recordToOpenId: _recordToOpenId,
-                assessmentStreamId: _assessmentStreamId,
-                evaluationStreamId: _evaluationStreamId,
-                evaluationStreamName: _evaluationStreamName,
-                evaluationOpenedFromInbox: _evaluationOpenedFromInbox,
-                onOpenClassEvaluationFromInbox: _openClassEvaluationFromInbox,
-                onEvaluationApprovalChanged: _refreshApprovalInbox,
-                teacherClassStreamId: _teacherClassStreamId,
-                onOpenTeacherClass: _openTeacherClass,
-                onOpenAssessmentsForStream: _openAssessmentsForStream,
-                onOpenFeeWorkflow: _openFeeWorkflow,
-                onFeeWorkflowChanged: _refreshFeeWorkflowSummary,
-                openFeeStructureOnNextFees: _openFeeStructureOnNextFees,
-                feeStructureTermToOpen: _feeStructureTermToOpen,
-                schoolId: _schoolId,
-                schoolName: widget.schoolName,
-                accessToken: widget.accessToken,
-                onRefreshAccessToken: widget.onRefreshAccessToken,
-                openStartAdmissionOnNextAdmissions:
-                    _openStartAdmissionOnNextAdmissions,
-                onStartAdmissionRequestConsumed: () =>
-                    setState(() => _openStartAdmissionOnNextAdmissions = false),
-                openRecordPaymentOnNextFees: _openRecordPaymentOnNextFees,
-                recordPaymentStudentId: _recordPaymentStudentId,
-                onRecordPaymentRequestConsumed: () => setState(() {
-                  _openRecordPaymentOnNextFees = false;
-                  _recordPaymentStudentId = null;
-                }),
-                openAddEventOnNextCalendar: _openAddEventOnNextCalendar,
-                onAddEventRequestConsumed: () =>
-                    setState(() => _openAddEventOnNextCalendar = false),
-                openAddStaffOnNextStaff: _openAddStaffOnNextStaff,
-                onAddStaffRequestConsumed: () =>
-                    setState(() => _openAddStaffOnNextStaff = false),
-                onStartAdmission: _openStartAdmission,
-                focusStudentSearchOnNextStudents:
-                    _focusStudentSearchOnNextStudents,
-                studentProfileToOpenId: _studentProfileToOpenId,
-                onOpenStudentProfile: _openStudentProfile,
-                onFindStudent: _openFindStudent,
-                onRecordPayment: _openRecordPayment,
-                onCollectStudentPayment: _openRecordPaymentForStudent,
-                openNewRequisitionOnNextExpenses:
-                    _openNewRequisitionOnNextExpenses,
-                onNewRequisitionRequestConsumed: () =>
-                    setState(() => _openNewRequisitionOnNextExpenses = false),
-                onRecordExpense: _openRecordExpense,
-                onAddCalendarEvent: _openAddCalendarEvent,
-                onAddStaff: _openAddStaff,
-                teacherDashboardLoader: widget.teacherDashboardLoader,
+              drawer: desktop ? null : Drawer(width: 280, child: sidebar),
+              // Keep the open page mounted when the sidebar becomes a drawer.
+              body: Row(
+                children: [
+                  if (desktop) sidebar,
+                  Expanded(
+                    key: const ValueKey('school-admin-content'),
+                    child: _DashboardBody(
+                      data: data,
+                      repository: widget.repository,
+                      feeWorkflowSummary: _feeWorkflowSummary,
+                      approvalInbox: _approvalInbox,
+                      loadApprovalInbox: _loadApprovalInbox,
+                      notifications: _notifications,
+                      onOpenNotifications: _openNotifications,
+                      dashboardUnavailable: dashboardUnavailable,
+                      onRefresh: _refresh,
+                      userDisplayName: widget.userDisplayName,
+                      role: _activeRole,
+                      userId: widget.userId,
+                      showMenu: !desktop,
+                      selectedPage: _selectedPage,
+                      pageReloadRevision: _pageReloadRevision,
+                      onSelectPage: _selectPage,
+                      recordToOpenId: _recordToOpenId,
+                      assessmentStreamId: _assessmentStreamId,
+                      evaluationStreamId: _evaluationStreamId,
+                      evaluationStreamName: _evaluationStreamName,
+                      evaluationOpenedFromInbox: _evaluationOpenedFromInbox,
+                      onOpenClassEvaluationFromInbox:
+                          _openClassEvaluationFromInbox,
+                      onEvaluationApprovalChanged: _refreshApprovalInbox,
+                      teacherClassStreamId: _teacherClassStreamId,
+                      onOpenTeacherClass: _openTeacherClass,
+                      onOpenAssessmentsForStream: _openAssessmentsForStream,
+                      onOpenFeeWorkflow: _openFeeWorkflow,
+                      onFeeWorkflowChanged: _refreshFeeWorkflowSummary,
+                      openFeeStructureOnNextFees: _openFeeStructureOnNextFees,
+                      feeStructureTermToOpen: _feeStructureTermToOpen,
+                      schoolId: _schoolId,
+                      schoolName: widget.schoolName,
+                      accessToken: widget.accessToken,
+                      onRefreshAccessToken: widget.onRefreshAccessToken,
+                      openStartAdmissionOnNextAdmissions:
+                          _openStartAdmissionOnNextAdmissions,
+                      onStartAdmissionRequestConsumed: () => setState(
+                        () => _openStartAdmissionOnNextAdmissions = false,
+                      ),
+                      openRecordPaymentOnNextFees: _openRecordPaymentOnNextFees,
+                      recordPaymentStudentId: _recordPaymentStudentId,
+                      onRecordPaymentRequestConsumed: () => setState(() {
+                        _openRecordPaymentOnNextFees = false;
+                        _recordPaymentStudentId = null;
+                      }),
+                      openAddEventOnNextCalendar: _openAddEventOnNextCalendar,
+                      onAddEventRequestConsumed: () =>
+                          setState(() => _openAddEventOnNextCalendar = false),
+                      openAddStaffOnNextStaff: _openAddStaffOnNextStaff,
+                      onAddStaffRequestConsumed: () =>
+                          setState(() => _openAddStaffOnNextStaff = false),
+                      onStartAdmission: _openStartAdmission,
+                      focusStudentSearchOnNextStudents:
+                          _focusStudentSearchOnNextStudents,
+                      studentProfileToOpenId: _studentProfileToOpenId,
+                      onOpenStudentProfile: _openStudentProfile,
+                      onFindStudent: _openFindStudent,
+                      onRecordPayment: _openRecordPayment,
+                      onCollectStudentPayment: _openRecordPaymentForStudent,
+                      openNewRequisitionOnNextExpenses:
+                          _openNewRequisitionOnNextExpenses,
+                      onNewRequisitionRequestConsumed: () => setState(
+                        () => _openNewRequisitionOnNextExpenses = false,
+                      ),
+                      onRecordExpense: _openRecordExpense,
+                      onAddCalendarEvent: _openAddCalendarEvent,
+                      onAddStaff: _openAddStaff,
+                      teacherDashboardLoader: widget.teacherDashboardLoader,
+                    ),
+                  ),
+                ],
               ),
             );
           },
@@ -1912,20 +1828,27 @@ class _TopBar extends StatelessWidget {
           if (width >= 1000)
             _TermContextPills(data: data)
           else if (width >= 600)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.greenSoft,
-                borderRadius: BorderRadius.circular(30),
-              ),
-              child: Text(
-                [
-                  data.termLabel,
-                  if (data.termDateRange.isNotEmpty) data.termDateRange,
-                ].join(' · '),
-                style: const TextStyle(
-                  color: AppColors.green,
-                  fontWeight: FontWeight.w700,
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.greenSoft,
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: Text(
+                  [
+                    data.termLabel,
+                    if (data.termDateRange.isNotEmpty) data.termDateRange,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.green,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
