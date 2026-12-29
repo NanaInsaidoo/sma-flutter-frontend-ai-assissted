@@ -3,8 +3,7 @@ import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
 import '../domain/headmaster_term_closure_models.dart';
 
-class HeadmasterTermClosureApiClient
-    implements HeadmasterTermClosureRepository {
+class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
   HeadmasterTermClosureApiClient({
     required this.accessToken,
     this.onRefreshAccessToken,
@@ -63,13 +62,28 @@ class HeadmasterTermClosureApiClient
     if (i.termId != null) 'termId': i.termId,
     if (i.submitInspection) 'submitInspection': true,
   };
-  Future<Map<String, dynamic>> beginNextTerm(
+  @override
+  Future<Map<String, dynamic>> placements(
     String schoolId,
     int closedTermId,
     int nextTermId,
   ) => _request(
+    'GET',
+    schoolId,
+    action: 'terms/$closedTermId/placements',
+    queryParameters: {'nextTermId': '$nextTermId'},
+  );
+
+  @override
+  Future<Map<String, dynamic>> beginNextTerm(
+    String schoolId,
+    int closedTermId,
+    int nextTermId, {
+    Map<String, int>? sections,
+  }) => _request(
     'POST',
     schoolId,
+    body: sections,
     action: 'terms/$closedTermId/begin-next',
     queryParameters: {'nextTermId': '$nextTermId'},
   );

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
 import '../domain/headmaster_term_closure_models.dart';
+import 'class_placement_screen.dart';
 
 class HeadmasterTermClosureScreen extends StatefulWidget {
   const HeadmasterTermClosureScreen({
@@ -1030,6 +1031,11 @@ class _State extends State<HeadmasterTermClosureScreen> {
     final datesReady = preview['available'] == true;
     final nextId = int.tryParse('${preview['nextTermId']}');
     final ready = preview['ready'] == true && nextId != null;
+    final review =
+        widget.repository is NextTermPlacementRepository &&
+        datesReady &&
+        nextId != null &&
+        preview['progressionReady'] == true;
     final missingFees =
         (preview['missingPublishedFeeStructures'] as num? ?? 0) > 0;
     return Column(
@@ -1114,10 +1120,12 @@ class _State extends State<HeadmasterTermClosureScreen> {
                     ),
                   if (widget.onBeginNextTerm != null)
                     FilledButton(
-                      onPressed: saving || !ready
+                      onPressed: saving || !(review || ready)
                           ? null
                           : () => _beginNextTerm(closure.termId, nextId),
-                      child: Text('Begin $nextName'),
+                      child: Text(
+                        review ? 'Review class placements' : 'Begin $nextName',
+                      ),
                     ),
                 ],
               ),
@@ -1144,10 +1152,34 @@ class _State extends State<HeadmasterTermClosureScreen> {
   Future<void> _beginNextTerm(int closedTermId, int nextTermId) async {
     final begin = widget.onBeginNextTerm;
     if (saving || begin == null) return;
+    final repository = widget.repository;
+    Map<String, int>? sections;
+    if (repository is NextTermPlacementRepository) {
+      sections = await Navigator.of(context).push<Map<String, int>>(
+        MaterialPageRoute(
+          builder: (_) => ClassPlacementScreen(
+            termName: _termLabel(data!, 'nextTermName', 'next term'),
+            load: () => repository.placements(
+              widget.schoolId,
+              closedTermId,
+              nextTermId,
+            ),
+          ),
+        ),
+      );
+      if (!mounted || sections == null) return;
+    }
     setState(() => saving = true);
     Map<String, dynamic> result;
     try {
-      result = await begin(closedTermId, nextTermId);
+      result = repository is NextTermPlacementRepository
+          ? await repository.beginNextTerm(
+              widget.schoolId,
+              closedTermId,
+              nextTermId,
+              sections: sections,
+            )
+          : await begin(closedTermId, nextTermId);
     } catch (error) {
       if (mounted) {
         setState(() => saving = false);

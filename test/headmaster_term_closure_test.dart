@@ -4,6 +4,61 @@ import 'package:school_management_app/src/term_review/domain/headmaster_term_clo
 import 'package:school_management_app/src/term_review/presentation/headmaster_term_closure_screen.dart';
 
 void main() {
+  testWidgets('reviews placements by class and submits the chosen sections', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repo = _PlacementRepo()
+      ..closed = true
+      ..prepared = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HeadmasterTermClosureScreen(
+            schoolId: 'SCH-1',
+            repository: repo,
+            onBeginNextTerm: (_, _) async =>
+                throw StateError('Expected reviewed sections'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review class placements'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kofi Asare'), findsOneWidget);
+    await tester.tap(find.byTooltip('Move Kofi Asare'));
+    await tester.pumpAndSettle();
+    expect(find.text('Section 2 · Full'), findsOneWidget);
+    await tester.tap(find.text('Section 3 · 2 available'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.tap(find.text('Undo last move'));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getCenter(find.text('Kofi Asare')),
+      tester.getCenter(find.text('Section 3')) -
+          tester.getCenter(find.text('Kofi Asare')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.tap(find.text('JHS 1 · 2 pupils'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('KG1 · 1 pupil').last);
+    await tester.pumpAndSettle();
+    expect(find.text('This class has one active section.'), findsOneWidget);
+    expect(find.text('Move to'), findsNothing);
+    await tester.tap(find.text('Review all classes'));
+    await tester.pumpAndSettle();
+    expect(repo.submitted, isNull);
+    await tester.tap(find.text('Begin Second Term'));
+    await tester.pumpAndSettle();
+    expect(repo.submitted, {'S1': 3, 'S2': 2, 'S3': 4});
+  });
+
   testWidgets('shows blockers and saves warning acknowledgements', (
     tester,
   ) async {
@@ -513,6 +568,74 @@ class _Repo implements HeadmasterTermClosureRepository {
   Future<List<int>> downloadReport(String s) async => [37, 80, 68, 70];
 }
 
+class _PlacementRepo extends _RolloverRepo
+    implements NextTermPlacementRepository {
+  Map<String, int>? submitted;
+
+  @override
+  Future<Map<String, dynamic>> placements(
+    String schoolId,
+    int closedTermId,
+    int nextTermId,
+  ) async => {
+    'graduates': 0,
+    'classes': [
+      {
+        'name': 'JHS 1',
+        'sections': [
+          for (final i in [1, 2, 3])
+            {
+              'id': i,
+              'name': 'Section $i',
+              'capacity': i == 2 ? 1 : 2,
+              'feesReady': true,
+            },
+        ],
+        'students': [
+          {
+            'id': 'S1',
+            'name': 'Kofi Asare',
+            'currentClass': 'KG2',
+            'sectionId': 1,
+          },
+          {
+            'id': 'S2',
+            'name': 'Ama Mensah',
+            'currentClass': 'KG2',
+            'sectionId': 2,
+          },
+        ],
+      },
+      {
+        'name': 'KG1',
+        'sections': [
+          {'id': 4, 'name': 'KG1 Section 1', 'capacity': 3, 'feesReady': true},
+        ],
+        'students': [
+          {
+            'id': 'S3',
+            'name': 'Yaw Boateng',
+            'currentClass': 'KG1',
+            'sectionId': 4,
+          },
+        ],
+      },
+    ],
+  };
+
+  @override
+  Future<Map<String, dynamic>> beginNextTerm(
+    String schoolId,
+    int closedTermId,
+    int nextTermId, {
+    Map<String, int>? sections,
+  }) async {
+    submitted = sections;
+    begun = true;
+    return {'nextTermName': 'Second Term', 'studentsTransitioned': 3};
+  }
+}
+
 class _RolloverRepo implements HeadmasterTermClosureRepository {
   int getCalls = 0;
   bool closed = false;
@@ -591,6 +714,7 @@ class _RolloverRepo implements HeadmasterTermClosureRepository {
       ...oldTerm.transitionPreview,
       'available': prepared,
       'ready': prepared && !needsFees,
+      'progressionReady': true,
       'missingPublishedFeeStructures': needsFees ? 1 : 0,
       if (prepared) 'nextTermId': 2,
     },

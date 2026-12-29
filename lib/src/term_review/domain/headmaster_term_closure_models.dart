@@ -67,3 +67,18 @@ abstract class HeadmasterTermClosureRepository {
   );
   Future<List<int>> downloadReport(String schoolId);
 }
+
+abstract interface class NextTermPlacementRepository
+    implements HeadmasterTermClosureRepository {
+  Future<Map<String, dynamic>> placements(
+    String schoolId,
+    int closedTermId,
+    int nextTermId,
+  );
+  Future<Map<String, dynamic>> beginNextTerm(
+    String schoolId,
+    int closedTermId,
+    int nextTermId, {
+    Map<String, int>? sections,
+  });
+}
