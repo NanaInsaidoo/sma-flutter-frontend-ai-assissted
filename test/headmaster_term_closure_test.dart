@@ -45,6 +45,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('1 / 2'), findsOneWidget);
+    await tester.tap(find.text('Save draft'));
+    await tester.pumpAndSettle();
+    expect(repo.begun, isFalse);
+    expect(find.text('Draft saved'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review class placements'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('From Section 1'), findsOneWidget);
     await tester.tap(find.text('JHS 1 · 2 pupils'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('KG1 · 1 pupil').last);
@@ -570,17 +580,28 @@ class _Repo implements HeadmasterTermClosureRepository {
 
 class _PlacementRepo extends _RolloverRepo
     implements NextTermPlacementRepository {
-  @override
-  Future<Map<String, dynamic>> practicePlacements(String schoolId) => placements(schoolId, 1, 2);
   Map<String, int>? submitted;
+  Map<String, int>? draft;
+  int version = 0;
+
+  @override
+  Future<int> savePlacementDraft(
+    String schoolId, int termId, int? nextTermId, int version, Map<String, int> sections,
+  ) async {
+    expect(version, this.version);
+    draft = Map.of(sections);
+    return ++this.version;
+  }
 
   @override
   Future<Map<String, dynamic>> placements(
     String schoolId,
     int closedTermId,
-    int nextTermId,
+    int? nextTermId,
   ) async => {
     'graduates': 0,
+    'draftVersion': version,
+    'draftSections': draft,
     'classes': [
       {
         'name': 'JHS 1',
@@ -631,7 +652,9 @@ class _PlacementRepo extends _RolloverRepo
     int closedTermId,
     int nextTermId, {
     Map<String, int>? sections,
+    int? draftVersion,
   }) async {
+    expect(draftVersion, version);
     submitted = sections;
     begun = true;
     return {'nextTermName': 'Second Term', 'studentsTransitioned': 3};

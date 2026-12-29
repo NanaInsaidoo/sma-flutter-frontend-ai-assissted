@@ -226,22 +226,11 @@ class _State extends State<HeadmasterTermClosureScreen> {
             OutlinedButton.icon(
               icon: const Icon(Icons.swap_horiz),
               label: const Text('Practise class placements'),
-              onPressed: () {
-                final repo = widget.repository as NextTermPlacementRepository;
-                Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => ClassPlacementScreen(
-                      practice: true,
-                      termName: _termLabel(
-                        x,
-                        'currentTermName',
-                        'Current term',
-                      ),
-                      load: () => repo.practicePlacements(widget.schoolId),
-                    ),
-                  ),
-                );
-              },
+              onPressed: () => _openPlacements(
+                widget.repository as NextTermPlacementRepository,
+                x.termId,
+                null,
+              ),
             ),
           _badge(
             _statusLabel(x, scheduledOnly),
@@ -1173,25 +1162,37 @@ class _State extends State<HeadmasterTermClosureScreen> {
     if (saved && mounted) await _reloadCurrentTerm();
   }
 
+  Future<ReviewedPlacements?> _openPlacements(
+    NextTermPlacementRepository repository,
+    int termId,
+    int? nextTermId,
+  ) => Navigator.of(context).push<ReviewedPlacements>(
+    MaterialPageRoute(
+      builder: (_) => ClassPlacementScreen(
+        practice: nextTermId == null,
+        termName: nextTermId == null
+            ? _termLabel(data!, 'currentTermName', 'Current term')
+            : _termLabel(data!, 'nextTermName', 'next term'),
+        load: () => repository.placements(widget.schoolId, termId, nextTermId),
+        saveDraft: (version, sections) => repository.savePlacementDraft(
+          widget.schoolId,
+          termId,
+          nextTermId,
+          version,
+          sections,
+        ),
+      ),
+    ),
+  );
+
   Future<void> _beginNextTerm(int closedTermId, int nextTermId) async {
     final begin = widget.onBeginNextTerm;
     if (saving || begin == null) return;
     final repository = widget.repository;
-    Map<String, int>? sections;
+    ReviewedPlacements? reviewed;
     if (repository is NextTermPlacementRepository) {
-      sections = await Navigator.of(context).push<Map<String, int>>(
-        MaterialPageRoute(
-          builder: (_) => ClassPlacementScreen(
-            termName: _termLabel(data!, 'nextTermName', 'next term'),
-            load: () => repository.placements(
-              widget.schoolId,
-              closedTermId,
-              nextTermId,
-            ),
-          ),
-        ),
-      );
-      if (!mounted || sections == null) return;
+      reviewed = await _openPlacements(repository, closedTermId, nextTermId);
+      if (!mounted || reviewed == null) return;
     }
     setState(() => saving = true);
     Map<String, dynamic> result;
@@ -1201,7 +1202,8 @@ class _State extends State<HeadmasterTermClosureScreen> {
               widget.schoolId,
               closedTermId,
               nextTermId,
-              sections: sections,
+              sections: reviewed!.sections,
+              draftVersion: reviewed.version,
             )
           : await begin(closedTermId, nextTermId);
     } catch (error) {

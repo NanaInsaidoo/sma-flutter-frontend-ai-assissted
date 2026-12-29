@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 
 import '../../theme/app_theme.dart';
+
+typedef ReviewedPlacements = ({Map<String, int> sections, int version});
 
 class ClassPlacementScreen extends StatefulWidget {
   const ClassPlacementScreen({
     super.key,
     required this.termName,
     required this.load,
+    required this.saveDraft,
     this.practice = false,
   });
 
   final String termName;
   final bool practice;
   final Future<Map<String, dynamic>> Function() load;
+  final Future<int> Function(int version, Map<String, int> sections) saveDraft;
 
   @override
   State<ClassPlacementScreen> createState() => _ClassPlacementScreenState();
@@ -57,6 +62,11 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
   int selected = 0;
   int graduates = 0;
   bool feesDeferred = false;
+  int version = 0;
+  bool saving = false;
+  String? draftWarning;
+  Map<String, int> savedPositions = {};
+  bool get dirty => !mapEquals(savedPositions, positions);
 
   @override
   void initState() {
@@ -71,12 +81,19 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
         .toList();
     graduates = data['graduates'] as int;
     feesDeferred = data['feesDeferred'] == true;
+    version = data['draftVersion'] as int? ?? 0;
+    draftWarning = data['draftWarning'] as String?;
+    final draft = data['draftSections'] as Map?;
+    positions.clear();
+    counts.clear();
     for (final grade in grades) {
       for (final pupil in grade.pupils) {
-        positions[pupil.id] = pupil.initial;
-        counts.update(pupil.initial, (n) => n + 1, ifAbsent: () => 1);
+        final section = draft?[pupil.id] as int? ?? pupil.initial;
+        positions[pupil.id] = section;
+        counts.update(section, (n) => n + 1, ifAbsent: () => 1);
       }
     }
+    savedPositions = Map.of(positions);
     final first = grades.indexWhere(
       (g) => g.pupils.isNotEmpty && g.sections.length > 1,
     );
@@ -127,6 +144,31 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
       search.clear();
       assign(last.pupil.id, last.previous);
     });
+  }
+
+  Future<void> save() async {
+    if (saving) return;
+    final snapshot = Map.of(positions);
+    setState(() => saving = true);
+    try {
+      final savedVersion = await widget.saveDraft(version, snapshot);
+      if (!mounted) return;
+      setState(() {
+        version = savedVersion;
+        savedPositions = snapshot;
+        draftWarning = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   @override
@@ -284,7 +326,19 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                       ),
                       if (widget.practice)
                         const Text(
-                          'Practice only · Moves are discarded when you leave',
+                          'Practice only · Student records stay unchanged',
+                        ),
+                      if (draftWarning != null)
+                        Text(
+                          draftWarning!,
+                          style: const TextStyle(color: Colors.brown),
+                        )
+                      else if (dirty)
+                        const Text('Unsaved changes')
+                      else if (version > 0)
+                        const Text(
+                          'Draft saved',
+                          style: TextStyle(color: AppColors.green),
                         ),
                       if (graduates > 0) Text('$graduates graduating'),
                       if (missing > 0)
@@ -299,12 +353,17 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                   Wrap(
                     spacing: 8,
                     children: [
+                      OutlinedButton.icon(
+                        onPressed: saving ? null : save,
+                        icon: const Icon(Icons.save_outlined),
+                        label: Text(saving ? 'Saving…' : 'Save draft'),
+                      ),
                       OutlinedButton(
                         onPressed: history.isEmpty ? null : undo,
                         child: const Text('Undo last move'),
                       ),
                       FilledButton(
-                        onPressed: missing > 0 && !feesDeferred
+                        onPressed: saving || (missing > 0 && !feesDeferred)
                             ? null
                             : () => review(grades),
                         child: const Text('Review all classes'),
@@ -499,7 +558,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
       ),
     );
     if (mounted && !widget.practice && confirmed == true) {
-      Navigator.pop(context, positions);
+      Navigator.pop(context, (sections: Map.of(positions), version: version));
     }
   }
 }

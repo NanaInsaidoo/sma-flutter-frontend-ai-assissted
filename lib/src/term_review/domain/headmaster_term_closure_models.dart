@@ -70,16 +70,23 @@ abstract class HeadmasterTermClosureRepository {
 
 abstract interface class NextTermPlacementRepository
     implements HeadmasterTermClosureRepository {
-  Future<Map<String, dynamic>> practicePlacements(String schoolId);
+  Future<int> savePlacementDraft(
+    String schoolId,
+    int termId,
+    int? nextTermId,
+    int version,
+    Map<String, int> sections,
+  );
   Future<Map<String, dynamic>> placements(
     String schoolId,
     int closedTermId,
-    int nextTermId,
+    int? nextTermId,
   );
   Future<Map<String, dynamic>> beginNextTerm(
     String schoolId,
     int closedTermId,
     int nextTermId, {
     Map<String, int>? sections,
+    int? draftVersion,
   });
 }

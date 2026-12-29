@@ -1,7 +1,5 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import '../../admissions/data/admissions_api_client.dart';
-import '../../classes/data/classes_api_client.dart';
 import '../../config/api_config.dart';
 import '../domain/headmaster_term_closure_models.dart';
 
@@ -14,70 +12,6 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
   String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
-
-  @override
-  Future<Map<String, dynamic>> practicePlacements(String schoolId) async {
-    final classes = await ClassesApiClient(
-      accessToken: accessToken,
-      onRefreshAccessToken: onRefreshAccessToken,
-      client: _client,
-    ).getAllStreams(schoolId);
-    final admissions = AdmissionsApiClient(
-      accessToken: accessToken,
-      onRefreshAccessToken: onRefreshAccessToken,
-      client: _client,
-    );
-    final pupils = <AdmissionStudent>[];
-    for (var page = 0; ; page++) {
-      final batch = await admissions.getStudents(
-        customSchoolId: schoolId,
-        page: page,
-      );
-      pupils.addAll(batch.where((p) => p.status == 'ACTIVE'));
-      if (batch.length < 300) break;
-    }
-    final result = <Map<String, dynamic>>[];
-    for (final grade in classes) {
-      final sections = grade.streams
-          .where((section) => section.active)
-          .toList();
-      if (sections.isEmpty) continue;
-      final students = <Map<String, dynamic>>[];
-      for (final pupil in pupils.where((p) => p.gradeLevel == grade.name)) {
-        final label = pupil.rawJson['section'];
-        final section = sections.singleWhere(
-          (s) => s.name == label || s.name == '${grade.name} - $label',
-        );
-        students.add({
-          'id': pupil.customStudentId,
-          'name': pupil.displayName,
-          'currentClass': section.name,
-          'sectionId': section.id,
-        });
-      }
-      students.sort(
-        (a, b) => (a['name'] as String).compareTo(b['name'] as String),
-      );
-      result.add({
-        'name': grade.name,
-        'sections': [
-          for (final s in sections)
-            {'id': s.id, 'name': s.name, 'capacity': s.capacity},
-        ],
-        'students': students,
-      });
-    }
-    if (result.fold<int>(
-          0,
-          (total, g) => total + (g['students'] as List).length,
-        ) !=
-        pupils.length) {
-      throw Exception(
-        'Some pupils could not be matched to their current sections.',
-      );
-    }
-    return {'classes': result, 'graduates': 0};
-  }
 
   @override
   Future<HeadmasterTermClosure> get(String s) => _call('GET', s);
@@ -133,13 +67,31 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
   Future<Map<String, dynamic>> placements(
     String schoolId,
     int closedTermId,
-    int nextTermId,
+    int? nextTermId,
   ) => _request(
     'GET',
     schoolId,
     action: 'terms/$closedTermId/placements',
-    queryParameters: {'nextTermId': '$nextTermId'},
+    queryParameters: {if (nextTermId != null) 'nextTermId': '$nextTermId'},
   );
+
+  @override
+  Future<int> savePlacementDraft(
+    String schoolId,
+    int termId,
+    int? nextTermId,
+    int version,
+    Map<String, int> sections,
+  ) async {
+    final response = await _request(
+      'PUT',
+      schoolId,
+      action: 'terms/$termId/placements',
+      queryParameters: {if (nextTermId != null) 'nextTermId': '$nextTermId'},
+      body: {'version': version, 'sections': sections},
+    );
+    return response['draftVersion'] as int;
+  }
 
   @override
   Future<Map<String, dynamic>> beginNextTerm(
@@ -147,12 +99,16 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
     int closedTermId,
     int nextTermId, {
     Map<String, int>? sections,
+    int? draftVersion,
   }) => _request(
     'POST',
     schoolId,
     body: sections,
     action: 'terms/$closedTermId/begin-next',
-    queryParameters: {'nextTermId': '$nextTermId'},
+    queryParameters: {
+      'nextTermId': '$nextTermId',
+      if (draftVersion != null) 'draftVersion': '$draftVersion',
+    },
   );
 
   Future<Map<String, dynamic>> _request(
