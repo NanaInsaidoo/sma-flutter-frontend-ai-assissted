@@ -34,7 +34,7 @@ jobs:
         run: flutter test
       - name: Build web application
         run: |
-          flutter build web --release --dart-define=SMA_API_BASE_URL="$UAT_API_BASE_URL"
+          flutter build web --release --dart-define=SMA_API_BASE_URL="$UAT_API_BASE_URL" --dart-define=SMA_UAT=true
           sed -i "s/__SMA_BUILD_ID__/${GITHUB_SHA}/g" build/web/index.html
           grep -Fq "flutter_bootstrap.js?build=${GITHUB_SHA}" build/web/index.html
 
@@ -58,7 +58,7 @@ jobs:
       - name: Build web application
         run: |
           flutter pub get
-          flutter build web --release --dart-define=SMA_API_BASE_URL="$UAT_API_BASE_URL"
+          flutter build web --release --dart-define=SMA_API_BASE_URL="$UAT_API_BASE_URL" --dart-define=SMA_UAT=true
           sed -i "s/__SMA_BUILD_ID__/${GITHUB_SHA}/g" build/web/index.html
           grep -Fq "flutter_bootstrap.js?build=${GITHUB_SHA}" build/web/index.html
       - uses: docker/setup-qemu-action@v3

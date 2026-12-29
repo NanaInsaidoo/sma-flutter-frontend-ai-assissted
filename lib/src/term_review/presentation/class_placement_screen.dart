@@ -7,9 +7,11 @@ class ClassPlacementScreen extends StatefulWidget {
     super.key,
     required this.termName,
     required this.load,
+    this.practice = false,
   });
 
   final String termName;
+  final bool practice;
   final Future<Map<String, dynamic>> Function() load;
 
   @override
@@ -130,7 +132,13 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppColors.background,
-    appBar: AppBar(title: Text('Class placements · ${widget.termName}')),
+    appBar: AppBar(
+      title: Text(
+        widget.practice
+            ? 'Placement practice · ${widget.termName}'
+            : 'Class placements · ${widget.termName}',
+      ),
+    ),
     body: FutureBuilder<List<_Grade>>(
       future: loading,
       builder: (context, snapshot) {
@@ -161,7 +169,9 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
     final sections = grades
         .expand((g) => g.sections)
         .where((s) => count(s) > 0);
-    final missing = sections.where((s) => !s.feesReady).length;
+    final missing = widget.practice
+        ? 0
+        : sections.where((s) => !s.feesReady).length;
     final changes = grades
         .expand((g) => g.pupils)
         .where((p) => positions[p.id] != p.initial)
@@ -186,8 +196,10 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                           key: ValueKey(selected),
                           value: selected,
                           isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Next-term class',
+                          decoration: InputDecoration(
+                            labelText: widget.practice
+                                ? 'Class'
+                                : 'Next-term class',
                           ),
                           items: [
                             for (int i = 0; i < grades.length; i++)
@@ -270,6 +282,10 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                         '${positions.length} placements · $changes changed',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
+                      if (widget.practice)
+                        const Text(
+                          'Practice only · Moves are discarded when you leave',
+                        ),
                       if (graduates > 0) Text('$graduates graduating'),
                       if (missing > 0)
                         Text(
@@ -350,7 +366,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
               ],
             ),
             Text(spaces(section)),
-            if (!section.feesReady)
+            if (!widget.practice && !section.feesReady)
               const Text('Fees pending', style: TextStyle(color: Colors.brown)),
             if (capacity != null && capacity > 0)
               Padding(
@@ -446,7 +462,9 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Begin ${widget.termName}?'),
+        title: Text(
+          widget.practice ? 'Practice placements' : 'Begin ${widget.termName}?',
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -460,7 +478,9 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                     ),
               if (graduates > 0) Text('$graduates graduating'),
               Text(
-                'Apply ${positions.length} placements and assign the fees for each receiving section.',
+                widget.practice
+                    ? 'These moves are for practice only. No student records or fees will change.'
+                    : 'Apply ${positions.length} placements and assign the fees for each receiving section.',
               ),
             ],
           ),
@@ -470,13 +490,16 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
             onPressed: () => Navigator.pop(context),
             child: const Text('Back to classes'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text('Begin ${widget.termName}'),
-          ),
+          if (!widget.practice)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text('Begin ${widget.termName}'),
+            ),
         ],
       ),
     );
-    if (mounted && confirmed == true) Navigator.pop(context, positions);
+    if (mounted && !widget.practice && confirmed == true) {
+      Navigator.pop(context, positions);
+    }
   }
 }

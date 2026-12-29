@@ -219,6 +219,30 @@ class _State extends State<HeadmasterTermClosureScreen> {
         runSpacing: 8,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          if (const bool.fromEnvironment('SMA_UAT') &&
+              !x.termClosed &&
+              widget.onBeginNextTerm != null &&
+              widget.repository is NextTermPlacementRepository)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.swap_horiz),
+              label: const Text('Practise class placements'),
+              onPressed: () {
+                final repo = widget.repository as NextTermPlacementRepository;
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => ClassPlacementScreen(
+                      practice: true,
+                      termName: _termLabel(
+                        x,
+                        'currentTermName',
+                        'Current term',
+                      ),
+                      load: () => repo.practicePlacements(widget.schoolId),
+                    ),
+                  ),
+                );
+              },
+            ),
           _badge(
             _statusLabel(x, scheduledOnly),
             _statusColor(x, scheduledOnly),
@@ -1311,7 +1335,8 @@ class _State extends State<HeadmasterTermClosureScreen> {
                   'Term transition',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                 ),
-                if (!closure.termClosed && widget.onEditCurrentTermDates != null)
+                if (!closure.termClosed &&
+                    widget.onEditCurrentTermDates != null)
                   OutlinedButton.icon(
                     onPressed: saving
                         ? null
@@ -1370,10 +1395,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
     );
   }
 
-  Widget _transitionCheck(
-    TermClosureItem check,
-    Object? closingDate,
-  ) {
+  Widget _transitionCheck(TermClosureItem check, Object? closingDate) {
     final isClosingDate = _isScheduleItem(check);
     final status = _actionStatus(check);
     final detail = isClosingDate && closingDate != null

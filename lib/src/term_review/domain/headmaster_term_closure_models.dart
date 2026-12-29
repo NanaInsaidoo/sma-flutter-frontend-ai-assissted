@@ -70,6 +70,7 @@ abstract class HeadmasterTermClosureRepository {
 
 abstract interface class NextTermPlacementRepository
     implements HeadmasterTermClosureRepository {
+  Future<Map<String, dynamic>> practicePlacements(String schoolId);
   Future<Map<String, dynamic>> placements(
     String schoolId,
     int closedTermId,

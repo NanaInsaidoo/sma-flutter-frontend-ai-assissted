@@ -570,6 +570,8 @@ class _Repo implements HeadmasterTermClosureRepository {
 
 class _PlacementRepo extends _RolloverRepo
     implements NextTermPlacementRepository {
+  @override
+  Future<Map<String, dynamic>> practicePlacements(String schoolId) => placements(schoolId, 1, 2);
   Map<String, int>? submitted;
 
   @override
