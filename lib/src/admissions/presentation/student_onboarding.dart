@@ -202,7 +202,7 @@ class _StudentOnboardingState extends State<StudentOnboarding> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '$count students added. Review imported families to send invitations.',
+            '${_students(count)} added. Review imported families to send invitations.',
           ),
         ),
       );
@@ -698,6 +698,7 @@ class _ApprovalState extends State<_Approval> {
   @override
   Widget build(BuildContext context) {
     final placements = widget.batch['placements'] as Map;
+    final households = widget.batch['households'] as int;
     return AlertDialog(
       title: const Text('Approve student import'),
       content: SizedBox(
@@ -707,7 +708,7 @@ class _ApprovalState extends State<_Approval> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '${widget.ready} students · ${widget.batch['households']} households',
+                '${_students(widget.ready)} · $households ${households == 1 ? 'household' : 'households'}',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               Text(
@@ -727,10 +728,12 @@ class _ApprovalState extends State<_Approval> {
               const Divider(height: 24),
               if (widget.pending > 0)
                 Text(
-                  '${widget.pending} students will stay in this batch for correction.',
+                  '${_students(widget.pending)} will stay in this batch for correction.',
                 ),
               if (widget.existing > 0)
-                Text('${widget.existing} existing students will be skipped.'),
+                Text(
+                  '${widget.existing} existing ${widget.existing == 1 ? 'student' : 'students'} will be skipped.',
+                ),
               const SizedBox(height: 12),
               const Text(
                 'Approval activates these students. Send invitations separately from Imported families.',
@@ -755,11 +758,11 @@ class _ApprovalState extends State<_Approval> {
         ),
         FilledButton(
           onPressed: checked ? () => Navigator.pop(context, true) : null,
-          child: Text(
-            'Approve ${widget.ready} ${widget.ready == 1 ? 'student' : 'students'}',
-          ),
+          child: Text('Approve ${_students(widget.ready)}'),
         ),
       ],
     );
   }
 }
+
+String _students(int count) => '$count ${count == 1 ? 'student' : 'students'}';

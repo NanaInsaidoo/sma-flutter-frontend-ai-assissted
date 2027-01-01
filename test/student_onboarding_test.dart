@@ -157,6 +157,7 @@ void main() {
       await tap('Section 2');
       await tap('Save correction');
       await tap('Review import (1)');
+      expect(find.text('1 student · 1 household'), findsOneWidget);
       expect(find.text('KG2 - Section 2'), findsOneWidget);
       expect(
         tester

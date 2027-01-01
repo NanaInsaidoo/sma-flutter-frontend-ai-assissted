@@ -264,7 +264,9 @@ class _ImportedFamiliesState extends State<ImportedFamilies> {
               '${f['name']} · ${f['reference']}',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text('+${f['phone']} · ${f['children']} students · $invitation'),
+            Text(
+              '+${f['phone']} · ${f['children']} ${f['children'] == 1 ? 'student' : 'students'} · $invitation',
+            ),
             Text(
               f['confirmed'] == true
                   ? 'Family confirmed'
