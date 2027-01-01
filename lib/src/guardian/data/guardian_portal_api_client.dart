@@ -18,6 +18,13 @@ class GuardianPortalApiClient {
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
 
+  Future<Map<String, dynamic>> confirmFamily(String id, [Map<String, dynamic>? input]) async =>
+      _map(_decode(await _send(
+        '/api/v1/guardian-portal/families/${Uri.encodeComponent(id)}/confirmation',
+        method: input == null ? 'GET' : 'PUT',
+        body: input,
+      )));
+
   Future<GuardianPortalSnapshot> dashboard() async =>
       GuardianPortalSnapshot.fromJson(
         _map(_decode(await _send('/api/v1/guardian-portal/me'))),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
@@ -955,16 +956,49 @@ class AdmissionsApiClient {
     return AdmissionStudent.fromJson(_decodeMap(response));
   }
 
+  String _register(String school) => '/api/admissions/schools/${Uri.encodeComponent(school)}/register';
+
+  Future<Map<String, dynamic>> registerRequest(
+    String school, String endpoint, {
+    String method = 'GET', Map<String, dynamic>? body,
+  }) async => _decodeMap(await _send(method, '${_register(school)}/$endpoint', body: body));
+
+  Future<List<Map<String, dynamic>>> registerList(String school, String endpoint) async =>
+      _extractList(_decode(await _send('GET', '${_register(school)}/$endpoint')))
+          .whereType<Map<String, dynamic>>().toList();
+
+  Future<Uint8List> registerTemplate(String school) async =>
+      (await _send('GET', '${_register(school)}/template')).bodyBytes;
+
+  Future<Map<String, dynamic>> uploadRegister(String school, String fileName, Uint8List bytes,
+      {String? balanceDate, List<int>? mapping}) async {
+    final path = '${_register(school)}/batches';
+    final response = await _send('POST', path, multipart: () {
+      final request = http.MultipartRequest('POST', Uri.parse('$baseUrl$path'));
+      if (balanceDate != null) request.fields['balanceDate'] = balanceDate;
+      if (mapping != null) request.fields['mapping'] = mapping.join(',');
+      request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: fileName));
+      return request;
+    });
+    return _decodeMap(response);
+  }
+
   Future<http.Response> _send(
     String method,
     String path, {
     Map<String, dynamic>? body,
+    http.MultipartRequest Function()? multipart,
   }) async {
     if (accessToken == null || accessToken!.isEmpty) {
       throw const AdmissionsApiException('Please sign in again to continue.');
     }
 
     Future<http.Response> send() {
+      if (multipart != null) {
+        final request = multipart();
+        request.headers['Authorization'] = 'Bearer $accessToken';
+        return _client.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
+      }
       final uri = Uri.parse('$baseUrl$path');
       final headers = {
         'Content-Type': 'application/json',
@@ -977,7 +1011,7 @@ class AdmissionsApiClient {
         'PATCH' => _client.patch(uri, headers: headers, body: encodedBody),
         'DELETE' => _client.delete(uri, headers: headers),
         _ => _client.get(uri, headers: headers),
-      }.timeout(const Duration(seconds: 15));
+      }.timeout(Duration(seconds: path.contains('/register/') ? 60 : 15));
     }
 
     try {

@@ -27,6 +27,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
   final _formKey = GlobalKey<FormState>();
   final _contact = TextEditingController();
   final _code = TextEditingController();
+  final _paperCode = TextEditingController();
   final _firstName = TextEditingController();
   final _lastName = TextEditingController();
   final _dob = TextEditingController();
@@ -60,6 +61,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
     for (final controller in [
       _contact,
       _code,
+      _paperCode,
       _firstName,
       _lastName,
       _dob,
@@ -119,7 +121,9 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
           code: _code.text,
           firstName: _firstName.text,
           lastName: _lastName.text,
-          dateOfBirth: _dob.text,
+          dateOfBirth: _summary!.registerActivation ? null : _dob.text,
+          paperCode: _summary!.registerActivation ? _paperCode.text.trim() : null,
+          childDateOfBirth: _summary!.registerActivation ? _dob.text : null,
         );
       }
       if (!mounted) return;
@@ -409,7 +413,9 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       _notice(
-        'A code was sent by ${_summary!.deliveryChannel.toLowerCase()} to ${_summary!.maskedDestination}. We also ask for the name given to the school so incorrect contact details cannot activate the account.',
+        _summary!.registerActivation
+            ? 'Enter the SMS code sent to ${_summary!.maskedDestination}, the code on the school letter and the date of birth of one of your children.'
+            : 'A code was sent by ${_summary!.deliveryChannel.toLowerCase()} to ${_summary!.maskedDestination}. We also ask for the name given to the school so incorrect contact details cannot activate the account.',
       ),
       const SizedBox(height: 20),
       TextFormField(
@@ -422,7 +428,17 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
         validator: _required,
       ),
       const SizedBox(height: 14),
-      Row(
+      if (_summary!.registerActivation) ...[
+        TextFormField(
+          controller: _paperCode,
+          decoration: const InputDecoration(labelText: '8-digit code on the school letter'),
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(8)],
+          validator: (value) => value?.length == 8 ? null : 'Enter the eight digits from the letter',
+        ),
+        const SizedBox(height: 14),
+        _dateOfBirthField(child: true),
+      ] else Row(
         children: [
           Expanded(
             child: TextFormField(
@@ -443,7 +459,7 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
           ),
         ],
       ),
-      if (_summary!.dateOfBirthRequired) ...[
+      if (!_summary!.registerActivation && _summary!.dateOfBirthRequired) ...[
         const SizedBox(height: 14),
         _dateOfBirthField(),
       ],
@@ -472,18 +488,18 @@ class _AccountActivationScreenState extends State<AccountActivationScreen> {
     ],
   );
 
-  Widget _dateOfBirthField() => Row(
+  Widget _dateOfBirthField({bool child = false}) => Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Expanded(
         child: TextFormField(
           controller: _dob,
-          decoration: const InputDecoration(
-            labelText: 'Date of birth',
+          decoration: InputDecoration(
+            labelText: child ? 'One child’s date of birth' : 'Date of birth',
             hintText: 'YYYY-MM-DD',
           ),
           keyboardType: TextInputType.datetime,
-          autofillHints: const [AutofillHints.birthday],
+          autofillHints: child ? null : const [AutofillHints.birthday],
           inputFormatters: [
             FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
             LengthLimitingTextInputFormatter(10),

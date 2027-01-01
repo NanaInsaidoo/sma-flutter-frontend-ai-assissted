@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../platform/presentation/document_opener.dart';
 import '../../admissions/domain/guardian_birth_date.dart';
+import '../../admissions/presentation/family_confirmation.dart';
 import '../../auth/data/auth_api_client.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../data/guardian_portal_api_client.dart';
@@ -84,7 +85,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
     final school = widget.api.schoolId;
     _checkingFeeUpdates = true;
     try {
-      final previous = (await displayed).feeNotifications;
+      final snapshot = await displayed;
+      if (snapshot.pendingFamilyConfirmations.isNotEmpty) return;
+      final previous = snapshot.feeNotifications;
       final current = await widget.api.feeNotifications();
       if (!mounted || widget.api.schoolId != school || _snapshot != displayed) {
         return;
@@ -162,6 +165,21 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
       future: _snapshot,
       builder: (context, result) {
         final data = result.data;
+        if (data != null && data.pendingFamilyConfirmations.isNotEmpty) {
+          final id = data.pendingFamilyConfirmations.first;
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(data.schoolName),
+              actions: [TextButton(onPressed: widget.onLogout, child: const Text('Sign out'))],
+            ),
+            body: FamilyConfirmation(
+              key: ValueKey(id),
+              load: () => widget.api.confirmFamily(id),
+              save: (input) => widget.api.confirmFamily(id, input),
+              onComplete: _refresh,
+            ),
+          );
+        }
         return Scaffold(
           backgroundColor: const Color(0xFFF4F7F6),
           appBar: _ParentAppBar(

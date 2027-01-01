@@ -45,6 +45,8 @@ class AccountAccessApiClient {
     required String lastName,
     String? dateOfBirth,
     String? email,
+    String? paperCode,
+    String? childDateOfBirth,
   }) async => VerifiedInvitation.fromJson(
     await _post('/api/account-access/invitations/$token/verify', {
       'code': code,
@@ -52,6 +54,8 @@ class AccountAccessApiClient {
       'lastName': lastName,
       if (dateOfBirth?.isNotEmpty ?? false) 'dateOfBirth': dateOfBirth,
       if (email?.isNotEmpty ?? false) 'email': email,
+      if (paperCode != null) 'paperCode': paperCode,
+      if (childDateOfBirth != null) 'childDateOfBirth': childDateOfBirth,
     }),
   );
 
@@ -192,6 +196,7 @@ class InvitationSummary {
     required this.status,
     required this.message,
     this.testingCode,
+    this.registerActivation = false,
   });
   factory InvitationSummary.fromJson(Map<String, dynamic> json) =>
       InvitationSummary(
@@ -205,6 +210,7 @@ class InvitationSummary {
         status: json['status']?.toString() ?? '',
         message: json['message']?.toString() ?? '',
         testingCode: json['testingCode']?.toString(),
+        registerActivation: json['registerActivation'] == true,
       );
   final String token;
   final String schoolName;
@@ -216,6 +222,7 @@ class InvitationSummary {
   final String status;
   final String message;
   final String? testingCode;
+  final bool registerActivation;
 }
 
 class CandidateAccount {

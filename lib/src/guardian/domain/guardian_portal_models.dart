@@ -12,6 +12,7 @@ class GuardianPortalSnapshot {
     required this.children,
     required this.calendarEvents,
     this.feeNotifications = const [],
+    this.pendingFamilyConfirmations = const [],
   });
 
   final String guardianName;
@@ -26,12 +27,14 @@ class GuardianPortalSnapshot {
   final List<GuardianChildSummary> children;
   final List<GuardianCalendarEvent> calendarEvents;
   final List<GuardianFeeNotification> feeNotifications;
+  final List<String> pendingFamilyConfirmations;
   int get unreadFeeNotifications =>
       feeNotifications.where((notice) => notice.unread).length;
 
   factory GuardianPortalSnapshot.fromJson(Map<String, dynamic> json) {
     return GuardianPortalSnapshot(
       guardianName: _text(json['guardianName']),
+      pendingFamilyConfirmations: _list(json['pendingFamilyConfirmations']).map(_text).toList(),
       email: _text(json['email']),
       phoneNumber: _text(json['phoneNumber']),
       schoolName: _text(json['schoolName']),

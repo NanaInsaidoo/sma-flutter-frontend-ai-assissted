@@ -1084,6 +1084,8 @@ class _DashboardBody extends StatelessWidget {
     if (selectedPage == _SchoolAdminPage.admissions) {
       return AdmissionsScreen(
         customSchoolId: schoolId,
+        canImport: const {'ADMINISTRATOR', 'ADMIN', 'HEAD_TEACHER', 'HEADMASTER'}
+            .contains(role?.trim().toUpperCase()),
         accessToken: accessToken,
         onRefreshAccessToken: onRefreshAccessToken,
         openStartAdmissionOnLoad: openStartAdmissionOnNextAdmissions,

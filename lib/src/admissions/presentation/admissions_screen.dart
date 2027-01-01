@@ -13,6 +13,7 @@ import 'package:file_picker/file_picker.dart';
 
 import '../../auth/data/auth_api_client.dart';
 import '../data/admissions_api_client.dart';
+import 'student_onboarding.dart';
 import '../domain/admission_finances.dart';
 import '../domain/admission_medical_vitals.dart';
 import '../domain/guardian_birth_date.dart';
@@ -255,8 +256,10 @@ class AdmissionsScreen extends StatefulWidget {
     this.openStartAdmissionOnLoad = false,
     this.onStartAdmissionRequestConsumed,
     this.api,
+    this.canImport = false,
   });
 
+  final bool canImport;
   final String customSchoolId;
   final String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
@@ -442,6 +445,13 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                     subtitle: 'Student applications for the current term.',
                     primaryAction: 'Start Admission',
                     onPrimaryAction: _showStartAdmissionSheet,
+                    secondary: widget.canImport ? OutlinedButton.icon(
+                      icon: const Icon(Icons.upload_file_outlined),
+                      label: const Text('Import existing students'),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => StudentOnboarding(api: _api, school: widget.customSchoolId),
+                      )),
+                    ) : null,
                   ),
                   const SizedBox(height: 18),
                   _StatusTabs(
@@ -653,12 +663,14 @@ class _AdmissionsHeader extends StatelessWidget {
     required this.subtitle,
     this.primaryAction,
     this.onPrimaryAction,
+    this.secondary,
   });
 
   final String title;
   final String subtitle;
   final String? primaryAction;
   final VoidCallback? onPrimaryAction;
+  final Widget? secondary;
 
   @override
   Widget build(BuildContext context) {
@@ -678,6 +690,7 @@ class _AdmissionsHeader extends StatelessWidget {
             ],
           ),
         ),
+        if (secondary != null) secondary!,
         if (primaryAction != null)
           FilledButton.icon(
             onPressed: onPrimaryAction ?? () {},
