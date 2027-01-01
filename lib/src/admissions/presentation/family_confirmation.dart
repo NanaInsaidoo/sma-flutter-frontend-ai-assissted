@@ -21,6 +21,17 @@ class FamilyConfirmation extends StatefulWidget {
 }
 
 class _FamilyConfirmationState extends State<FamilyConfirmation> {
+  String _balanceDate(Object? value) {
+    if (value is List && value.length >= 3) {
+      return DateTime(
+        value[0] as int,
+        value[1] as int,
+        value[2] as int,
+      ).toIso8601String().split('T').first;
+    }
+    return value.toString();
+  }
+
   FamilyRecord? family;
   String channel = 'PHONE';
   final email = TextEditingController();
@@ -305,7 +316,7 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
               '${child['placement']} · ${child['dateOfBirth']} · ${child['relationship']}',
             ),
             Text(
-              'Balance on ${child['balanceDate']}  GH₵${(child['balance'] as num).toStringAsFixed(2)}',
+              'Balance on ${_balanceDate(child['balanceDate'])}  GH₵${(child['balance'] as num).toStringAsFixed(2)}',
             ),
             if (!confirmed) ...[
               const SizedBox(height: 10),

@@ -958,14 +958,26 @@ class AdmissionsApiClient {
 
   String _register(String school) => '/api/admissions/schools/${Uri.encodeComponent(school)}/register';
 
+  Map<String, dynamic> _registerRecord(Map<String, dynamic> record) {
+    for (final field in ['start', 'balanceDate']) {
+      if (record[field] is List) record[field] = _dateText(record[field]);
+    }
+    if (record['expiresAt'] is List) {
+      record['expiresAt'] = _timestampText(record['expiresAt']);
+    }
+    return record;
+  }
+
   Future<Map<String, dynamic>> registerRequest(
     String school, String endpoint, {
     String method = 'GET', Map<String, dynamic>? body,
-  }) async => _decodeMap(await _send(method, '${_register(school)}/$endpoint', body: body));
+  }) async => _registerRecord(
+    _decodeMap(await _send(method, '${_register(school)}/$endpoint', body: body)),
+  );
 
   Future<List<Map<String, dynamic>>> registerList(String school, String endpoint) async =>
       _extractList(_decode(await _send('GET', '${_register(school)}/$endpoint')))
-          .whereType<Map<String, dynamic>>().toList();
+          .whereType<Map<String, dynamic>>().map(_registerRecord).toList();
 
   Future<Uint8List> registerTemplate(String school) async =>
       (await _send('GET', '${_register(school)}/template')).bodyBytes;
@@ -980,7 +992,7 @@ class AdmissionsApiClient {
       request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: fileName));
       return request;
     });
-    return _decodeMap(response);
+    return _registerRecord(_decodeMap(response));
   }
 
   Future<http.Response> _send(

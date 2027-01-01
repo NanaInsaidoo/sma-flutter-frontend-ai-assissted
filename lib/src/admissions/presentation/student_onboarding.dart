@@ -80,6 +80,8 @@ class _StudentOnboardingState extends State<StudentOnboarding> {
         ? 'ERROR'
         : ready.isNotEmpty
         ? 'READY'
+        : existing > 0
+        ? 'EXISTING'
         : 'IMPORTED';
     if (scroll.hasClients) scroll.jumpTo(0);
   }
@@ -111,11 +113,12 @@ class _StudentOnboardingState extends State<StudentOnboarding> {
     String? balanceDate;
     if (file.name.toLowerCase().endsWith('.csv')) {
       final start = DateTime.parse(setup!['start'] as String);
+      final today = DateTime.now().toUtc();
       final date = await showDatePicker(
         context: context,
         helpText: 'Balance as of',
         firstDate: start,
-        lastDate: DateTime.now(),
+        lastDate: today.isBefore(start) ? start : today,
         initialDate: start,
       );
       if (date == null || !mounted) return;
@@ -752,7 +755,9 @@ class _ApprovalState extends State<_Approval> {
         ),
         FilledButton(
           onPressed: checked ? () => Navigator.pop(context, true) : null,
-          child: Text('Approve ${widget.ready} ${widget.ready == 1 ? 'student' : 'students'}'),
+          child: Text(
+            'Approve ${widget.ready} ${widget.ready == 1 ? 'student' : 'students'}',
+          ),
         ),
       ],
     );

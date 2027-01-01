@@ -18,6 +18,26 @@ http.Response response(Object data) => http.Response(
 );
 
 void main() {
+  test(
+    'register dates accept the date arrays returned by the server',
+    () async {
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient(
+          (r) async => response({
+            'start': [2027, 1, 1],
+            'balanceDate': [2026, 12, 31],
+            'expiresAt': [2027, 1, 2, 7, 5],
+          }),
+        ),
+      );
+      final record = await api.registerRequest('SCH-1', 'setup');
+      expect(record['start'], '2027-01-01');
+      expect(record['balanceDate'], '2026-12-31');
+      expect(record['expiresAt'], '2027-01-02T07:05:00.000');
+    },
+  );
+
   testWidgets(
     'resume a register, fix its section and approve only the reviewed rows',
     (tester) async {
