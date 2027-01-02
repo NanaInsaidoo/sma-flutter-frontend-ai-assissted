@@ -18,6 +18,7 @@ import 'platform/data/platform_repository.dart';
 import 'platform/domain/platform_models.dart';
 import 'platform/presentation/platform_admin_shell.dart';
 import 'platform/presentation/school_admin_impersonation_screen.dart';
+import 'common/profile_photos.dart';
 import 'theme/app_theme.dart';
 import 'readiness/data/school_readiness_repository.dart';
 
@@ -652,7 +653,28 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
           Theme.of(context),
           MediaQuery.sizeOf(context).width,
         ),
-        child: child ?? const SizedBox.shrink(),
+        child: PhotoSession(
+          school: _session?.customSchoolId,
+          user: _session?.userId,
+          refresh: _refreshAccessToken,
+          token:
+              _session == null ||
+                  _isPlatformRole(_session!) ||
+                  _session!.isGuardianRole
+              ? null
+              : _session!.accessToken,
+          editable:
+              _session?.effectiveRoles.any(
+                const {
+                  'ADMINISTRATOR',
+                  'ADMIN',
+                  'HEAD_TEACHER',
+                  'HEADMASTER',
+                }.contains,
+              ) ??
+              false,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
     );
   }

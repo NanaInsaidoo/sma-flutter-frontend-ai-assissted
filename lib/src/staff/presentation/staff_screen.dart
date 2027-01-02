@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import '../../common/profile_change_fields.dart';
 import 'package:flutter/material.dart';
@@ -2096,7 +2097,14 @@ class _StaffRow extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  _InitialsBadge(name: staff.fullName, color: staff.color),
+                  ProfilePortrait(
+                    kind: 'STAFF',
+                    id: staff.staffProfileId,
+                    child: _InitialsBadge(
+                      name: staff.fullName,
+                      color: staff.color,
+                    ),
+                  ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -2309,10 +2317,17 @@ class _StaffProfilePageState extends State<_StaffProfilePage> {
                 builder: (context, constraints) {
                   final identity = Row(
                     children: [
-                      _InitialsBadge(
+                      ProfilePortrait(
+                        kind: 'STAFF',
+                        id: staff.staffProfileId,
                         name: staff.fullName,
-                        color: staff.color,
+                        edit: true,
                         size: 64,
+                        child: _InitialsBadge(
+                          name: staff.fullName,
+                          color: staff.color,
+                          size: 64,
+                        ),
                       ),
                       const SizedBox(width: 16),
                       Expanded(

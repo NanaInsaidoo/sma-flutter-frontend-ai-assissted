@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
@@ -2959,17 +2960,22 @@ class _StudentTableRow extends StatelessWidget {
             flex: 22,
             child: Row(
               children: [
-                CircleAvatar(
-                  radius: 15,
-                  backgroundColor: AppColors.greenSoft,
-                  child: Text(
-                    student.fullName.isEmpty
-                        ? '?'
-                        : student.fullName[0].toUpperCase(),
-                    style: const TextStyle(
-                      color: AppColors.green,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w900,
+                ProfilePortrait(
+                  kind: 'STUDENT',
+                  id: student.customStudentId,
+                  size: 30,
+                  child: CircleAvatar(
+                    radius: 15,
+                    backgroundColor: AppColors.greenSoft,
+                    child: Text(
+                      student.fullName.isEmpty
+                          ? '?'
+                          : student.fullName[0].toUpperCase(),
+                      style: const TextStyle(
+                        color: AppColors.green,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                      ),
                     ),
                   ),
                 ),
@@ -3202,7 +3208,11 @@ class _ClassTeacherRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          _TeacherAvatar(name: teacher.name),
+          ProfilePortrait(
+            kind: 'STAFF',
+            id: teacher.staffId,
+            child: _TeacherAvatar(name: teacher.name),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -3445,7 +3455,11 @@ class _AddClassTeacherDialogState extends State<_AddClassTeacherDialog> {
                             ),
                             child: Row(
                               children: [
-                                _TeacherAvatar(name: staff.name),
+                                ProfilePortrait(
+                                  kind: 'STAFF',
+                                  id: staff.id,
+                                  child: _TeacherAvatar(name: staff.name),
+                                ),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(

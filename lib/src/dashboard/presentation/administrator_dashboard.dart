@@ -60,6 +60,7 @@ import '../../shop/data/shop_api_client.dart';
 import '../../shop/presentation/school_shop_screen.dart';
 import '../../readiness/data/school_readiness_repository.dart';
 import '../../readiness/domain/school_readiness.dart';
+import '../../messaging/messages_view.dart';
 import '../../notifications/data/school_notification_api_client.dart';
 import '../../notifications/presentation/school_notifications.dart';
 import '../../notifications/presentation/notification_center.dart';
@@ -783,7 +784,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                   : () =>
                         setState(() => _sidebarCollapsed = !_sidebarCollapsed),
             );
-            return Scaffold(
+            final scaffold = Scaffold(
               onDrawerChanged: (opened) {
                 if (opened) _refreshApprovalInbox();
               },
@@ -872,6 +873,19 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                   ),
                 ],
               ),
+            );
+            if (SchoolAdminImpersonationScope.active(context) ||
+                widget.accessToken?.isNotEmpty != true ||
+                _schoolId.isEmpty) {
+              return scaffold;
+            }
+            return SchoolMessages(
+              key: ValueKey((_schoolId, widget.userId)),
+              school: _schoolId,
+              accessToken: widget.accessToken,
+              refresh: widget.onRefreshAccessToken,
+              schoolName: widget.schoolName,
+              child: scaffold,
             );
           },
         );
@@ -1042,6 +1056,7 @@ class _DashboardBody extends StatelessWidget {
         return Column(
           children: [
             _TopBar(
+              messages: SchoolInbox.of(context)?.button(context),
               data: data,
               showMenu: showMenu,
               userDisplayName: userDisplayName,
@@ -1181,6 +1196,7 @@ class _DashboardBody extends StatelessWidget {
 
   Future<void> _openNotifications(BuildContext context) async {
     await openSchoolNotifications(
+      messages: SchoolInbox.of(context)?.hub,
       context: context,
       schoolId: schoolId,
       isCurrent: () => isCurrent(schoolId, role),
@@ -1987,7 +2003,9 @@ class _GlobalFinanceWorkflowBanner extends StatelessWidget {
 }
 
 class _TopBar extends StatelessWidget {
+  final Widget? messages;
   const _TopBar({
+    required this.messages,
     required this.data,
     required this.showMenu,
     this.userDisplayName,
@@ -2005,6 +2023,7 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
+    final hub = SchoolInbox.of(context)?.hub;
     return Container(
       height: width >= 1000 ? 88 : 70,
       padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -2059,21 +2078,34 @@ class _TopBar extends StatelessWidget {
               ),
             ),
           const SizedBox(width: 10),
-          const _TopIcon(icon: Icons.search_rounded, label: 'Search'),
-          const SizedBox(width: 8),
+          if (width >= 420 || messages == null)
+            const _TopIcon(icon: Icons.search_rounded, label: 'Search'),
+          if (messages != null) messages!,
+          if (width >= 600) const SizedBox(width: 8),
           FutureBuilder<SchoolNotificationInbox?>(
             future: notifications,
             builder: (context, snapshot) => FutureBuilder<ApprovalInbox?>(
               future: approvalInbox,
-              builder: (context, requests) => _TopIcon(
-                icon: Icons.notifications_none_rounded,
-                label: 'Notifications',
-                badgeCount: snapshot.data?.unreadEntries ?? 0,
-                needsAction:
-                    hasSchoolActions(requests.data) ||
-                    snapshot.data?.pendingAccess.isNotEmpty == true,
-                onTap: onNotifications,
-              ),
+              builder: (context, requests) {
+                Widget bell() => _TopIcon(
+                  icon: Icons.notifications_none_rounded,
+                  label: 'Notifications',
+                  badgeCount:
+                      (snapshot.data?.unreadEntries ?? 0) +
+                      (hub?.reportUpdates ?? 0),
+                  needsAction:
+                      (hub?.pendingReports ?? 0) > 0 ||
+                      hasSchoolActions(requests.data) ||
+                      snapshot.data?.pendingAccess.isNotEmpty == true,
+                  onTap: onNotifications,
+                );
+                return hub == null
+                    ? bell()
+                    : ListenableBuilder(
+                        listenable: hub,
+                        builder: (_, _) => bell(),
+                      );
+              },
             ),
           ),
         ],
@@ -7462,13 +7494,18 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                 label: isTeacher ? 'My Incidents' : 'Incident Management',
                 page: _SchoolAdminPage.incidents,
               ),
-              if (!isTeacher)
-                _SidebarButton(
-                  icon: Icons.campaign_rounded,
-                  label: 'Communication',
-                  collapsed: widget.collapsed,
-                ),
             ],
+            if (SchoolInbox.of(context) case final inbox?)
+              _SidebarButton(
+                icon: Icons.forum_outlined,
+                label: 'Messages',
+                collapsed: widget.collapsed,
+                onTap: () {
+                  final nav = Navigator.of(context);
+                  if (Scaffold.of(context).isDrawerOpen) nav.pop();
+                  inbox.open(context);
+                },
+              ),
             if (ReportAccessPolicy.canOpenLibrary(role))
               _navButton(
                 icon: Icons.bar_chart_rounded,

@@ -5,6 +5,9 @@ import '../../notifications/presentation/notification_center.dart';
 import '../../common/profile_change_fields.dart';
 import 'package:flutter/material.dart';
 
+import '../../messaging/messages_view.dart';
+import '../../common/profile_photos.dart';
+import '../../messaging/messaging_api.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../admissions/domain/guardian_birth_date.dart';
 import '../../admissions/presentation/family_confirmation.dart';
@@ -40,6 +43,24 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
   late Future<GuardianPortalSnapshot> _snapshot;
   Timer? _feeUpdatesTimer;
   bool _checkingFeeUpdates = false;
+  MessageHub? _messages;
+
+  void _bindMessages() {
+    _messages?.dispose();
+    _messages = null;
+    if (widget.api.impersonating) return;
+    _messages = MessageHub(
+      MessagingApi(
+        school: widget.api.schoolId,
+        token: widget.api.accessToken,
+        refreshToken: widget.api.onRefreshAccessToken,
+      ),
+    )..addListener(_messagesChanged);
+  }
+
+  void _messagesChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -51,6 +72,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
     if (guardianMemberships.isNotEmpty) {
       widget.api.schoolId = guardianMemberships.first.schoolId;
     }
+    _bindMessages();
     _snapshot = widget.api.dashboard();
     WidgetsBinding.instance.addObserver(this);
     _startFeeUpdatesTimer();
@@ -58,6 +80,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
 
   @override
   void dispose() {
+    _messages?.dispose();
     _feeUpdatesTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -121,6 +144,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
     if (schoolId == widget.api.schoolId) return;
     setState(() {
       widget.api.schoolId = schoolId;
+      _bindMessages();
       _selectedChildId = null;
       _selectedFeeChildId = null;
       _showCalendar = false;
@@ -215,6 +239,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
       readOnly: viewing,
       load: (unreadOnly) async {
         final data = viewing ? displayed : await widget.api.dashboard();
+        final updates = (await messageAlerts(
+          viewing ? null : _messages,
+        )).where((r) => r['unread'] == true).toList();
         if (!mounted ||
             widget.api.schoolId != school ||
             data.pendingFamilyConfirmations.isNotEmpty) {
@@ -227,6 +254,12 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         }
         final entries =
             <Notice<Object>>[
+              for (final r in updates)
+                reportNotice<Object>(
+                  r,
+                  MessageReportTarget(r['id'], mine: true),
+                  mine: true,
+                ),
               for (final n in data.profileNotifications)
                 if (!unreadOnly || !n.read)
                   Notice(
@@ -266,7 +299,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
             );
         return NoticeFeed(
           entries,
-          unreadCount: data.unreadCount,
+          unreadCount: data.unreadCount + updates.length,
           markAllRead: viewing
               ? null
               : () async {
@@ -274,6 +307,11 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                       widget.api.schoolId != school ||
                       widget.api.impersonating) {
                     return;
+                  }
+                  for (final r in updates) {
+                    if (mounted && school == widget.api.schoolId) {
+                      await _messages?.api.readReport(r['id']);
+                    }
                   }
                   await widget.api.markNotificationsRead(
                     profiles: [
@@ -290,6 +328,12 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
       },
     );
     if (!mounted || school != widget.api.schoolId) return;
+    if (target is MessageReportTarget &&
+        _messages != null &&
+        !widget.api.impersonating) {
+      await openReport(context, _messages!.api, target);
+      await _messages?.refresh();
+    }
     if (target is GuardianProfileNotice) await _openProfileNotice(target);
     if (target is (GuardianFeeNotification, String)) {
       await _markFeeNoticeRead(target.$1, target.$2);
@@ -326,111 +370,139 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<GuardianPortalSnapshot>(
-      key: ValueKey(widget.api.schoolId),
-      future: _snapshot,
-      builder: (context, result) {
-        final data = result.data;
-        if (!widget.api.impersonating &&
-            data != null &&
-            data.pendingFamilyConfirmations.isNotEmpty) {
-          final id = data.pendingFamilyConfirmations.first;
+    return PhotoSession(
+      user: widget.api,
+      editable: false,
+      school: widget.api.schoolId,
+      token: widget.api.impersonating ? null : widget.api.accessToken,
+      refresh: widget.api.onRefreshAccessToken,
+      child: FutureBuilder<GuardianPortalSnapshot>(
+        key: ValueKey(widget.api.schoolId),
+        future: _snapshot,
+        builder: (context, result) {
+          final data = result.data;
+          if (!widget.api.impersonating &&
+              data != null &&
+              data.pendingFamilyConfirmations.isNotEmpty) {
+            final id = data.pendingFamilyConfirmations.first;
+            return Scaffold(
+              appBar: AppBar(
+                title: Text(data.schoolName),
+                actions: [
+                  TextButton(
+                    onPressed: widget.onLogout,
+                    child: const Text('Sign out'),
+                  ),
+                ],
+              ),
+              body: FamilyConfirmation(
+                key: ValueKey(id),
+                load: () => widget.api.confirmFamily(id),
+                save: (input) => widget.api.confirmFamily(id, input),
+                onComplete: _refresh,
+              ),
+            );
+          }
           return Scaffold(
-            appBar: AppBar(
-              title: Text(data.schoolName),
-              actions: [TextButton(onPressed: widget.onLogout, child: const Text('Sign out'))],
+            backgroundColor: const Color(0xFFF4F7F6),
+            appBar: _ParentAppBar(
+              unreadCount:
+                  (data?.unreadCount ?? 0) + (_messages?.reportUpdates ?? 0),
+              onNotifications: data == null ? null : () => _openNotices(data),
+              schoolName: data?.schoolName ?? 'Parent portal',
+              term: data == null
+                  ? ''
+                  : '${data.termName} · ${data.academicYear}',
+              guardianName: data?.guardianName ?? '',
+              onPayFees: widget.api.impersonating
+                  ? null
+                  : () => _showMobileMoneyComingSoon(context),
+              onRefresh: _refresh,
+              schoolMemberships: widget.schoolMemberships
+                  .where(
+                    (membership) => membership.membershipType == 'GUARDIAN',
+                  )
+                  .toList(growable: false),
+              selectedSchoolId: widget.api.schoolId,
+              onSchoolSelected: _selectSchool,
             ),
-            body: FamilyConfirmation(
-              key: ValueKey(id),
-              load: () => widget.api.confirmFamily(id),
-              save: (input) => widget.api.confirmFamily(id, input),
-              onComplete: _refresh,
-            ),
-          );
-        }
-        return Scaffold(
-          backgroundColor: const Color(0xFFF4F7F6),
-          appBar: _ParentAppBar(
-            unreadCount: data?.unreadCount ?? 0,
-            onNotifications: data == null ? null : () => _openNotices(data),
-            schoolName: data?.schoolName ?? 'Parent portal',
-            term: data == null ? '' : '${data.termName} · ${data.academicYear}',
-            guardianName: data?.guardianName ?? '',
-            onPayFees: widget.api.impersonating
-                ? null
-                : () => _showMobileMoneyComingSoon(context),
-            onRefresh: _refresh,
-            schoolMemberships: widget.schoolMemberships
-                .where((membership) => membership.membershipType == 'GUARDIAN')
-                .toList(growable: false),
-            selectedSchoolId: widget.api.schoolId,
-            onSchoolSelected: _selectSchool,
-          ),
-          body:
-              result.connectionState == ConnectionState.waiting && data == null
-              ? const Center(child: CircularProgressIndicator())
-              : result.hasError && data == null
-              ? _FriendlyError(
-                  message: _errorText(result.error),
-                  onRetry: _refresh,
-                  onSignInAgain: widget.onLogout,
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 1280;
-                    final body = _content(data!);
-                    // Keep the current page mounted across desktop/mobile layout changes.
-                    // Recreating it would reload personal records and duplicate audit events.
-                    return Column(
-                      children: [
-                        if (wide)
-                          _ParentDesktopNavigation(
-                            selectedIndex: _page,
-                            unreadCount: data.unreadCount,
-                            onSelected: _openPage,
-                            onLogout: widget.api.impersonating ? null : widget.onLogout,
+            body:
+                result.connectionState == ConnectionState.waiting &&
+                    data == null
+                ? const Center(child: CircularProgressIndicator())
+                : result.hasError && data == null
+                ? _FriendlyError(
+                    message: _errorText(result.error),
+                    onRetry: _refresh,
+                    onSignInAgain: widget.onLogout,
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final wide = constraints.maxWidth >= 1280;
+                      final body = _content(data!);
+                      // Keep the current page mounted across desktop/mobile layout changes.
+                      // Recreating it would reload personal records and duplicate audit events.
+                      return Column(
+                        children: [
+                          if (wide)
+                            _ParentDesktopNavigation(
+                              selectedIndex: _page,
+                              unreadCount:
+                                  data.unreadCount + (_messages?.unread ?? 0),
+                              onSelected: _openPage,
+                              onLogout: widget.api.impersonating
+                                  ? null
+                                  : widget.onLogout,
+                            ),
+                          Expanded(
+                            key: const ValueKey('parent-content'),
+                            child: body,
                           ),
-                        Expanded(key: const ValueKey('parent-content'), child: body),
-                      ],
-                    );
-                  },
-                ),
-          bottomNavigationBar: MediaQuery.sizeOf(context).width < 1280
-              ? NavigationBar(
-                  selectedIndex: _page,
-                  onDestinationSelected: _openPage,
-                  destinations: [
-                    NavigationDestination(
-                      icon: Icon(Icons.home_outlined),
-                      selectedIcon: Icon(Icons.home),
-                      label: 'Home',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.account_balance_wallet_outlined),
-                      selectedIcon: Icon(Icons.account_balance_wallet),
-                      label: 'Fees',
-                    ),
-                    NavigationDestination(
-                      icon: _MessageNavIcon(
-                        selected: false,
-                        unreadCount: data?.unreadCount ?? 0,
+                        ],
+                      );
+                    },
+                  ),
+            bottomNavigationBar: MediaQuery.sizeOf(context).width < 1280
+                ? NavigationBar(
+                    selectedIndex: _page,
+                    onDestinationSelected: _openPage,
+                    destinations: [
+                      NavigationDestination(
+                        icon: Icon(Icons.home_outlined),
+                        selectedIcon: Icon(Icons.home),
+                        label: 'Home',
                       ),
-                      selectedIcon: _MessageNavIcon(
-                        selected: true,
-                        unreadCount: data?.unreadCount ?? 0,
+                      NavigationDestination(
+                        icon: Icon(Icons.account_balance_wallet_outlined),
+                        selectedIcon: Icon(Icons.account_balance_wallet),
+                        label: 'Fees',
                       ),
-                      label: 'Messages',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.person_outline),
-                      selectedIcon: Icon(Icons.person),
-                      label: 'Account',
-                    ),
-                  ],
-                )
-              : null,
-        );
-      },
+                      NavigationDestination(
+                        icon: _MessageNavIcon(
+                          selected: false,
+                          unreadCount:
+                              (data?.unreadCount ?? 0) +
+                              (_messages?.unread ?? 0),
+                        ),
+                        selectedIcon: _MessageNavIcon(
+                          selected: true,
+                          unreadCount:
+                              (data?.unreadCount ?? 0) +
+                              (_messages?.unread ?? 0),
+                        ),
+                        label: 'Messages',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.person_outline),
+                        selectedIcon: Icon(Icons.person),
+                        label: 'Account',
+                      ),
+                    ],
+                  )
+                : null,
+          );
+        },
+      ),
     );
   }
 
@@ -474,14 +546,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         initialChildId: _selectedFeeChildId,
         onReadNotice: (notice) => _markFeeNoticeRead(notice),
       ),
-      2 => _ParentMessages(
-        profiles: data.profileNotifications,
-        onProfile: _openProfileNotice,
-        notices: data.feeNotifications,
-        onRead: (notice) => _markFeeNoticeRead(notice),
-        onOpenFees: (notice, studentId) =>
-            _markFeeNoticeRead(notice, studentId),
-      ),
+      2 => _parentMessages(data),
       _ => _ParentMore(
         data: data,
         api: widget.api,
@@ -490,6 +555,28 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         onLogout: widget.onLogout,
       ),
     };
+  }
+
+  Widget _parentMessages(GuardianPortalSnapshot data) {
+    final updates = _ParentMessages(
+      profiles: data.profileNotifications,
+      onProfile: _openProfileNotice,
+      notices: data.feeNotifications,
+      onRead: (notice) => _markFeeNoticeRead(notice),
+      onOpenFees: (notice, studentId) => _markFeeNoticeRead(notice, studentId),
+    );
+    final hub = _messages;
+    if (hub == null || widget.api.impersonating) return updates;
+    return MessagesView(
+      key: ValueKey(hub),
+      hub: hub,
+      schoolName: data.schoolName,
+      updates:
+          data.profileNotifications.isEmpty && data.feeNotifications.isEmpty
+          ? null
+          : updates,
+      unreadUpdates: data.unreadCount > 0,
+    );
   }
 }
 
@@ -668,13 +755,21 @@ class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
           ),
         if (!compact && guardianName.isNotEmpty) ...[
           const SizedBox(width: 14),
-          CircleAvatar(
-            radius: 20,
-            backgroundColor: const Color(0xFFE1F3EF),
-            foregroundColor: const Color(0xFF087F72),
-            child: Text(
-              _initials(guardianName),
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
+          ProfilePortrait(
+            kind: 'USER',
+            id: 'self',
+            size: 40,
+            child: CircleAvatar(
+              radius: 20,
+              backgroundColor: const Color(0xFFE1F3EF),
+              foregroundColor: const Color(0xFF087F72),
+              child: Text(
+                _initials(guardianName),
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
             ),
           ),
         ],
@@ -1478,13 +1573,18 @@ class _HouseholdChildTile extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Row(
           children: [
-            CircleAvatar(
-              radius: 27,
-              backgroundColor: const Color(0xFFE1F3EF),
-              foregroundColor: const Color(0xFF087F72),
-              child: Text(
-                _initials(child.name),
-                style: const TextStyle(fontWeight: FontWeight.w900),
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: child.studentId,
+              size: 54,
+              child: CircleAvatar(
+                radius: 27,
+                backgroundColor: const Color(0xFFE1F3EF),
+                foregroundColor: const Color(0xFF087F72),
+                child: Text(
+                  _initials(child.name),
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
               ),
             ),
             const SizedBox(width: 13),
@@ -1658,49 +1758,6 @@ class _HouseholdHomework extends StatelessWidget {
 
 // Retained only while the school announcements API is pending.
 // ignore: unused_element
-class _LatestAnnouncement extends StatelessWidget {
-  const _LatestAnnouncement({required this.onOpenMessages});
-  final VoidCallback onOpenMessages;
-
-  @override
-  Widget build(BuildContext context) => _Card(
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFF3DF),
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: const Icon(Icons.campaign_outlined, color: Color(0xFFD97706)),
-        ),
-        const SizedBox(width: 14),
-        const Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Parent meeting on Friday',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
-              ),
-              SizedBox(height: 5),
-              Text(
-                'All parents are invited at 3:00 PM in the school hall.',
-                style: TextStyle(color: Color(0xFF68778C), height: 1.4),
-              ),
-            ],
-          ),
-        ),
-        TextButton(onPressed: onOpenMessages, child: const Text('View all')),
-      ],
-    ),
-  );
-}
-
-// Kept for reconnecting the API-backed family balance layout.
-// ignore: unused_element
 class _FamilyBalanceCard extends StatelessWidget {
   const _FamilyBalanceCard({
     required this.children,
@@ -1793,15 +1850,20 @@ class _FamilyBalanceRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 13),
         child: Row(
           children: [
-            CircleAvatar(
-              radius: 21,
-              backgroundColor: const Color(0xFFE1F3EF),
-              foregroundColor: const Color(0xFF087F72),
-              child: Text(
-                _initials(child.name),
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: child.studentId,
+              size: 42,
+              child: CircleAvatar(
+                radius: 21,
+                backgroundColor: const Color(0xFFE1F3EF),
+                foregroundColor: const Color(0xFF087F72),
+                child: Text(
+                  _initials(child.name),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ),
             ),
@@ -1861,14 +1923,19 @@ class _ChildSelector extends StatelessWidget {
         ChoiceChip(
           selected: selectedIndex == index,
           onSelected: (_) => onSelected(index),
-          avatar: CircleAvatar(
-            backgroundColor: Colors.white,
-            child: Text(
-              _initials(children[index].name),
-              style: const TextStyle(
-                color: Color(0xFF087F72),
-                fontSize: 11,
-                fontWeight: FontWeight.w900,
+          avatar: ProfilePortrait(
+            kind: 'STUDENT',
+            id: children[index].studentId,
+            size: 36,
+            child: CircleAvatar(
+              backgroundColor: Colors.white,
+              child: Text(
+                _initials(children[index].name),
+                style: const TextStyle(
+                  color: Color(0xFF087F72),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
           ),
@@ -2426,13 +2493,18 @@ class _ChildDetailCard extends StatelessWidget {
       children: [
         Row(
           children: [
-            CircleAvatar(
-              radius: 28,
-              backgroundColor: const Color(0xFFE1F3EF),
-              foregroundColor: const Color(0xFF087F72),
-              child: Text(
-                _initials(child.name),
-                style: const TextStyle(fontWeight: FontWeight.w900),
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: child.studentId,
+              size: 56,
+              child: CircleAvatar(
+                radius: 28,
+                backgroundColor: const Color(0xFFE1F3EF),
+                foregroundColor: const Color(0xFF087F72),
+                child: Text(
+                  _initials(child.name),
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
               ),
             ),
             const SizedBox(width: 15),
@@ -4468,11 +4540,16 @@ class _AcademicChildRow extends StatelessWidget {
         builder: (context, constraints) {
           final identity = Row(
             children: [
-              CircleAvatar(
-                radius: 23,
-                backgroundColor: const Color(0xFFE1F3EF),
-                foregroundColor: const Color(0xFF087F72),
-                child: Text(_initials(child.name)),
+              ProfilePortrait(
+                kind: 'STUDENT',
+                id: child.studentId,
+                size: 46,
+                child: CircleAvatar(
+                  radius: 23,
+                  backgroundColor: const Color(0xFFE1F3EF),
+                  foregroundColor: const Color(0xFF087F72),
+                  child: Text(_initials(child.name)),
+                ),
               ),
               const SizedBox(width: 13),
               Expanded(
@@ -5402,13 +5479,10 @@ class _ParentMessages extends StatefulWidget {
 }
 
 class _ParentMessagesState extends State<_ParentMessages> {
-  int section = 0;
-
   @override
   Widget build(BuildContext context) => _PageScroll(
-    title: 'Messages',
-    subtitle:
-        'Read school announcements and contact the right office without searching for a staff member.',
+    title: 'School updates',
+    subtitle: 'Fee and profile updates from your school.',
     children: [
       if (widget.profiles.isNotEmpty)
         _Card(
@@ -5448,91 +5522,6 @@ class _ParentMessagesState extends State<_ParentMessages> {
           notices: widget.notices,
           onRead: widget.onRead,
           onOpenFees: widget.onOpenFees,
-        ),
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final filters = Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                selected: section == 0,
-                onSelected: (_) => setState(() => section = 0),
-                avatar: const Icon(Icons.campaign_outlined, size: 17),
-                label: const Text('Announcements'),
-              ),
-              ChoiceChip(
-                selected: section == 1,
-                onSelected: (_) => setState(() => section = 1),
-                avatar: const Icon(Icons.forum_outlined, size: 17),
-                label: const Text('Conversations'),
-              ),
-            ],
-          );
-          final button = FilledButton.icon(
-            onPressed: () => _showMessageComposer(context),
-            icon: const Icon(Icons.edit_outlined),
-            label: const Text('New message'),
-          );
-          if (constraints.maxWidth < 650) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                filters,
-                const SizedBox(height: 12),
-                SizedBox(width: double.infinity, child: button),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: filters),
-              const SizedBox(width: 16),
-              button,
-            ],
-          );
-        },
-      ),
-      if (section == 0)
-        const _Card(
-          child: Column(
-            children: [
-              _PreviewMessageRow(
-                icon: Icons.campaign_outlined,
-                title: 'Parent meeting on Friday',
-                message:
-                    'All parents are invited at 3:00 PM in the school hall.',
-                meta: 'Whole school · Today',
-              ),
-              Divider(height: 1, color: Color(0xFFE4E9E8)),
-              _PreviewMessageRow(
-                icon: Icons.event_outlined,
-                title: 'Second Term activities',
-                message: 'The updated school calendar is now available.',
-                meta: 'Whole school · 12 Aug 2026',
-              ),
-            ],
-          ),
-        )
-      else
-        const _Card(
-          child: Column(
-            children: [
-              _PreviewMessageRow(
-                icon: Icons.account_balance_wallet_outlined,
-                title: 'School accounts office',
-                message: 'Your latest fee payment has been received.',
-                meta: 'Family account · Yesterday',
-              ),
-              Divider(height: 1, color: Color(0xFFE4E9E8)),
-              _PreviewMessageRow(
-                icon: Icons.school_outlined,
-                title: 'Ms. Mensah · Class teacher',
-                message: 'Kofi participated well in today’s reading activity.',
-                meta: 'Kofi Ofori · 13 Aug 2026',
-              ),
-            ],
-          ),
         ),
     ],
   );
@@ -5648,51 +5637,6 @@ class _FeeUpdateHistory extends StatelessWidget {
       ),
     );
   }
-}
-
-class _PreviewMessageRow extends StatelessWidget {
-  const _PreviewMessageRow({
-    required this.icon,
-    required this.title,
-    required this.message,
-    required this.meta,
-  });
-  final IconData icon;
-  final String title;
-  final String message;
-  final String meta;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 16),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        CircleAvatar(
-          backgroundColor: const Color(0xFFE1F3EF),
-          foregroundColor: const Color(0xFF087F72),
-          child: Icon(icon, size: 20),
-        ),
-        const SizedBox(width: 13),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
-              const SizedBox(height: 4),
-              Text(message, style: const TextStyle(color: Color(0xFF39485A))),
-              const SizedBox(height: 5),
-              Text(
-                meta,
-                style: const TextStyle(fontSize: 12, color: Color(0xFF8793A4)),
-              ),
-            ],
-          ),
-        ),
-        const Icon(Icons.chevron_right_rounded, color: Color(0xFF8793A4)),
-      ],
-    ),
-  );
 }
 
 class _FeesActionBanner extends StatelessWidget {
@@ -6189,11 +6133,16 @@ class _PreviewChildFeeSummary extends StatelessWidget {
       children: [
         Row(
           children: [
-            CircleAvatar(
-              radius: 25,
-              backgroundColor: const Color(0xFFE1F3EF),
-              foregroundColor: const Color(0xFF087F72),
-              child: Text(_initials(child.name)),
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: child.studentId,
+              size: 50,
+              child: CircleAvatar(
+                radius: 25,
+                backgroundColor: const Color(0xFFE1F3EF),
+                foregroundColor: const Color(0xFF087F72),
+                child: Text(_initials(child.name)),
+              ),
             ),
             const SizedBox(width: 13),
             Expanded(
@@ -6441,14 +6390,19 @@ Future<void> _showPreviewPaymentSheet(
                       for (final child in children)
                         ChoiceChip(
                           key: Key('guardian-payment-child-${child.studentId}'),
-                          avatar: CircleAvatar(
-                            backgroundColor: Colors.white,
-                            foregroundColor: const Color(0xFF087F72),
-                            child: Text(
-                              _initials(child.name),
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
+                          avatar: ProfilePortrait(
+                            kind: 'STUDENT',
+                            id: child.studentId,
+                            size: 36,
+                            child: CircleAvatar(
+                              backgroundColor: Colors.white,
+                              foregroundColor: const Color(0xFF087F72),
+                              child: Text(
+                                _initials(child.name),
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
                             ),
                           ),
@@ -6758,15 +6712,20 @@ class _ParentMore extends StatelessWidget {
           children: [
             Row(
               children: [
-                CircleAvatar(
-                  radius: 34,
-                  backgroundColor: const Color(0xFFE3F3F0),
-                  foregroundColor: const Color(0xFF087F72),
-                  child: Text(
-                    _initials(data.guardianName),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
+                ProfilePortrait(
+                  kind: 'USER',
+                  id: 'self',
+                  size: 68,
+                  child: CircleAvatar(
+                    radius: 34,
+                    backgroundColor: const Color(0xFFE3F3F0),
+                    foregroundColor: const Color(0xFF087F72),
+                    child: Text(
+                      _initials(data.guardianName),
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ),
@@ -7882,107 +7841,6 @@ class _FriendlyError extends StatelessWidget {
   );
 }
 
-Future<void> _showMessageComposer(BuildContext context) async {
-  var category = 'General enquiry';
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (sheetContext) => StatefulBuilder(
-      builder: (context, setSheetState) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          22,
-          0,
-          22,
-          22 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'New message',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 5),
-              const Text(
-                'Choose a topic and the school will route your message to the right office.',
-                style: TextStyle(color: Color(0xFF68778C), height: 1.4),
-              ),
-              const SizedBox(height: 18),
-              DropdownButtonFormField<String>(
-                value: category,
-                decoration: const InputDecoration(labelText: 'Message about'),
-                items:
-                    const [
-                          'General enquiry',
-                          'Fees and payments',
-                          'Academics or homework',
-                          'Attendance',
-                          'Student welfare',
-                        ]
-                        .map(
-                          (item) =>
-                              DropdownMenuItem(value: item, child: Text(item)),
-                        )
-                        .toList(growable: false),
-                onChanged: (value) {
-                  if (value != null) {
-                    setSheetState(() => category = value);
-                  }
-                },
-              ),
-              const SizedBox(height: 13),
-              const TextField(
-                decoration: InputDecoration(labelText: 'Subject'),
-              ),
-              const SizedBox(height: 13),
-              const TextField(
-                minLines: 4,
-                maxLines: 6,
-                decoration: InputDecoration(
-                  labelText: 'Message',
-                  alignLabelWithHint: true,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(sheetContext).pop(),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Message sending will be connected after this design is approved.',
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.send_outlined),
-                      label: const Text('Send message'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
 // Kept for the future payment-provider connection.
 // ignore: unused_element
 Future<void> _showPaymentSheet(
@@ -8027,12 +7885,17 @@ Future<void> _showPaymentSheet(
                 ),
                 child: Row(
                   children: [
-                    CircleAvatar(
-                      backgroundColor: const Color(0xFFE1F3EF),
-                      foregroundColor: const Color(0xFF087F72),
-                      child: Text(
-                        _initials(child.name),
-                        style: const TextStyle(fontWeight: FontWeight.w800),
+                    ProfilePortrait(
+                      kind: 'STUDENT',
+                      id: child.studentId,
+                      size: 36,
+                      child: CircleAvatar(
+                        backgroundColor: const Color(0xFFE1F3EF),
+                        foregroundColor: const Color(0xFF087F72),
+                        child: Text(
+                          _initials(child.name),
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),

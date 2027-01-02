@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
@@ -1468,7 +1469,11 @@ class _StudentIdentity extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        _InitialsAvatar(name: student.name),
+        ProfilePortrait(
+          kind: 'STUDENT',
+          id: student.id,
+          child: _InitialsAvatar(name: student.name),
+        ),
         const SizedBox(width: 11),
         Expanded(
           child: Column(
@@ -2571,11 +2576,20 @@ class _StudentProfileHeader extends StatelessWidget {
         padding: const EdgeInsets.all(22),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxWidth < 760;
+            final compact =
+                constraints.maxWidth <
+                (onTransfer != null || onWithdrawal != null ? 1180 : 760);
             final identity = Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _InitialsAvatar(name: student.name, size: 64),
+                ProfilePortrait(
+                  kind: 'STUDENT',
+                  id: student.id,
+                  name: student.name,
+                  edit: true,
+                  size: 64,
+                  child: _InitialsAvatar(name: student.name, size: 64),
+                ),
                 const SizedBox(width: 16),
                 Flexible(
                   child: Column(
@@ -2658,7 +2672,8 @@ class _StudentProfileHeader extends StatelessWidget {
             return Row(
               children: [
                 Expanded(child: identity),
-                contextBadge,
+                const SizedBox(width: 16),
+                Flexible(flex: 2, child: contextBadge),
               ],
             );
           },

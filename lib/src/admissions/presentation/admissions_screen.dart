@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../students/presentation/student_withdrawal_dialog.dart';
 import '../../students/presentation/former_students_directory.dart';
 import '../../common/public_id.dart';
@@ -2249,20 +2250,27 @@ class _GuardianProfileHeader extends StatelessWidget {
           runSpacing: 14,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Container(
-              width: 68,
-              height: 68,
-              decoration: BoxDecoration(
-                color: AppColors.greenSoft,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                _initialsForText(guardian.displayName),
-                style: const TextStyle(
-                  color: AppColors.green,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
+            ProfilePortrait(
+              kind: 'GUARDIAN',
+              id: guardian.customGuardianId,
+              name: guardian.displayName,
+              edit: true,
+              size: 68,
+              child: Container(
+                width: 68,
+                height: 68,
+                decoration: BoxDecoration(
+                  color: AppColors.greenSoft,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  _initialsForText(guardian.displayName),
+                  style: const TextStyle(
+                    color: AppColors.green,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
                 ),
               ),
             ),
@@ -2485,7 +2493,11 @@ class _GuardianChildRow extends StatelessWidget {
           final compact = constraints.maxWidth < 720;
           final identity = Row(
             children: [
-              _InitialAvatar(name: student.displayName),
+              ProfilePortrait(
+                kind: 'STUDENT',
+                id: student.customStudentId,
+                child: _InitialAvatar(name: student.displayName),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: _TwoLine(student.displayName, student.customStudentId),
@@ -4844,6 +4856,7 @@ class _HouseholdProfileSection extends StatelessWidget {
 /// actions change when the staff member starts or ends a session.
 class _HouseholdProfileRow extends StatelessWidget {
   const _HouseholdProfileRow({
+    this.photo,
     required this.rowKey,
     required this.name,
     required this.subtitle,
@@ -4855,6 +4868,7 @@ class _HouseholdProfileRow extends StatelessWidget {
   });
 
   final Key rowKey;
+  final Widget? photo;
   final String name, subtitle;
   final String? reference;
   final Widget? status, details;
@@ -4863,7 +4877,7 @@ class _HouseholdProfileRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final identity = Column(
+    final labels = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -4889,6 +4903,15 @@ class _HouseholdProfileRow extends StatelessWidget {
         ),
       ],
     );
+    final identity = photo == null
+        ? labels
+        : Row(
+            children: [
+              photo!,
+              const SizedBox(width: 12),
+              Expanded(child: labels),
+            ],
+          );
     return Column(
       children: [
         const Divider(height: 12),
@@ -5043,6 +5066,11 @@ class _HouseholdChildProfileRowState extends State<_HouseholdChildProfileRow> {
     final showApplication = draft || pending || rejected;
     final canExpand = !draft && feeAccount != null;
     return _HouseholdProfileRow(
+      photo: ProfilePortrait(
+        kind: 'STUDENT',
+        id: student.customStudentId,
+        child: _InitialAvatar(name: student.displayName),
+      ),
       rowKey: Key('open-student-${student.customStudentId}'),
       name: student.displayName,
       subtitle: student.classAndSectionLabel,
@@ -5137,6 +5165,11 @@ class _HouseholdGuardianRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final pending = _isSubmittedAdmission(guardian.status);
     return _HouseholdProfileRow(
+      photo: ProfilePortrait(
+        kind: 'GUARDIAN',
+        id: guardian.customGuardianId,
+        child: _InitialAvatar(name: guardian.displayName),
+      ),
       rowKey: ValueKey('open-guardian-${guardian.customGuardianId}'),
       name: guardian.displayName,
       subtitle: isPrimary ? 'Primary guardian' : 'Guardian',
@@ -15725,7 +15758,11 @@ class _RelatedApplicationRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          _InitialAvatar(name: student.displayName),
+          ProfilePortrait(
+            kind: 'STUDENT',
+            id: student.customStudentId,
+            child: _InitialAvatar(name: student.displayName),
+          ),
           const SizedBox(width: 11),
           Expanded(
             child: Column(

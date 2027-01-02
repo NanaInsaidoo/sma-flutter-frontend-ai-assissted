@@ -6,9 +6,17 @@ import '../../approvals/presentation/approvals_screen.dart';
 import '../data/school_notification_api_client.dart';
 import '../domain/school_notification_models.dart';
 import 'notification_center.dart';
+import '../../messaging/messaging_api.dart';
+import '../../messaging/messages_view.dart';
 
 class SchoolNoticeTarget {
-  const SchoolNoticeTarget(this.key, this.receipts, {this.summary});
+  const SchoolNoticeTarget(
+    this.key,
+    this.receipts, {
+    this.summary,
+    this.report,
+  });
+  final MessageReportTarget? report;
   final String? summary;
   final String key;
   final List<SchoolNotificationItem> receipts;
@@ -28,6 +36,7 @@ String _subject(ApprovalItem? item) {
       item.title.contains(' · ')) {
     return item.title.split(' · ').last;
   }
+  if (item.type == 'PROFILE_PHOTO') return item.title.split(' · ').last;
   if (item.studentName.isNotEmpty) return item.studentName;
   return item.requesterName;
 }
@@ -42,6 +51,7 @@ String _requestTitle(ApprovalItem item) {
     'FINANCE_TOP_UP' => 'Top-up request',
     'FINANCE_EXPENSE_REVERSAL' => 'Expense reversal',
     'STAFF_LEAVE' => 'Leave request',
+    'PROFILE_PHOTO' => 'Profile photo change',
     'REPORT_CORRECTION' || 'REPORT_SCORE_CORRECTION' => 'Report correction',
     'STUDENT_ADMISSION' => 'Student admission',
     'GUARDIAN_ADMISSION' => 'Guardian admission',
@@ -220,6 +230,7 @@ List<Notice<SchoolNoticeTarget>> schoolNotices(
 }
 
 Future<void> openSchoolNotifications({
+  MessageHub? messages,
   required BuildContext context,
   required String schoolId,
   required bool readOnly,
@@ -233,34 +244,53 @@ Future<void> openSchoolNotifications({
   required bool Function() isCurrent,
 }) async {
   Future<NoticeFeed<SchoolNoticeTarget>> load(bool unreadOnly) async {
-    final (first, inbox) = await (
+    final (first, inbox, reports) = await (
       notifications.getInbox(schoolId, unread: unreadOnly),
       approvals.getInbox(schoolId),
+      messageAlerts(readOnly ? null : messages),
     ).wait;
     if (!context.mounted || !isCurrent()) throw StateError('School changed');
     onNotifications(first);
     final through = first.items.firstOrNull?.id;
+    final updates = reports.where((r) => r['unread'] == true).toList();
     NoticeFeed<SchoolNoticeTarget> page(
       List<SchoolNotificationItem> items,
       int? cursor,
     ) {
       return NoticeFeed(
-        schoolNotices(
-          inbox,
-          {
-            for (final n in [...first.pendingAccess, ...items]) n.id: n,
-          }.values.toList(),
-          readOnly: readOnly,
-        ),
-        unreadCount: first.unreadFor(items),
-        markAllRead: readOnly || through == null
+        [
+          for (final r in reports)
+            reportNotice(
+              r,
+              SchoolNoticeTarget(
+                '',
+                const [],
+                report: MessageReportTarget(r['id'], mine: r['unread'] == true),
+              ),
+              mine: r['unread'] == true,
+            ),
+          ...schoolNotices(
+            inbox,
+            {
+              for (final n in [...first.pendingAccess, ...items]) n.id: n,
+            }.values.toList(),
+            readOnly: readOnly,
+          ),
+        ],
+        unreadCount: first.unreadFor(items) + updates.length,
+        markAllRead: readOnly || (through == null && updates.isEmpty)
             ? null
             : () async {
                 if (!isCurrent()) return;
-                await notifications.markAllRead(
-                  schoolId: schoolId,
-                  throughId: through,
-                );
+                for (final r in updates) {
+                  if (isCurrent()) await messages?.api.readReport(r['id']);
+                }
+                if (through != null) {
+                  await notifications.markAllRead(
+                    schoolId: schoolId,
+                    throughId: through,
+                  );
+                }
               },
         more: cursor == null
             ? null
@@ -329,6 +359,11 @@ Future<void> openSchoolNotifications({
             ? notice!.subject
             : 'This session is read only.',
       );
+      return;
+    }
+    if (target.report != null && messages != null) {
+      await openReport(context, messages.api, target.report!);
+      await messages.refresh();
       return;
     }
     if (target.key.isEmpty) {

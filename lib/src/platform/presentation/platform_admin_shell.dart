@@ -7,6 +7,8 @@ import '../../audit/data/audit_api_client.dart';
 import '../../audit/presentation/audit_activity_screen.dart';
 import '../../theme/app_theme.dart';
 import '../../notifications/presentation/notification_center.dart';
+import '../../messaging/messages_view.dart';
+import '../../messaging/messaging_api.dart';
 import '../data/platform_api_client.dart';
 import '../data/platform_repository.dart';
 import '../domain/platform_models.dart';
@@ -76,14 +78,84 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
   bool _initialManagerOpening = false;
   bool _initialManagerResolved = false;
 
+  MessagingApi? _moderation;
+  Timer? _reportTimer;
+  int _escalations = 0;
+  @override
+  void initState() {
+    super.initState();
+    _bindModeration();
+  }
+
+  @override
+  void didUpdateWidget(PlatformAdminShell old) {
+    super.didUpdateWidget(old);
+    if (old.role != widget.role || old.accessToken != widget.accessToken)
+      _bindModeration();
+  }
+
+  @override
+  void dispose() {
+    _reportTimer?.cancel();
+    _moderation?.close();
+    super.dispose();
+  }
+
+  void _bindModeration() {
+    _reportTimer?.cancel();
+    _moderation?.close();
+    _moderation = null;
+    _escalations = 0;
+    if (widget.role != PlatformRole.superAdmin ||
+        widget.accessToken?.isNotEmpty != true)
+      return;
+    _moderation = MessagingApi(
+      school: null,
+      token: widget.accessToken,
+      refreshToken: widget.onRefreshAccessToken,
+    );
+    unawaited(_loadEscalations());
+    _reportTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _loadEscalations(),
+    );
+  }
+
+  Future<List<MessageJson>> _loadEscalations() async {
+    final api = _moderation;
+    if (api == null) return [];
+    try {
+      final list = await api.reports(platform: true);
+      if (!mounted || api != _moderation) return [];
+      if (_escalations != list.length)
+        setState(() => _escalations = list.length);
+      return list;
+    } on MessagingError {
+      return [];
+    }
+  }
+
+  Future<void> _openEscalations() async {
+    final api = _moderation;
+    if (api == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => MessageReportsScreen(api: api, platform: true),
+      ),
+    );
+    if (mounted) await _loadEscalations();
+  }
+
   Future<void> _openNotifications(AccountManagerSnapshot snapshot) async {
+    final reportItems = await _loadEscalations();
+    if (!mounted) return;
     final role = widget.role;
     final repository = widget.repository;
     var schools = snapshot.schools;
 
-    Future<NoticeFeed<NeedsAttentionItem>> load(
+    Future<NoticeFeed<Object>> load(
       int page,
-      List<Notice<NeedsAttentionItem>> previous,
+      List<Notice<Object>> previous,
     ) async {
       final NeedsAttentionPage data;
       if (role.canManageAccountManagers) {
@@ -113,8 +185,15 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
       }
       final entries = [
         ...previous,
+        if (page == 0)
+          for (final report in reportItems)
+            reportNotice<Object>(
+              report,
+              MessageReportTarget(report['id'], platform: true),
+              platform: true,
+            ),
         for (final item in data.items)
-          Notice<NeedsAttentionItem>(
+          Notice<Object>(
             target: item,
             title: switch (item.actionTarget) {
               'ACCOUNT_MANAGER_DETAIL' => 'Account manager registration',
@@ -136,18 +215,21 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
       ];
       return NoticeFeed(
         entries,
-        actionTotal: data.totalElements,
+        actionTotal: data.totalElements + reportItems.length,
         more: data.hasNext ? () => load(page + 1, entries) : null,
       );
     }
 
-    final item = await showNotificationCenter<NeedsAttentionItem>(
+    final item = await showNotificationCenter<Object>(
       context: context,
       canFilter: false,
       load: (_) => load(0, []),
     );
     if (!mounted || widget.role != role) return;
-    if (item != null) {
+    if (item is MessageReportTarget && _moderation != null) {
+      await openReport(context, _moderation!, item);
+      if (mounted) await _loadEscalations();
+    } else if (item is NeedsAttentionItem) {
       await _openAttentionTarget(
         context: context,
         repository: repository,
@@ -518,7 +600,8 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
                   };
 
             final workspace = _PlatformWorkspace(
-              attentionCount: visibleAttentionCount,
+              attentionCount: visibleAttentionCount + _escalations,
+              onEscalations: _moderation == null ? null : _openEscalations,
               onNotifications: () => _openNotifications(data),
               title: creatingSchool
                   ? (routeSchool == null ? 'Add School' : routeSchool.name)
@@ -1007,10 +1090,11 @@ class _SlidingGradientTransform extends GradientTransform {
 }
 
 class _PlatformWorkspace extends StatelessWidget {
-  final VoidCallback? onNotifications;
+  final VoidCallback? onNotifications, onEscalations;
   final int attentionCount;
   const _PlatformWorkspace({
     this.onNotifications,
+    this.onEscalations,
     this.attentionCount = 0,
     required this.title,
     required this.subtitle,
@@ -1083,6 +1167,12 @@ class _PlatformWorkspace extends StatelessWidget {
                 _RoleBadge(role: role),
                 const SizedBox(width: 10),
               ],
+              if (onEscalations != null)
+                IconButton(
+                  tooltip: 'Escalated message reports',
+                  onPressed: onEscalations,
+                  icon: const Icon(Icons.shield_outlined),
+                ),
               if (onNotifications != null)
                 IconButton(
                   tooltip: 'Notifications',

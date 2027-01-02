@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import 'dart:async';
 
 import '../../common/public_id.dart';
@@ -2349,6 +2350,10 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                         _ReportCorrectionRequest(item: item)
                       else ...[
                         _RequestSummary(item: item),
+                        if (item.type == 'PROFILE_PHOTO' && item.pending) ...[
+                          const SizedBox(height: 16),
+                          PhotoApproval(id: item.entityId),
+                        ],
                         if (item.requesterNote.isNotEmpty) ...[
                           const SizedBox(height: 16),
                           _RequesterNote(item: item),

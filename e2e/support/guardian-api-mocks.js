@@ -88,6 +88,16 @@ const academics = {
 
 function responseFor(url) {
   const { pathname } = new URL(url);
+  if (pathname.endsWith('/api/messages')) return [];
+  if (pathname.endsWith('/api/messages/settings')) {
+    return {
+      leader: false, sharing: false, pendingReports: 0, reviewLocked: false,
+      policy: {
+        familyChat: true, staffGroups: true, teacherAnnouncements: true,
+        reactions: true, forwarding: true, presence: true, reviewAll: false,
+      },
+    };
+  }
   if (pathname.endsWith('/api/v1/guardian-portal/me')) return dashboard;
   if (pathname.endsWith(`/api/v1/guardian-portal/students/${studentId}/academics`)) {
     return academics;
