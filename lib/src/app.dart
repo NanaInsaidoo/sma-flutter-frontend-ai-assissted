@@ -278,11 +278,11 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
     }
   }
 
-  void _restartRoleRefreshTimer() {
+  void _restartRoleRefreshTimer([Duration delay = _roleRefreshInterval]) {
     _roleRefreshTimer?.cancel();
     if (_session == null) return;
-    _roleRefreshTimer = Timer.periodic(_roleRefreshInterval, (_) {
-      if (_session != null) unawaited(_refreshAccessToken());
+    _roleRefreshTimer = Timer(delay, () {
+      if (mounted && _session != null) unawaited(_refreshAccessToken());
     });
   }
 
@@ -508,6 +508,7 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
 
   void _logout() {
     _roleRefreshTimer?.cancel();
+    _refreshInFlight = null;
     _sessionStore.clear();
     setState(() {
       _session = null;
@@ -570,41 +571,33 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
         refreshToken == 'preview') {
       return _session?.accessToken;
     }
+    final previousSession = _session!;
     try {
-      final previousSession = _session!;
       final refreshed = await _authApi.refreshSession(
         refreshToken: refreshToken,
       );
-      if (!mounted) return refreshed.accessToken;
+      // A late response must not restore a signed-out session or replace another login.
+      if (!mounted || !identical(previousSession, _session)) return null;
       final nextSession = previousSession.mergeRefresh(refreshed);
       if (nextSession.isBlockedFromLogin) {
-        _roleRefreshTimer?.cancel();
-        _sessionStore.clear();
-        setState(() {
-          _session = null;
-          _platformRepository = null;
-          _platformSnapshot = null;
-          _platformSnapshotData = null;
-        });
-        _router.go('/login');
+        _logout();
         return null;
       }
       _sessionStore.save(nextSession);
       setState(() => _session = nextSession);
+      _restartRoleRefreshTimer();
       _notifyIfRolesChanged(previousSession, nextSession);
       return nextSession.accessToken;
-    } on AuthException {
-      _roleRefreshTimer?.cancel();
-      _sessionStore.clear();
-      if (mounted) {
-        setState(() {
-          _session = null;
-          _platformRepository = null;
-          _platformSnapshot = null;
-          _platformSnapshotData = null;
-        });
-        _router.go('/login');
+    } on AuthException catch (error) {
+      if (!mounted || !identical(previousSession, _session)) return null;
+      final status = error.statusCode;
+      if (status == null || status == 408 || status == 429 || status >= 500) {
+        // The server has not rejected the session. Return no token to this
+        // caller and retry the role check without extending any credentials.
+        _restartRoleRefreshTimer(const Duration(seconds: 30));
+        return null;
       }
+      _logout();
       return null;
     }
   }
