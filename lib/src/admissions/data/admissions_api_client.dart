@@ -29,46 +29,25 @@ class AdmissionsApiClient {
     required this.accessToken,
     this.onRefreshAccessToken,
     http.Client? client,
-  }) : _client = client ?? http.Client(), _parentSession = null;
+  }) : _client = client ?? http.Client();
 
-  AdmissionsApiClient._forParent(AdmissionsApiClient staff, String school, String id)
-      : _client = staff._client,
-        accessToken = staff.accessToken,
-        onRefreshAccessToken = staff.onRefreshAccessToken,
-        _parentSession = (school: school, id: id);
+  GuardianPortalApiClient parentView(
+    String school,
+    String sessionId,
+    void Function() onUnavailable,
+  ) => GuardianPortalApiClient(
+    accessToken: accessToken,
+    onRefreshAccessToken: onRefreshAccessToken,
+    client: _client,
+    parentSessionId: sessionId,
+    onSessionUnavailable: onUnavailable,
+  )..schoolId = school;
 
-  final ({String school, String id})? _parentSession;
-  bool get impersonating => _parentSession != null;
+  String _recordChanges(String school, String student) =>
+      '/api/schools/$school/students/${Uri.encodeComponent(student)}/record-changes';
 
-  AdmissionsApiClient parentEditor(String school, String id) =>
-      AdmissionsApiClient._forParent(this, school, id);
-
-  GuardianPortalApiClient parentView(void Function() onUnavailable) {
-    final session = _parentSession!;
-    return GuardianPortalApiClient(
-      accessToken: accessToken,
-      onRefreshAccessToken: onRefreshAccessToken,
-      client: _client,
-      parentSessionId: session.id,
-      onSessionUnavailable: onUnavailable,
-    )..schoolId = session.school;
-  }
-
-  String _parentBase(String school) {
-    if (_parentSession?.school != school) {
-      throw const AdmissionsApiException('This session belongs to another school.');
-    }
-    return '${_register(school)}/parent-sessions/${Uri.encodeComponent(_parentSession!.id)}';
-  }
-
-  String _recordChanges(String school, String student) {
-    final base = impersonating ? _parentBase(school) : '/api/schools/$school';
-    return '$base/students/${Uri.encodeComponent(student)}/record-changes';
-  }
-
-  String _guardianForm(String school, String guardian) => impersonating
-      ? '${_parentBase(school)}/guardian-form'
-      : '/api/v1/guardians/schools/$school/guardians/$guardian';
+  String _guardianForm(String school, String guardian) =>
+      '/api/v1/guardians/schools/$school/guardians/$guardian';
 
   static const String baseUrl = ApiConfig.baseUrl;
   static const studentDocumentMimeTypes = {
@@ -128,9 +107,7 @@ class AdmissionsApiClient {
   }) async {
     final response = await _send(
       'GET',
-      impersonating
-          ? '${_parentBase(customSchoolId)}/household/addresses'
-          : '/api/v1/schools/$customSchoolId/households/$householdId/addresses',
+      '/api/v1/schools/$customSchoolId/households/$householdId/addresses',
     );
     return _extractList(
       _decode(response),
@@ -723,19 +700,12 @@ class AdmissionsApiClient {
     required String customGuardianId,
     required String step,
     required Map<String, dynamic> body,
+    String? reason,
   }) async {
-    final endpointStep = switch (step) {
-      'basic-info' => 'basic-info',
-      'contact-info' => 'contact-info',
-      'address' => 'address',
-      'proof-of-id' => 'proof-of-id',
-      'occupation' => 'occupation',
-      'skills' => 'skills',
-      _ => step,
-    };
+    final path = '${_guardianForm(customSchoolId, customGuardianId)}/$step';
     final response = await _send(
       'PUT',
-      '${_guardianForm(customSchoolId, customGuardianId)}/$endpointStep',
+      reason == null ? path : _withQuery(path, {'reason': reason}),
       body: body,
     );
     return AdmissionSavedPerson.fromJson(_decodeMap(response));
@@ -1045,10 +1015,6 @@ class AdmissionsApiClient {
   }) async {
     if (accessToken == null || accessToken!.isEmpty) {
       throw const AdmissionsApiException('Please sign in again to continue.');
-    }
-
-    if (impersonating && method != 'GET' && !path.startsWith('${_parentBase(_parentSession!.school)}/')) {
-      throw const AdmissionsApiException('This action is unavailable in a parent session.');
     }
 
     Future<http.Response> send() {

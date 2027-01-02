@@ -301,8 +301,8 @@ class _HouseholdProgressRow extends StatelessWidget {
                     }.contains(f['portalStatus'])
                     ? null
                     : onAssist,
-                icon: const Icon(Icons.manage_accounts_outlined, size: 18),
-                label: const Text('Impersonate parent'),
+                icon: const Icon(Icons.visibility_outlined, size: 18),
+                label: const Text('View as parent'),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
@@ -603,65 +603,6 @@ class _ImportedGuardianAccessState extends State<ImportedGuardianAccess> {
     refresh();
   }
 
-  Future<void> changePhone(FamilyRecord family) async {
-    final phone = TextEditingController(), reason = TextEditingController();
-    final change = await showDialog<FamilyRecord>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Correct guardian phone number'),
-        content: SizedBox(
-          width: 460,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Verify the new number against the school’s records. Saving cancels the current invitation.',
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: phone,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(
-                    labelText: 'Verified mobile number',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: reason,
-                  decoration: const InputDecoration(
-                    labelText: 'How was the number verified?',
-                  ),
-                  maxLength: 250,
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, {
-              'phone': phone.text,
-              'reason': reason.text,
-            }),
-            child: const Text('Save number'),
-          ),
-        ],
-      ),
-    );
-    phone.dispose();
-    reason.dispose();
-    if (change == null || !mounted) return;
-    await run(() async {
-      await request(family, '/phone', method: 'PUT', body: change);
-      refresh();
-    });
-  }
-
   Future<void> viewQueries(FamilyRecord family) async {
     await showFamilyQueries(context, widget.api, widget.school, family['id']);
     if (mounted) refresh();
@@ -703,11 +644,11 @@ class _ImportedGuardianAccessState extends State<ImportedGuardianAccess> {
                   if (widget.onAssist != null)
                     OutlinedButton.icon(
                       icon: const Icon(
-                        Icons.manage_accounts_outlined,
+                        Icons.visibility_outlined,
                         size: 18,
                       ),
                       onPressed: busy ? null : () => run(widget.onAssist!),
-                      label: const Text('Impersonate parent'),
+                      label: const Text('View as parent'),
                     ),
                   if (hasFamilyQueries(f))
                     OutlinedButton(
@@ -722,10 +663,6 @@ class _ImportedGuardianAccessState extends State<ImportedGuardianAccess> {
                             ? 'Invite parent'
                             : 'Send new invitation',
                       ),
-                    ),
-                    TextButton(
-                      onPressed: busy ? null : () => changePhone(f),
-                      child: const Text('Correct phone'),
                     ),
                     if (['CODE_SENT', 'VERIFIED', 'FAILED'].contains(status))
                       TextButton(

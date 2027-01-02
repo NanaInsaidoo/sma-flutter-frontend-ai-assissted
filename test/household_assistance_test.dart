@@ -35,6 +35,7 @@ class HouseholdMock {
     'lastName': 'Sarpong',
     'status': 'APPROVED',
     'isPrimary': true,
+    'canEditProfile': true,
     'occupation': ['Nurse'],
     'householdName': 'Sarpong Household',
     'householdPublicId': 'HHD1234567890',
@@ -77,17 +78,22 @@ class HouseholdMock {
     'childrenComplete': members.skip(1).every((m) => m['complete'] == true),
   };
   final sessionRequests = <String>[];
+  final parentEndings = <Map<String, dynamic>>[];
+  String? editReason;
   int remainingSeconds = 1800;
 
   Future<http.Response> send(http.Request req) async {
-    var path = req.url.path;
+    final path = req.url.path;
     if (path.contains('/parent-sessions')) {
-      expect(req.headers['Authorization'], 'Bearer test');
+      expectSync(req.headers['Authorization'], 'Bearer test');
       sessionRequests.add('${req.method} $path');
       final suffix = path.split('/parent-sessions').last;
       if (suffix == '') {
-        expect(req.method, 'POST');
-        expect(jsonDecode(req.body), {'guardianId': 'G1', 'householdId': 164});
+        expectSync(req.method, 'POST');
+        expectSync(jsonDecode(req.body), {
+          'guardianId': 'G1',
+          'householdId': 164,
+        });
       }
       if (suffix == '' || suffix == '/session1') {
         return json({
@@ -99,7 +105,7 @@ class HouseholdMock {
         });
       }
       if (suffix.startsWith('/session1/views/')) {
-        expect(req.method, 'POST');
+        expectSync(req.method, 'POST');
         return http.Response('', 204);
       }
       if (suffix == '/session1/me') {
@@ -123,11 +129,11 @@ class HouseholdMock {
       if (suffix == '/session1/profile') return json(guardian);
       if (suffix == '/session1/household/guardians') return json([]);
       if (suffix == '/session1/end') {
-        path = '/register/households/164/end-assistance';
+        expectSync(req.method, 'POST');
+        parentEndings.add(jsonDecode(req.body) as Map<String, dynamic>);
+        return http.Response('', 204);
       }
-      if (suffix.contains('/guardian-form')) {
-        path = suffix.replaceFirst('/guardian-form', '/guardians/G1');
-      }
+      expectSync(req.method, 'GET');
       if (suffix.endsWith('/academics')) return json({});
       if (suffix.endsWith('/reports') || suffix.endsWith('/attendance')) {
         return json([]);
@@ -183,6 +189,12 @@ class HouseholdMock {
       return json(guardian);
     }
     if (req.method == 'PUT' && path.endsWith('/guardians/G1/contact-info')) {
+      expectSync(req.headers['Authorization'], 'Bearer test');
+      expectSync(
+        path,
+        endsWith('/api/v1/guardians/schools/MAPLE/guardians/G1/contact-info'),
+      );
+      editReason = req.url.queryParameters['reason'];
       saves['G1'] = jsonDecode(req.body) as Map<String, dynamic>;
       members.first['complete'] = true;
       return json(guardian);
@@ -328,6 +340,11 @@ Future<void> leaveUnchecked(WidgetTester tester) async {
   await tap(tester, endButton);
 }
 
+Future<void> chooseReason(WidgetTester tester) async {
+  await tap(tester, find.byKey(const Key('guardian-edit-reason')));
+  await tap(tester, find.text('Parent request').last);
+}
+
 void main() {
   testWidgets(
     'Parent dashboard times out even before the server sends headers',
@@ -337,7 +354,7 @@ void main() {
         accessToken: 'test',
         client: MockClient((_) => pending.future),
       );
-      final portal = staff.parentEditor('MAPLE', 'session1').parentView(() {});
+      final portal = staff.parentView('MAPLE', 'session1', () {});
       final result = expectLater(
         portal.dashboard(),
         throwsA(isA<GuardianPortalException>()),
@@ -361,7 +378,7 @@ void main() {
           return json({});
         }),
       );
-      final portal = staff.parentEditor('MAPLE', 'session1').parentView(() {});
+      final portal = staff.parentView('MAPLE', 'session1', () {});
       final denied = throwsA(isA<GuardianPortalException>());
       await expectLater(
         portal.submitPayment(
@@ -369,6 +386,17 @@ void main() {
           amount: 1,
           paymentMethod: 'CASH',
           idempotencyKey: 'demo',
+        ),
+        denied,
+      );
+      await expectLater(
+        portal.updateProfile(
+          email: 'example@example.test',
+          phoneNumber: '123',
+          residentialAddress: 'Home',
+          occupations: [],
+          emailNotifications: false,
+          smsNotifications: false,
         ),
         denied,
       );
@@ -417,33 +445,34 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: card)));
       expect(find.textContaining('Invitation needed'), findsOneWidget);
       expect(find.text('Invite parent'), findsOneWidget);
-      await tap(tester, find.text('Impersonate parent'));
+      expect(find.text('Correct phone'), findsNothing);
+      await tap(tester, find.text('View as parent'));
       expect(find.byType(AlertDialog), findsNothing);
-      expect(find.text('Impersonating Akosua Sarpong'), findsOneWidget);
+      expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
       await tap(tester, find.text('End session'));
       expect(find.text('Parent portal access'), findsOneWidget);
       expect(find.byType(AlertDialog), findsNothing);
-      expect(school.endings.single['confirm'], isFalse);
+      expect(school.parentEndings.single, isEmpty);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(body: SchoolAdminImpersonationScope(child: card)),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Impersonate parent'), findsNothing);
+      expect(find.text('View as parent'), findsNothing);
       expect(find.text('Invite parent'), findsNothing);
       expect(find.text('Correct phone'), findsNothing);
     },
   );
 
   testWidgets(
-    'Impersonation opens an unactivated family, scopes edits and returns to staff',
+    'View as parent opens an unactivated family read-only and returns to staff',
     (tester) async {
       final school = HouseholdMock();
       await start(tester, school, viaAdmissions: true);
       await tap(tester, find.text('Family onboarding'));
-      await tap(tester, find.text('Impersonate parent'));
-      expect(find.text('Impersonating Akosua Sarpong'), findsOneWidget);
+      await tap(tester, find.text('View as parent'));
+      expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
       expect(find.text('Initiated by Ama Mensah'), findsOneWidget);
       expect(find.text('Activity logged'), findsOneWidget);
       await tap(tester, find.byKey(const Key('guardian-nav-messages')));
@@ -470,82 +499,60 @@ void main() {
           hasLength(1),
         );
       }
-      await tap(tester, find.text('Edit details'));
-      expect(find.text('Edit Guardian'), findsOneWidget);
-      await tap(tester, find.byKey(const Key('admission-drawer-step-1')));
-      expect(
-        tester.widget<TextField>(field('Primary phone number')).readOnly,
-        isTrue,
-      );
-      await tester.enterText(
-        field('Primary email address'),
-        'test@example.test',
-      );
-      await tap(tester, find.text('Save changes'));
-      expect(school.saves['G1']?['email'], 'test@example.test');
-      expect(
-        school.sessionRequests.any(
-          (path) => path.endsWith('/session1/guardian-form/contact-info'),
-        ),
-        isTrue,
-      );
+      expect(find.text('Parent portal · Read-only'), findsOneWidget);
+      expect(find.text('Edit details'), findsNothing);
+      expect(find.text('Edit guardian'), findsNothing);
+      expect(find.text('Review family confirmation'), findsNothing);
       await tap(tester, find.byKey(const Key('guardian-nav-home')));
       await tap(tester, find.text('Abena Sarpong').first);
-      await tap(tester, find.text('Edit child profile'));
-      expect(find.text('Edit Student'), findsOneWidget);
-      expect(find.text('Abena'), findsOneWidget);
-      expect(
-        school.sessionRequests.any(
-          (path) =>
-              path.endsWith('/session1/students/S1/record-changes/context'),
-        ),
-        isTrue,
-      );
-      await tap(tester, find.byIcon(Icons.close_rounded).last);
+      expect(find.text('Edit child profile'), findsNothing);
+      expect(school.saves, isEmpty);
       await tap(tester, find.text('End session'));
       expect(find.byType(AlertDialog), findsNothing);
       expect(
         school.sessionRequests.where((path) => path.endsWith('/academics')),
         hasLength(1),
       );
-      expect(school.endings.single['confirm'], isFalse);
+      expect(school.parentEndings.single, isEmpty);
       expect(find.text('Family onboarding'), findsOneWidget);
-      expect(find.text('Impersonating Akosua Sarpong'), findsNothing);
+      expect(find.text('Viewing as Akosua Sarpong'), findsNothing);
       expect(school.loads, 2);
     },
   );
 
   testWidgets(
-    'Household profiles opens the same portal and retains child approval controls',
+    'School staff can edit guardian contact details directly with a reason',
     (tester) async {
-      final school = HouseholdMock()..imported = false;
+      final school = HouseholdMock();
       await start(tester, school);
-      await tap(tester, find.text('Impersonate parent'));
-      await tap(tester, find.text('Abena Sarpong').first);
-      await tap(tester, find.text('Edit child profile'));
-      expect(find.text('Documents'), findsNothing);
-      await tester.enterText(field('First name'), 'Abena Ama');
-      await tap(tester, find.text('Review changes'));
-      await tester.enterText(
-        field('Reason for this change'),
-        'Verified with parent',
-      );
-      await tester.pump();
-      await tap(tester, find.text('Continue'));
-      await tap(tester, find.byType(ApproverFormField<int>));
-      await tap(tester, find.widgetWithText(RadioListTile<int>, 'Admin Two'));
-      await tap(tester, find.text('Submit for approval'));
-      expect(school.saves['S1']?['approverId'], 2);
+      await tap(tester, find.text('Akosua Sarpong'));
+      await tap(tester, find.text('Open guardian profile'));
+      await tap(tester, find.text('Edit guardian'));
+      await tap(tester, find.byKey(const Key('admission-drawer-step-1')));
       expect(
-        school.sessionRequests.any(
-          (url) => url.endsWith('/session1/students/S1/record-changes'),
-        ),
-        isTrue,
+        tester.widget<TextField>(field('Primary phone number')).readOnly,
+        isFalse,
       );
-      await tap(tester, find.text('End session'));
-      expect(verification, findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(school.endings.single['confirm'], isFalse);
+      expect(
+        find.textContaining('cancels any pending invitation'),
+        findsOneWidget,
+      );
+      await tester.enterText(field('Primary phone number'), '0244000001');
+      await tester.enterText(
+        field('Primary email address'),
+        'test@example.test',
+      );
+      await tap(tester, find.text('Save changes'));
+      expect(find.text('Choose a reason for this change.'), findsOneWidget);
+      expect(school.saves, isEmpty);
+      await chooseReason(tester);
+      await tap(tester, find.text('Save changes'));
+      expect(school.saves['G1']?['email'], 'test@example.test');
+      expect(school.saves['G1']?['personalPhoneNumber'], ['0244000001']);
+      expect(school.editReason, 'PARENT_REQUEST');
+      expect(school.sessionRequests, isEmpty);
+      expect(school.endings, isEmpty);
+      expect(find.text('Guardian profile'), findsOneWidget);
     },
   );
 
@@ -555,12 +562,12 @@ void main() {
       final school = HouseholdMock()..remainingSeconds = 4;
       await start(tester, school, viaAdmissions: true, width: 405);
       await tap(tester, find.text('Family onboarding'));
-      await tap(tester, find.text('Impersonate parent'));
+      await tap(tester, find.text('View as parent'));
       expect(find.text('Hello, Akosua'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
-      expect(school.endings.single['confirm'], isFalse);
-      expect(find.text('Impersonating Akosua Sarpong'), findsNothing);
+      expect(school.parentEndings.single, isEmpty);
+      expect(find.text('Viewing as Akosua Sarpong'), findsNothing);
       expect(find.text('Family onboarding'), findsOneWidget);
     },
   );
@@ -611,59 +618,32 @@ void main() {
   );
 
   testWidgets(
-    'Only an explicit check confirms a family and refreshes the list',
+    'End and back never attest to family confirmation or open a dialog',
     (tester) async {
       final school = HouseholdMock();
       for (final m in school.members) {
         m['complete'] = true;
       }
-      await start(tester, school, viaAdmissions: true);
-      await tap(tester, find.text('Family onboarding'));
-      await tap(tester, find.text('Impersonate parent'));
-      await tap(tester, find.text('Review family confirmation'));
-      await tap(tester, verification);
-      await tap(tester, find.text('School office'));
-      await tap(tester, find.text('Confirm family and end session'));
-      expect(school.endings.single, {
-        'guardianId': 'G1',
-        'channel': 'OFFICE',
-        'confirm': true,
-        'studentIds': ['S1', 'S2'],
-      });
-      expect(school.saves, isEmpty);
-      expect(find.text('Awaiting confirmation (0)'), findsOneWidget);
-      expect(find.text('Family confirmed'), findsOneWidget);
-      expect(find.text('Complete'), findsNWidgets(2));
-      expect(find.text('Invitation needed'), findsOneWidget);
-      expect(find.text('Never'), findsOneWidget);
-
-      await tap(tester, find.text('Impersonate parent'));
-      await tap(tester, find.text('End session'));
-      expect(find.text('Review family confirmation'), findsNothing);
-      expect(verification, findsNothing);
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(school.endings.last['confirm'], isFalse);
-      expect(find.text('Family confirmed'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'Ending impersonation directly never confirms a family, even after a review conflict',
-    (tester) async {
-      final school = HouseholdMock()..rejectConfirmation = true;
       await start(tester, school);
-      await tap(tester, find.text('Impersonate parent'));
-      expect(find.byType(AlertDialog), findsNothing);
-      await tap(tester, find.text('Review family confirmation'));
-      await tap(tester, verification);
-      await tap(tester, find.text('Confirm family and end session'));
-      expect(find.textContaining('saved draft'), findsOneWidget);
-      await tap(tester, verification);
-      await tap(tester, find.text('End session'));
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(school.endings.last['confirm'], isFalse);
-      expect(school.confirmed, isFalse);
-      expect(find.text('Impersonating Akosua Sarpong'), findsNothing);
+      for (final back in [false, true]) {
+        await tap(tester, find.text('View as parent'));
+        expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
+        expect(find.text('Review family confirmation'), findsNothing);
+        expect(verification, findsNothing);
+        expect(find.text('Confirm family and end session'), findsNothing);
+        if (back) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        } else {
+          await tap(tester, find.text('End session'));
+        }
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('Viewing as Akosua Sarpong'), findsNothing);
+        expect(school.confirmed, isFalse);
+      }
+      expect(school.parentEndings, [{}, {}]);
+      expect(school.endings, isEmpty);
+      expect(school.saves, isEmpty);
     },
   );
 
@@ -740,7 +720,7 @@ void main() {
     await start(tester, school, viaAdmissions: true, width: 405);
     await tap(tester, find.text('Family onboarding'));
     expect(school.importedOnly, isTrue);
-    expect(find.text('Impersonate parent'), findsOneWidget);
+    expect(find.text('View as parent'), findsOneWidget);
   });
 
   testWidgets('An impersonating manager can only view admissions', (
@@ -812,6 +792,7 @@ void main() {
       expect(find.text('Edit Guardian'), findsOneWidget);
       expect(find.text('PARENT PORTAL INVITATION'), findsNothing);
       expect(find.text('Akosua'), findsOneWidget);
+      await chooseReason(tester);
       expect(find.byKey(const Key('admission-drawer-step-4')), findsOneWidget);
       await tap(tester, find.byKey(const Key('admission-drawer-step-1')));
       expect(find.text('0244000000'), findsOneWidget);
@@ -865,6 +846,7 @@ void main() {
       expect(find.text('By phone'), findsOneWidget);
       await tap(tester, action('G1', 'Edit profile'));
       expect(find.text('Edit Guardian'), findsOneWidget);
+      await chooseReason(tester);
       await tap(tester, find.byKey(const Key('admission-drawer-step-4')));
       await tap(tester, find.text('Farmer'));
       await tap(tester, find.text('Save changes'));

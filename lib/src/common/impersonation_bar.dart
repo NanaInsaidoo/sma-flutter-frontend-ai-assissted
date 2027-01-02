@@ -61,7 +61,9 @@ class ImpersonationBar extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Impersonating $name',
+                      school == null
+                          ? 'Viewing as $name'
+                          : 'Impersonating $name',
                       maxLines: compact ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -82,16 +84,16 @@ class ImpersonationBar extends StatelessWidget {
                         spacing: 16,
                         runSpacing: 2,
                         children: [
-                          if (school != null) ...[
-                            Text(school!),
-                            const Text(
-                              'School admin · Read-only',
-                              style: TextStyle(
-                                color: gold,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          if (school != null) Text(school!),
+                          Text(
+                            school == null
+                                ? 'Parent portal · Read-only'
+                                : 'School admin · Read-only',
+                            style: const TextStyle(
+                              color: gold,
+                              fontWeight: FontWeight.w600,
                             ),
-                          ],
+                          ),
                           Text('Initiated by $initiator'),
                           if (activityLogged) const Text('Activity logged'),
                         ],

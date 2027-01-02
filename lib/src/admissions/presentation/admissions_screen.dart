@@ -46,7 +46,7 @@ bool _canAssist(String? role) => const {
   'HEADMASTER',
 }.contains(role?.trim().toUpperCase());
 
-Future<void> _impersonateParent(
+Future<void> _viewAsParent(
   BuildContext context, AdmissionsApiClient staff, String school,
   int householdId, String guardianId,
 ) => Navigator.of(context).push(MaterialPageRoute<void>(
@@ -55,46 +55,6 @@ Future<void> _impersonateParent(
     school: school,
     householdId: householdId,
     guardianId: guardianId,
-    editProfile: (inner, editor, home, studentId) async {
-      if (studentId != null) {
-        return showStudentRecordEditor(
-          context: inner,
-          api: editor,
-          school: school,
-          activeHouseholdId: householdId,
-          studentId: studentId,
-        );
-      }
-      final guardian = await editor.getGuardianDetails(
-        customSchoolId: school, customGuardianId: guardianId,
-      );
-      if (!inner.mounted) return false;
-      if (guardian.customGuardianId != guardianId ||
-          guardian.householdId != householdId ||
-          guardian.status.toUpperCase() != 'APPROVED') {
-        throw const AdmissionsApiException('Guardian no longer available.', statusCode: 403);
-      }
-      var saved = false;
-      await showGeneralDialog<void>(
-        context: inner,
-        useRootNavigator: false,
-        barrierDismissible: false,
-        barrierLabel: 'Close guardian editor',
-        pageBuilder: (_, _, _) => Align(
-          alignment: Alignment.centerRight,
-          child: _AdmissionSideDrawer(
-            flow: _AdmissionFlowKind.additionalGuardian,
-            householdName: home.summary['householdName'],
-            householdId: householdId,
-            customSchoolId: school,
-            api: editor,
-            existingGuardian: guardian,
-            onSaved: (_) => saved = true,
-          ),
-        ),
-      );
-      return saved;
-    },
   ),
 ));
 
@@ -107,7 +67,7 @@ Future<void> openProfileHousehold(
   String? viewerRole,
 }) async {
   if (impersonate) {
-    return _impersonateParent(context, api, school, family['householdId'], family['id']);
+    return _viewAsParent(context, api, school, family['householdId'], family['id']);
   }
   final primary = GuardianDirectoryEntry.fromJson({
     'customGuardianId': family['id'],
@@ -307,7 +267,6 @@ Future<bool> showStudentRecordEditor({
   await showGeneralDialog<void>(
     context: context,
     barrierDismissible: false,
-    useRootNavigator: !api.impersonating,
     barrierLabel: 'Close student editor',
     barrierColor: Colors.black.withValues(alpha: 0.48),
     pageBuilder: (context, _, _) => Align(
@@ -1605,8 +1564,38 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
   late Future<_GuardianDetailData> _detailFuture;
   bool _reviewing = false;
 
-  Future<void> _assistHousehold(int id) async {
-    await _impersonateParent(
+  Future<void> _editGuardian(AdmissionGuardian guardian) async {
+    if (SchoolAdminImpersonationScope.active(context) ||
+        guardian.rawJson['canEditProfile'] != true) {
+      return;
+    }
+    var saved = false;
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: 'Close guardian editor',
+      pageBuilder: (_, _, _) => Align(
+        alignment: Alignment.centerRight,
+        child: _AdmissionSideDrawer(
+          flow: _AdmissionFlowKind.additionalGuardian,
+          householdName: guardian.displayName,
+          householdId: guardian.householdId ?? widget.householdId,
+          customSchoolId: widget.customSchoolId,
+          api: widget.admissionsApi,
+          existingGuardian: guardian,
+          onSaved: (_) => saved = true,
+        ),
+      ),
+    );
+    if (!mounted || !saved) return;
+    _reload();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Guardian details saved.')),
+    );
+  }
+
+  Future<void> _viewParentPortal(int id) async {
+    await _viewAsParent(
       context, widget.admissionsApi, widget.customSchoolId,
       id, widget.guardian.customGuardianId,
     );
@@ -1935,6 +1924,10 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                   final data = snapshot.data!;
                   return _GuardianDetailOverview(
                     data: data,
+                    onEdit: data.guardian.rawJson['canEditProfile'] == true &&
+                            !SchoolAdminImpersonationScope.active(context)
+                        ? () => _editGuardian(data.guardian)
+                        : null,
                     importedFamily: data.guardian.rawJson['importedFamily'] is Map<String, dynamic>
                         ? ImportedGuardianAccess(
                             api: widget.admissionsApi,
@@ -1942,7 +1935,7 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                             onAssist: widget.inAssistedSession || data.guardian.householdId == null ||
                                     data.guardian.isPrimary != true
                                 ? null
-                                : () => _assistHousehold(data.guardian.householdId!),
+                                : () => _viewParentPortal(data.guardian.householdId!),
                             family: data.guardian.rawJson['importedFamily'] as Map<String, dynamic>,
                             refresh: _reload,
                           )
@@ -1983,6 +1976,7 @@ class _GuardianDetailOverview extends StatelessWidget {
   const _GuardianDetailOverview({
     required this.data,
     required this.importedFamily,
+    required this.onEdit,
     required this.onOpenStudent,
     required this.onEnableParentAccess,
     required this.onApprove,
@@ -1992,6 +1986,7 @@ class _GuardianDetailOverview extends StatelessWidget {
 
   final _GuardianDetailData data;
   final Widget? importedFamily;
+  final VoidCallback? onEdit;
   final ValueChanged<AdmissionStudent> onOpenStudent;
   final VoidCallback onEnableParentAccess;
   final VoidCallback onApprove;
@@ -2016,7 +2011,7 @@ class _GuardianDetailOverview extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _GuardianProfileHeader(guardian: guardian),
+              _GuardianProfileHeader(guardian: guardian, onEdit: onEdit),
               if (_isSubmittedAdmission(guardian.status) &&
                   !SchoolAdminImpersonationScope.active(context)) ...[
                 const SizedBox(height: 12),
@@ -2229,7 +2224,8 @@ class _GuardianPortalAccessCard extends StatelessWidget {
 }
 
 class _GuardianProfileHeader extends StatelessWidget {
-  const _GuardianProfileHeader({required this.guardian});
+  const _GuardianProfileHeader({required this.guardian, required this.onEdit});
+  final VoidCallback? onEdit;
   final AdmissionGuardian guardian;
 
   @override
@@ -2293,6 +2289,12 @@ class _GuardianProfileHeader extends StatelessWidget {
               label: _guardianStatusLabel(guardian.status),
               color: _guardianStatusColor(guardian.status),
             ),
+            if (onEdit != null)
+              FilledButton.icon(
+                onPressed: onEdit,
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('Edit guardian'),
+              ),
           ],
         ),
       ),
@@ -7156,8 +7158,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       const _AdmissionFormStep('Medical', 'Health conditions and allergies'),
       const _AdmissionFormStep('Vaccinations', 'Vaccination records'),
       const _AdmissionFormStep('School History', 'Previous school details'),
-      if (!widget.api.impersonating)
-        const _AdmissionFormStep('Documents', 'Required documents'),
+      const _AdmissionFormStep('Documents', 'Required documents'),
       if (_hasFinanceSteps) ...const [
         _AdmissionFormStep(
           'Fees & Requirements',
@@ -7175,6 +7176,10 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
   bool get _isLast => _step == _steps.length - 1;
   bool get _isEditing =>
       widget.existingGuardian != null || widget.recordContext != null;
+  bool get _editingGuardianProfile => const {
+    'APPROVED', 'ACTIVE',
+  }.contains(widget.existingGuardian?.status.toUpperCase());
+  String? _guardianEditReason;
   bool get _hasFinanceSteps =>
       widget.flow == _AdmissionFlowKind.student &&
       (widget.recordContext == null || widget.editApplicationDraft);
@@ -7267,15 +7272,25 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       await _submitRecordChanges();
       return;
     }
+    if (_editingGuardianProfile && _guardianEditReason == null) {
+      setState(() => _formError = 'Choose a reason for this change.');
+      _contentScrollController.jumpTo(0);
+      return;
+    }
     final selectedStep = _step;
     final stepsToSave = _isEditing
         ? [
             for (var index = 0; index < _steps.length; index++)
-              if (index == selectedStep ||
+              if ((!_editingGuardianProfile && index == selectedStep) ||
                   _stepDraftState(index) != _savedStepStates[index])
                 index,
           ]
         : [selectedStep];
+    if (stepsToSave.isEmpty) {
+      setState(() => _formError = 'No guardian details have changed.');
+      _contentScrollController.jumpTo(0);
+      return;
+    }
     for (final index in stepsToSave) {
       _step = index;
       final valid = widget.flow == _AdmissionFlowKind.student
@@ -8023,6 +8038,11 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         if (personalPhones.any((phone) => phone.network.trim().isEmpty)) {
           errors['phones'] = 'Select a network for every phone number.';
         }
+        if (_editingGuardianProfile &&
+            _guardianDraft.phoneNumbers.first.number.text.trim().isEmpty &&
+            (personalPhones.isNotEmpty || widget.existingGuardian!.phone.isNotEmpty)) {
+          errors['phones'] = 'Enter the primary phone number.';
+        }
         if (_guardianDraft.enteredEmails.any(
           (email) => !_isValidEmailAddress(email),
         )) {
@@ -8119,6 +8139,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                 ),
               )
             : await widget.api.updateGuardianStep(
+                reason: _guardianEditReason,
                 customSchoolId: widget.customSchoolId,
                 customGuardianId: customGuardianId,
                 step: 'basic-info',
@@ -8134,6 +8155,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         _guardianDraft.applySaved(saved);
       case 1:
         await widget.api.updateGuardianStep(
+          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'contact-info',
@@ -8141,6 +8163,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         );
       case 2:
         await widget.api.updateGuardianStep(
+          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'address',
@@ -8149,6 +8172,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       case 3:
         final body = _guardianDraft.proofOfIdPayload();
         await widget.api.updateGuardianStep(
+          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'proof-of-id',
@@ -8158,12 +8182,13 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       case 4:
         final guardianId = _guardianDraft.requireGuardianId();
         await widget.api.updateGuardianStep(
+          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: guardianId,
           step: 'occupation',
           body: _guardianDraft.occupationPayload(),
         );
-        if (widget.existingGuardian?.status.toUpperCase() != 'APPROVED') {
+        if (!_editingGuardianProfile) {
           await widget.api.completeGuardianReview(
             customSchoolId: widget.customSchoolId,
             customGuardianId: guardianId,
@@ -8362,6 +8387,27 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       _LookupErrorBox(message: _formError!),
                       const SizedBox(height: 12),
                     ],
+                    if (_editingGuardianProfile) ...[
+                      DropdownButtonFormField<String>(
+                        key: const Key('guardian-edit-reason'),
+                        value: _guardianEditReason,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Reason for this change',
+                          helperText: 'Saved under your staff account in the school audit log.',
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'RECORD_CORRECTION', child: Text('Record correction')),
+                          DropdownMenuItem(value: 'PARENT_REQUEST', child: Text('Parent request')),
+                          DropdownMenuItem(value: 'UPDATED_DOCUMENT', child: Text('Updated document')),
+                        ],
+                        onChanged: _saving ? null : (value) => setState(() {
+                          _guardianEditReason = value;
+                          _formError = null;
+                        }),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     if (widget.recordContext?['applicationReturnNote']
                         case final String note when note.isNotEmpty) ...[
                       _ApplicationReviewNote(
@@ -8539,13 +8585,13 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         api: widget.api,
         customSchoolId: widget.customSchoolId,
         draft: _guardianDraft,
-        showInvitationNote:
-            widget.existingGuardian?.status.toUpperCase() != 'APPROVED',
+        showInvitationNote: !_editingGuardianProfile,
         errors: _fieldErrors,
       ),
       'Guardian contact' => _GuardianContactForm(
         api: widget.api,
         draft: _guardianDraft,
+        existingProfile: _editingGuardianProfile ? widget.existingGuardian : null,
         errors: _fieldErrors,
       ),
       'Guardian address' => _GuardianAddressForm(
@@ -9951,12 +9997,14 @@ class _GuardianBasicInfoFormState extends State<_GuardianBasicInfoForm> {
 
 class _GuardianContactForm extends StatefulWidget {
   const _GuardianContactForm({
+    this.existingProfile,
     required this.api,
     required this.draft,
     this.errors = const {},
   });
 
   final AdmissionsApiClient api;
+  final AdmissionGuardian? existingProfile;
   final _GuardianAdmissionDraft draft;
   final Map<String, String> errors;
 
@@ -9981,6 +10029,17 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
   void initState() {
     super.initState();
     _socialPlatformsFuture = widget.api.getSocialMediaPlatforms();
+  }
+
+  String _phoneGuidance(AdmissionGuardian profile) {
+    final data = profile.rawJson;
+    if (data['portalAccessEnabled'] == true || data['userId'] != null) {
+      return 'This updates the school contact number. The parent manages their own sign-in details.';
+    }
+    if (data['importedGuardian'] == true) {
+      return 'Verify the primary number before saving. Changing it cancels any pending invitation and clears the previous family review. You can send a new invitation from the guardian profile.';
+    }
+    return 'Changing the primary number cancels any pending invitation. You can send a new one from the guardian profile.';
   }
 
   void _addPhone() {
@@ -10044,7 +10103,6 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
               ) ...[
                 _PhoneNetworkRow(
                   controller: draft.phoneNumbers[index].number,
-                  readOnly: index == 0 && widget.api.impersonating,
                   network: draft.phoneNumbers[index].network,
                   index: index,
                   networks: _networks,
@@ -10055,6 +10113,13 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
                   onRemove: index == 0 ? null : () => _removePhone(index),
                   errorText: widget.errors['phones'],
                 ),
+                if (index == 0 && widget.existingProfile != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _phoneGuidance(widget.existingProfile!),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 if (index < draft.phoneNumbers.length - 1)
                   const SizedBox(height: 10),
               ],
@@ -10177,7 +10242,7 @@ class _GuardianAddressFormState extends State<_GuardianAddressForm> {
   }
 
   Future<List<AdmissionGuardian>> _load() async {
-    if (widget.householdId == null || widget.api.impersonating) return [];
+    if (widget.householdId == null) return [];
     final members = await widget.api.getGuardians(
       customSchoolId: widget.school,
       householdId: widget.householdId,
@@ -12013,7 +12078,6 @@ class _FormGroupLabel extends StatelessWidget {
 
 class _PhoneNetworkRow extends StatelessWidget {
   const _PhoneNetworkRow({
-    this.readOnly = false,
     required this.controller,
     required this.network,
     required this.networks,
@@ -12024,7 +12088,6 @@ class _PhoneNetworkRow extends StatelessWidget {
     this.errorText,
   });
 
-  final bool readOnly;
   final TextEditingController controller;
   final String network;
   final List<String> networks;
@@ -12041,7 +12104,6 @@ class _PhoneNetworkRow extends StatelessWidget {
     final phone = _Field(
       label: phoneLabel,
       hint: '+233 24 000 0000',
-      readOnly: readOnly,
       controller: controller,
       keyboardType: TextInputType.phone,
       errorText: errorText,
@@ -13450,7 +13512,6 @@ class _ResponsiveFormGrid extends StatelessWidget {
 
 class _Field extends StatelessWidget {
   const _Field({
-    this.readOnly = false,
     required this.label,
     required this.hint,
     this.maxLines = 1,
@@ -13459,7 +13520,6 @@ class _Field extends StatelessWidget {
     this.errorText,
   });
 
-  final bool readOnly;
   final String label;
   final String hint;
   final int maxLines;
@@ -13470,7 +13530,6 @@ class _Field extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TextField(
-      readOnly: readOnly,
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
