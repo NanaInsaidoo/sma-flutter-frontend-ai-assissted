@@ -8,6 +8,10 @@ import '../../common/approver_picker.dart';
 import '../data/assessment_api_client.dart';
 import '../../platform/presentation/document_opener.dart';
 
+const _unreleasedStatus = 'Not yet released';
+const _releaseExplanation =
+    'You can enter ratings and comments once your school admin or head teacher releases evaluations.';
+
 const _criteria = <String, String>{
   'HOMEWORK_HABITS': 'Homework habits',
   'ATTENTIVENESS': 'Attentiveness',
@@ -38,6 +42,46 @@ const _ratings = <String>[
   'Needs improvement',
   'Not observed',
 ];
+
+Map<String, dynamic> _reviewSnapshot(Map<String, dynamic> review) => {
+  'comment': review['comment'],
+  'status': review['status'],
+  'calculated': review['calculated'],
+  'finalRatings': review['finalRatings'],
+  'reportSourceLocked': review['reportSourceLocked'],
+};
+
+Future<bool> _reviewChanges(
+  BuildContext context,
+  EvaluationChangedException error, {
+  String subject = 'Comments or ratings',
+  String action = 'approving',
+}) async {
+  final count = error.studentIds.length;
+  return await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            '$subject changed for $count student${count == 1 ? '' : 's'}.',
+          ),
+          content: Text(
+            'Refresh and review the latest updates before $action.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(context, true),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Refresh and review'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
 
 String _termEvaluationReviewStatusLabel(String status) {
   return switch (status.toUpperCase()) {
@@ -195,6 +239,7 @@ class _TermEvaluationWorkflowScreenState
   String _teacherStage = 'Ratings';
   List<Map<String, dynamic>> _pendingCorrections = const [];
   final Set<int> _submittingClassAssignments = <int>{};
+  bool _openingAssignment = false;
 
   bool get _manager {
     final role = widget.viewerRole.toLowerCase();
@@ -519,6 +564,15 @@ class _TermEvaluationWorkflowScreenState
                           );
                         },
                       ),
+                    if (!_teacherEntryOpen &&
+                        (!dedicatedManagerWorkspace ||
+                            _managerView == 'Teacher progress')) ...[
+                      const SizedBox(height: 10),
+                      const Text(
+                        _releaseExplanation,
+                        style: TextStyle(color: Color(0xFF475569)),
+                      ),
+                    ],
                     if (managerWorkspace &&
                         _managerView == 'Approval' &&
                         _pendingCorrections.isNotEmpty) ...[
@@ -1240,6 +1294,9 @@ class _TermEvaluationWorkflowScreenState
     }
   }
 
+  String get _pendingResponsibilityStatus =>
+      _teacherEntryOpen ? 'Setup update required' : _unreleasedStatus;
+
   Widget _evaluationWindowControls() {
     final open = _teacherEntryOpen;
     return Wrap(
@@ -1289,7 +1346,7 @@ class _TermEvaluationWorkflowScreenState
           ),
           const SizedBox(width: 7),
           Text(
-            released && open ? 'Released' : 'Not released',
+            released && open ? 'Released' : _unreleasedStatus,
             style: TextStyle(color: color, fontWeight: FontWeight.w800),
           ),
         ],
@@ -2685,7 +2742,7 @@ class _TermEvaluationWorkflowScreenState
                     ? 'Student comments are only required for classes where you are the class teacher.'
                     : _data?['released'] == true
                     ? 'No teacher evaluations were created. Add active subject-teacher and class-teacher allocations, then refresh this page.'
-                    : 'The headmaster must release the exercise before teachers can evaluate students.',
+                    : 'No teacher responsibilities are available for this term.',
               ),
             ),
           )
@@ -3068,6 +3125,29 @@ class _TermEvaluationWorkflowScreenState
     ),
   );
 
+  bool _ownsResponsibility(Map<String, dynamic> assignment) =>
+      assignment['staffName'].toString().trim().toLowerCase() ==
+      widget.viewerName.trim().toLowerCase();
+
+  VoidCallback? _entryAction(
+    Map<String, dynamic> assignment, {
+    required bool allowComments,
+  }) {
+    if (!_ownsResponsibility(assignment) ||
+        !_teacherEntryOpen ||
+        assignment['pendingGeneration'] == true ||
+        assignment['id'] == null) {
+      return null;
+    }
+    if (assignment['status'] != 'SUBMITTED') {
+      return () => _openAssignment(assignment);
+    }
+    if (allowComments && assignment['assignmentType'] == 'CLASS_TEACHER') {
+      return () => _review(assignment);
+    }
+    return null;
+  }
+
   DataRow _personalRatingDataRow(Map<String, dynamic> assignment, int index) {
     final progress = _intValue(assignment['completionPercent']).clamp(0, 100);
     final students = _intValue(assignment['studentCount']);
@@ -3077,6 +3157,7 @@ class _TermEvaluationWorkflowScreenState
         : (students * progress / 100).round().clamp(0, students).toInt();
     return DataRow(
       color: _personalRowColor(index),
+      onSelectChanged: _rowEntryAction(assignment, allowComments: false),
       cells: [
         DataCell(_personalClassCell(assignment, includeRole: false)),
         DataCell(
@@ -3110,6 +3191,7 @@ class _TermEvaluationWorkflowScreenState
     ).clamp(0, students);
     return DataRow(
       color: _personalRowColor(index),
+      onSelectChanged: _rowEntryAction(assignment, allowComments: true),
       cells: [
         DataCell(_personalClassCell(assignment, includeRole: false)),
         DataCell(
@@ -3140,6 +3222,14 @@ class _TermEvaluationWorkflowScreenState
         ),
       ],
     );
+  }
+
+  ValueChanged<bool?>? _rowEntryAction(
+    Map<String, dynamic> assignment, {
+    required bool allowComments,
+  }) {
+    final open = _entryAction(assignment, allowComments: allowComments);
+    return open == null ? null : (_) => open();
   }
 
   WidgetStateProperty<Color?> _personalRowColor(int index) =>
@@ -3196,7 +3286,7 @@ class _TermEvaluationWorkflowScreenState
 
   Widget _personalRatingStatus(Map<String, dynamic> assignment) {
     if (assignment['pendingGeneration'] == true) {
-      return _adminApprovalBadge('Setup update required');
+      return _adminApprovalBadge(_pendingResponsibilityStatus);
     }
     final workflowStatus = assignment['workflowStatus']
         ?.toString()
@@ -3234,7 +3324,7 @@ class _TermEvaluationWorkflowScreenState
         ?.toString()
         .toUpperCase();
     final label = pendingGeneration
-        ? 'Setup update required'
+        ? _pendingResponsibilityStatus
         : switch (workflowStatus) {
             'RATINGS_IN_PROGRESS' => 'Not ready',
             'RATINGS_COMPLETE' => 'Comments not started',
@@ -3299,9 +3389,7 @@ class _TermEvaluationWorkflowScreenState
   }
 
   Widget _personalRatingActions(Map<String, dynamic> assignment) {
-    final own =
-        assignment['staffName'].toString().trim().toLowerCase() ==
-        widget.viewerName.trim().toLowerCase();
+    final own = _ownsResponsibility(assignment);
     final submitted = assignment['status'] == 'SUBMITTED';
     final pendingGeneration = assignment['pendingGeneration'] == true;
     final progress = _intValue(assignment['completionPercent']);
@@ -3379,9 +3467,7 @@ class _TermEvaluationWorkflowScreenState
     Map<String, dynamic> assignment, {
     bool showRatingShortcut = true,
   }) {
-    final own =
-        assignment['staffName'].toString().trim().toLowerCase() ==
-        widget.viewerName.trim().toLowerCase();
+    final own = _ownsResponsibility(assignment);
     final submitted = assignment['status'] == 'SUBMITTED';
     final pendingGeneration = assignment['pendingGeneration'] == true;
     final progress = _intValue(assignment['completionPercent']);
@@ -3525,14 +3611,13 @@ class _TermEvaluationWorkflowScreenState
       );
 
   DataRow _teacherProgressRow(Map<String, dynamic> assignment) {
-    final own =
-        assignment['staffName'].toString().trim().toLowerCase() ==
-        widget.viewerName.trim().toLowerCase();
+    final own = _ownsResponsibility(assignment);
     final submitted = assignment['status'] == 'SUBMITTED';
     final pendingGeneration = assignment['pendingGeneration'] == true;
     final progress = (assignment['completionPercent'] as num?)?.round() ?? 0;
     final classTeacher = assignment['assignmentType'] == 'CLASS_TEACHER';
     return DataRow(
+      onSelectChanged: _rowEntryAction(assignment, allowComments: true),
       cells: [
         DataCell(
           Text(
@@ -3583,7 +3668,7 @@ class _TermEvaluationWorkflowScreenState
           Chip(
             label: Text(
               pendingGeneration
-                  ? 'AVAILABLE ON RELEASE'
+                  ? _pendingResponsibilityStatus
                   : _assignmentWorkflowStatusLabel(assignment),
             ),
           ),
@@ -3631,10 +3716,11 @@ class _TermEvaluationWorkflowScreenState
                   label: const Text('Remind'),
                 ),
               if (pendingGeneration)
-                const Tooltip(
-                  message:
-                      'This becomes editable when evaluations are released.',
-                  child: Icon(
+                Tooltip(
+                  message: _teacherEntryOpen
+                      ? 'Update the teaching setup.'
+                      : _releaseExplanation,
+                  child: const Icon(
                     Icons.lock_clock_outlined,
                     color: Colors.blueGrey,
                   ),
@@ -3647,14 +3733,12 @@ class _TermEvaluationWorkflowScreenState
   }
 
   Widget _teacherProgressCompactRow(Map<String, dynamic> assignment) {
-    final own =
-        assignment['staffName'].toString().trim().toLowerCase() ==
-        widget.viewerName.trim().toLowerCase();
+    final own = _ownsResponsibility(assignment);
     final submitted = assignment['status'] == 'SUBMITTED';
     final pendingGeneration = assignment['pendingGeneration'] == true;
     final progress = (assignment['completionPercent'] as num?)?.round() ?? 0;
     final classTeacher = assignment['assignmentType'] == 'CLASS_TEACHER';
-    return Container(
+    final card = Container(
       padding: const EdgeInsets.all(14),
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
@@ -3674,7 +3758,7 @@ class _TermEvaluationWorkflowScreenState
               Chip(
                 label: Text(
                   pendingGeneration
-                      ? 'AVAILABLE ON RELEASE'
+                      ? _pendingResponsibilityStatus
                       : _assignmentWorkflowStatusLabel(assignment),
                 ),
               ),
@@ -3735,15 +3819,19 @@ class _TermEvaluationWorkflowScreenState
                   icon: const Icon(Icons.notifications_active_outlined),
                   label: const Text('Remind'),
                 ),
-              if (pendingGeneration)
+              if (pendingGeneration && _teacherEntryOpen)
                 const Text(
-                  'Locked until evaluations are released',
+                  'Update the teaching setup to create this responsibility.',
                   style: TextStyle(color: Colors.blueGrey),
                 ),
             ],
           ),
         ],
       ),
+    );
+    return InkWell(
+      onTap: _entryAction(assignment, allowComments: true),
+      child: card,
     );
   }
 
@@ -4335,6 +4423,8 @@ class _TermEvaluationWorkflowScreenState
   }
 
   Future<void> _openAssignment(Map<String, dynamic> summary) async {
+    if (_openingAssignment) return;
+    _openingAssignment = true;
     try {
       final assignment = await widget.api.getTermEvaluationAssignment(
         assignmentId: summary['id'],
@@ -4370,6 +4460,8 @@ class _TermEvaluationWorkflowScreenState
       }
     } on AssessmentApiException catch (error) {
       _message(error.message);
+    } finally {
+      _openingAssignment = false;
     }
   }
 
@@ -4427,10 +4519,18 @@ class _TermEvaluationWorkflowScreenState
       await widget.api.submitTermEvaluationClassComments(
         assignmentId: assignmentId,
         schoolId: widget.schoolId,
+        commentVersions: assignment['commentVersions'] as Map?,
       );
       widget.onApprovalChanged?.call();
       await _load();
       _message('Class evaluation submitted for approval.');
+    } on EvaluationChangedException catch (error) {
+      if (mounted &&
+          await _reviewChanges(context, error, action: 'submitting') &&
+          mounted) {
+        await _load();
+        if (mounted) await _review(assignment);
+      }
     } on AssessmentApiException catch (error) {
       _message(error.message);
     } finally {
@@ -4596,6 +4696,8 @@ class _ClassEvaluationResultsViewState
   final _search = TextEditingController();
   final _selectedStudents = <String>{};
   late Future<List<Map<String, dynamic>>> _results;
+  final _reviewed = <String, Map<String, dynamic>>{};
+  Set<String> _updated = {};
   String _statusFilter = 'All';
   bool _busy = false;
 
@@ -4620,6 +4722,7 @@ class _ClassEvaluationResultsViewState
           schoolId: widget.schoolId,
           termId: widget.termId,
         );
+        _reviewed[id] = _reviewSnapshot(review);
         return {...student, 'review': review};
       } on AssessmentApiException catch (error) {
         return {...student, 'loadError': error.message};
@@ -4647,12 +4750,21 @@ class _ClassEvaluationResultsViewState
     };
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({Set<String>? changed}) async {
     setState(() {
-      _selectedStudents.clear();
+      _updated = changed ?? {};
+      if (changed == null) _selectedStudents.clear();
       _results = _load();
     });
-    await _results;
+    final rows = await _results;
+    if (!mounted || changed == null) return;
+    setState(() {
+      final eligible = rows
+          .where((row) => _awaitingApproval(_rowStatus(row)))
+          .map((row) => row['id'].toString())
+          .toSet();
+      _selectedStudents.retainAll(eligible);
+    });
   }
 
   Future<void> _approveStudents(Iterable<String> studentIds) async {
@@ -4688,6 +4800,7 @@ class _ClassEvaluationResultsViewState
         schoolId: widget.schoolId,
         termId: widget.termId,
         studentIds: selected,
+        expectedReviews: {for (final id in selected) id: _reviewed[id]},
       );
       widget.onApprovalChanged?.call();
       await _refresh();
@@ -4700,6 +4813,10 @@ class _ClassEvaluationResultsViewState
             ),
           ),
         );
+      }
+    } on EvaluationChangedException catch (error) {
+      if (mounted && await _reviewChanges(context, error) && mounted) {
+        await _refresh(changed: error.studentIds);
       }
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -4758,6 +4875,7 @@ class _ClassEvaluationResultsViewState
           studentId: studentId,
           schoolId: widget.schoolId,
           termId: widget.termId,
+          expectedReviews: {studentId: _reviewed[studentId]},
         );
       }
       await widget.api.requestTermEvaluationChanges(
@@ -4772,6 +4890,12 @@ class _ClassEvaluationResultsViewState
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Ratings and comment rejected.')),
         );
+      }
+    } on EvaluationChangedException catch (error) {
+      if (mounted &&
+          await _reviewChanges(context, error, action: 'rejecting') &&
+          mounted) {
+        await _refresh(changed: error.studentIds);
       }
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -4883,6 +5007,16 @@ class _ClassEvaluationResultsViewState
             selectedVisible == visibleAwaitingIds.length;
         final someVisibleSelected = selectedVisible > 0 && !allVisibleSelected;
 
+        void toggleAll(bool? selected) {
+          setState(() {
+            if (selected == true) {
+              _selectedStudents.addAll(visibleAwaitingIds);
+            } else {
+              _selectedStudents.removeAll(visibleAwaitingIds);
+            }
+          });
+        }
+
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
@@ -4890,45 +5024,17 @@ class _ClassEvaluationResultsViewState
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                Wrap(
-                  spacing: 20,
-                  runSpacing: 14,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.className,
-                            style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${allRows.length} students · Review ratings and class-teacher comments together, then approve or reject them.',
-                            style: const TextStyle(color: Colors.blueGrey),
-                          ),
-                        ],
-                      ),
-                    ),
-                    FilledButton.icon(
-                      key: const ValueKey('approve-selected-class-results'),
-                      onPressed: _selectedStudents.isEmpty || _busy
-                          ? null
-                          : () => _approveStudents(_selectedStudents),
-                      icon: const Icon(Icons.check_circle_outline),
-                      label: Text(
-                        _selectedStudents.isEmpty
-                            ? 'Select students to approve'
-                            : 'Approve selected (${_selectedStudents.length})',
-                      ),
-                    ),
-                  ],
+                Text(
+                  widget.className,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${allRows.length} students · Review ratings and class-teacher comments together, then approve or reject them.',
+                  style: const TextStyle(color: Colors.blueGrey),
                 ),
                 const SizedBox(height: 18),
                 Wrap(
@@ -4979,14 +5085,48 @@ class _ClassEvaluationResultsViewState
                   ],
                 ),
                 const SizedBox(height: 14),
-                if (rows.isEmpty)
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(28),
-                      child: Text('No students match the selected filters.'),
-                    ),
-                  )
-                else
+                if (rows.isNotEmpty) ...[
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      InkWell(
+                        onTap: visibleAwaitingIds.isEmpty
+                            ? null
+                            : () => toggleAll(!allVisibleSelected),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              key: const ValueKey(
+                                'select-all-awaiting-class-results',
+                              ),
+                              tristate: true,
+                              value: someVisibleSelected
+                                  ? null
+                                  : allVisibleSelected,
+                              onChanged: visibleAwaitingIds.isEmpty
+                                  ? null
+                                  : toggleAll,
+                            ),
+                            const Text('Select all'),
+                          ],
+                        ),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('approve-selected-class-results'),
+                        onPressed: _selectedStudents.isEmpty || _busy
+                            ? null
+                            : () => _approveStudents(_selectedStudents),
+                        icon: const Icon(Icons.check_circle_outline),
+                        label: Text(
+                          'Approve selected (${_selectedStudents.length})',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
                   Container(
                     decoration: BoxDecoration(
                       color: Colors.white,
@@ -5011,31 +5151,7 @@ class _ClassEvaluationResultsViewState
                                 color: const Color(0xFFF8FAFC),
                                 child: Row(
                                   children: [
-                                    SizedBox(
-                                      width: 52,
-                                      child: Checkbox(
-                                        key: const ValueKey(
-                                          'select-all-awaiting-class-results',
-                                        ),
-                                        tristate: true,
-                                        value: someVisibleSelected
-                                            ? null
-                                            : allVisibleSelected,
-                                        onChanged: visibleAwaitingIds.isEmpty
-                                            ? null
-                                            : (selected) => setState(() {
-                                                if (selected == true) {
-                                                  _selectedStudents.addAll(
-                                                    visibleAwaitingIds,
-                                                  );
-                                                } else {
-                                                  _selectedStudents.removeAll(
-                                                    visibleAwaitingIds,
-                                                  );
-                                                }
-                                              }),
-                                      ),
-                                    ),
+                                    const SizedBox(width: 52),
                                     const Expanded(
                                       flex: 3,
                                       child: Text('STUDENT'),
@@ -5073,6 +5189,13 @@ class _ClassEvaluationResultsViewState
                           ),
                         ),
                       ),
+                    ),
+                  ),
+                ] else
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(28),
+                      child: Text('No students match the selected filters.'),
                     ),
                   ),
               ],
@@ -5131,6 +5254,14 @@ class _ClassEvaluationResultsViewState
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 2),
+                if (_updated.contains(studentId))
+                  const Text(
+                    'Updated',
+                    style: TextStyle(
+                      color: Color(0xFFB45309),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 Text(
                   displayPublicIds(studentId.isEmpty ? '—' : studentId),
                   style: const TextStyle(color: Colors.blueGrey, fontSize: 12),
@@ -5846,6 +5977,8 @@ class _AssignmentEntry extends StatefulWidget {
 
 class _AssignmentEntryState extends State<_AssignmentEntry> {
   final _values = <String, Map<String, String?>>{};
+  Map<String, Map<String, String>> _saved = {};
+  bool _needsReview = false;
   final _search = TextEditingController();
   Timer? _saveTimer;
   int _step = 0;
@@ -5856,10 +5989,7 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
   bool _reopened = false;
   bool _hasSavedRatings = false;
 
-  List<Map<String, dynamic>> get _students =>
-      (widget.assignment['students'] as List)
-          .whereType<Map<String, dynamic>>()
-          .toList();
+  late List<Map<String, dynamic>> _students;
 
   int get _lastAvailableStep {
     if (_values.isEmpty) return 0;
@@ -5878,6 +6008,9 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
   @override
   void initState() {
     super.initState();
+    _students = (widget.assignment['students'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
     final saved = (widget.assignment['ratings'] as Map?) ?? const {};
     _submitted = widget.assignment['status'] == 'SUBMITTED';
     _reopened = widget.assignment['reopenedAt'] != null;
@@ -5892,6 +6025,7 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
               : null,
       };
     }
+    _saved = _currentRatings();
     if (saved.isNotEmpty) _saveState = 'Saved draft loaded';
   }
 
@@ -5905,10 +6039,162 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
   void _changed(String studentId, String criterion, String value) {
     setState(() {
       _values[studentId]![criterion] = value;
-      _saveState = 'Saving draft…';
+      _saveState = _needsReview
+          ? 'Review updates before saving'
+          : 'Saving draft…';
     });
     _saveTimer?.cancel();
+    if (_needsReview) return;
     _saveTimer = Timer(const Duration(milliseconds: 800), () => _saveDraft());
+  }
+
+  Map<String, Map<String, String>> _currentRatings() => {
+    for (final entry in _values.entries)
+      entry.key: {
+        for (final rating in entry.value.entries)
+          if (rating.value != null) rating.key: rating.value!,
+      },
+  };
+
+  Future<void> _reviewRatings(EvaluationChangedException error) async {
+    _saveTimer?.cancel();
+    setState(() {
+      _needsReview = true;
+      _saveState = 'Review updates before saving';
+    });
+    if (!await _reviewChanges(
+          context,
+          error,
+          subject: 'Ratings',
+          action: 'saving',
+        ) ||
+        !mounted) {
+      return;
+    }
+    final Map<String, dynamic> latest;
+    try {
+      latest = await widget.api.getTermEvaluationAssignment(
+        assignmentId: widget.assignment['id'],
+        schoolId: widget.schoolId,
+      );
+    } on AssessmentApiException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+      return;
+    }
+    if (!mounted) return;
+    final ratings = latest['ratings'] as Map;
+    final roster = (latest['students'] as List)
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    final saved = <String, Map<String, String>>{};
+    final updates = <(String, String), String?>{};
+    final conflicts = <(String, String)>{};
+    for (final student in roster) {
+      final id = student['id'].toString();
+      final server = Map<String, String>.from(ratings[id] as Map? ?? {});
+      saved[id] = server;
+      for (final key in _criteria.keys) {
+        final before = _saved[id]?[key];
+        final mine = _values[id]?[key];
+        final current = server[key];
+        if (before == current) continue;
+        updates[(id, key)] = current;
+        if (mine != before && mine != current) conflicts.add((id, key));
+      }
+    }
+    final keepMine = <(String, String)>{};
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Review updated ratings'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (updates.isEmpty)
+                    const Text('The saved ratings match your previous view.'),
+                  for (final student in roster)
+                    for (final key in _criteria.keys)
+                      if (updates.containsKey((
+                        student['id'].toString(),
+                        key,
+                      ))) ...[
+                        Text(
+                          '${student['name']} · ${_criteria[key]}',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        Text(
+                          "Latest rating: ${updates[(student['id'].toString(), key)] ?? 'Not rated'}",
+                        ),
+                        if (conflicts.contains((student['id'].toString(), key)))
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              'Keep my rating: ${_values[student['id'].toString()]![key]}',
+                            ),
+                            value: keepMine.contains((
+                              student['id'].toString(),
+                              key,
+                            )),
+                            onChanged: (checked) => setDialogState(() {
+                              final cell = (student['id'].toString(), key);
+                              if (checked == true) {
+                                keepMine.add(cell);
+                              } else {
+                                keepMine.remove(cell);
+                              }
+                            }),
+                          ),
+                        const Divider(),
+                      ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Apply choices'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _students = roster;
+      _values.removeWhere((id, _) => !saved.containsKey(id));
+      for (final id in saved.keys) {
+        _values.putIfAbsent(
+          id,
+          () => {for (final key in _criteria.keys) key: null},
+        );
+      }
+      for (final entry in updates.entries) {
+        if (!keepMine.contains(entry.key)) {
+          _values[entry.key.$1]![entry.key.$2] = entry.value;
+        }
+      }
+      _saved = saved;
+      _submitted = latest['status'] == 'SUBMITTED';
+      _hasSavedRatings = ratings.isNotEmpty;
+      _reopened = latest['reopenedAt'] != null;
+      _needsReview = false;
+      _step = _step.clamp(0, _lastAvailableStep);
+      _saveState = 'Ratings refreshed · Review before saving';
+    });
   }
 
   List<Map<String, dynamic>> _payload() => _values.entries
@@ -5928,9 +6214,12 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
 
   Future<bool> _saveDraft({bool announce = false}) async {
     if (_busy || _payload().isEmpty) return false;
+    _saveTimer?.cancel();
     setState(() => _busy = true);
+    final sent = _currentRatings();
     try {
       await widget.api.saveTermEvaluationAssignment(
+        expectedRatings: _saved,
         assignmentId: widget.assignment['id'],
         schoolId: widget.schoolId,
         staffId: widget.assignment['staffId'],
@@ -5938,6 +6227,8 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
       );
       if (!mounted) return true;
       setState(() {
+        _saved = sent;
+        _needsReview = false;
         _hasSavedRatings = true;
         _saveState = _submitted
             ? 'Update saved just now'
@@ -5949,6 +6240,9 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
         );
       }
       return true;
+    } on EvaluationChangedException catch (error) {
+      if (mounted) await _reviewRatings(error);
+      return false;
     } on AssessmentApiException catch (error) {
       if (mounted) {
         setState(() => _saveState = 'Draft could not be saved');
@@ -5994,10 +6288,12 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
         ],
       ),
     );
-    if (confirmed != true) return;
-    if (!await _saveDraft()) return;
+    if (confirmed != true || !mounted) return;
+    if (!await _saveDraft() || !mounted) return;
+    setState(() => _busy = true);
     try {
       await widget.api.submitTermEvaluationAssignment(
+        expectedRatings: _saved,
         assignmentId: widget.assignment['id'],
         schoolId: widget.schoolId,
         staffId: widget.assignment['staffId'],
@@ -6038,12 +6334,16 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
       } else {
         Navigator.pop(context);
       }
+    } on EvaluationChangedException catch (error) {
+      if (mounted) await _reviewRatings(error);
     } on AssessmentApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(error.message)));
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -6075,6 +6375,7 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
     setState(() => _busy = true);
     try {
       await widget.api.clearTermEvaluationAssignment(
+        expectedRatings: _saved,
         assignmentId: widget.assignment['id'],
         schoolId: widget.schoolId,
       );
@@ -6085,6 +6386,8 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
             ratings[criterion] = null;
           }
         }
+        _saved = _currentRatings();
+        _needsReview = false;
         _submitted = false;
         _reopened = false;
         _hasSavedRatings = false;
@@ -6094,6 +6397,8 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('All evaluation responses were cleared.')),
       );
+    } on EvaluationChangedException catch (error) {
+      if (mounted) await _reviewRatings(error);
     } on AssessmentApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -6409,8 +6714,9 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
                               (rating) => ChoiceChip(
                                 label: Text(rating),
                                 selected: selected == rating,
-                                onSelected: (_) =>
-                                    _changed(id, criterion, rating),
+                                onSelected: _busy
+                                    ? null
+                                    : (_) => _changed(id, criterion, rating),
                               ),
                             )
                             .toList(),
@@ -6693,6 +6999,7 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
   final _search = TextEditingController();
   final _reviewStatuses = <String, String>{};
   final _reviews = <String, Map<String, dynamic>>{};
+  Set<String> _updated = {};
   final _selectedStudents = <String>{};
   late final Future<void> _initialReviewStatuses;
   bool _busy = false;
@@ -6811,20 +7118,32 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
                   _pendingTeacherEvaluations == 0 &&
                   othersSaved == total - 1 &&
                   _commentsSent < total,
-              onCommentSaved: (comment, status, submit) async {
+              onCommentSaved: (snapshot, submit) async {
                 if (!editorIsOpen()) return;
                 final navigator = Navigator.of(reviewContext);
                 final messenger = ScaffoldMessenger.of(reviewContext);
                 setState(() {
-                  _recordReview(id, {
-                    ...?_reviews[id],
-                    'comment': comment,
-                    'status': status,
-                  });
+                  _recordReview(id, {...?_reviews[id], ...snapshot});
                 });
                 setReviewState(() {});
                 if (submit) {
-                  await _sendClassComments();
+                  try {
+                    await _sendClassComments();
+                  } on EvaluationChangedException catch (error) {
+                    if (reviewContext.mounted &&
+                        editorIsOpen() &&
+                        await _reviewChanges(
+                          reviewContext,
+                          error,
+                          action: 'submitting',
+                        ) &&
+                        editorIsOpen()) {
+                      _updated = error.studentIds;
+                      await _loadReviewStatuses();
+                      if (editorIsOpen()) navigator.pop();
+                    }
+                    return;
+                  }
                   if (!editorIsOpen()) return;
                   messenger.showSnackBar(
                     const SnackBar(
@@ -6903,6 +7222,9 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
     await widget.api.submitTermEvaluationClassComments(
       assignmentId: widget.assignmentId,
       schoolId: widget.schoolId,
+      expectedReviews: _reviews.map(
+        (id, review) => MapEntry(id, _reviewSnapshot(review)),
+      ),
     );
     widget.onApprovalChanged?.call();
   }
@@ -6924,6 +7246,13 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
             content: Text('Class evaluation submitted for approval.'),
           ),
         );
+      }
+    } on EvaluationChangedException catch (error) {
+      if (mounted &&
+          await _reviewChanges(context, error, action: "submitting") &&
+          mounted) {
+        _updated = error.studentIds;
+        await _loadReviewStatuses();
       }
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -6968,6 +7297,9 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
         schoolId: widget.schoolId,
         termId: widget.termId,
         studentIds: selected,
+        expectedReviews: {
+          for (final id in selected) id: _reviewSnapshot(_reviews[id]!),
+        },
       );
       widget.onApprovalChanged?.call();
       await _loadReviewStatuses();
@@ -6976,6 +7308,13 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('$approved student evaluations approved.')),
         );
+      }
+    } on EvaluationChangedException catch (error) {
+      if (mounted &&
+          await _reviewChanges(context, error, action: "approving") &&
+          mounted) {
+        _updated = error.studentIds;
+        await _loadReviewStatuses();
       }
     } on AssessmentApiException catch (error) {
       if (mounted) {
@@ -7005,17 +7344,8 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
     return 'Not ready';
   }
 
-  Map<String, dynamic>? get _nextStudentForComment {
-    for (final student in widget.students) {
-      final id = student['id'].toString();
-      final comment = _reviews[id]?['comment']?.toString().trim();
-      if (comment?.isNotEmpty != true ||
-          _reviewStatuses[id] == 'CHANGES_REQUESTED') {
-        return student;
-      }
-    }
-    return null;
-  }
+  bool get _studentCommentsPage =>
+      !widget.canReviewLeadership && !widget.canRequestCorrections;
 
   Widget _workflowOverview() {
     final ratingsComplete = _pendingTeacherEvaluations == 0;
@@ -7044,6 +7374,7 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
                 status:
                     '$_commentsCompleted of ${widget.students.length} completed',
                 complete: commentsComplete,
+                active: _studentCommentsPage,
               ),
               _workflowStage(
                 number: 3,
@@ -7102,40 +7433,67 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
     required String title,
     required String status,
     required bool complete,
-  }) => Row(
-    children: [
-      CircleAvatar(
-        radius: 18,
-        backgroundColor: complete
-            ? const Color(0xFF087B69)
-            : const Color(0xFFE2E8F0),
-        child: complete
-            ? const Icon(Icons.check, color: Colors.white, size: 19)
-            : Text(
-                '$number',
-                style: const TextStyle(fontWeight: FontWeight.w800),
-              ),
-      ),
-      const SizedBox(width: 10),
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-            Text(
-              status,
+    bool active = false,
+  }) {
+    const teal = Color(0xFF006C62);
+    final color = active || complete ? teal : Colors.blueGrey;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: active
+          ? BoxDecoration(
+              color: const Color(0xFFE5F5F1),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFA8D9D0)),
+            )
+          : null,
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 18,
+            backgroundColor: active || complete
+                ? teal
+                : const Color(0xFFE2E8F0),
+            child: complete && !active
+                ? const Icon(Icons.check, color: Colors.white, size: 19)
+                : Text(
+                    '$number',
+                    style: TextStyle(
+                      color: active ? Colors.white : Colors.blueGrey,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: active ? teal : null,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(status, style: TextStyle(color: color, fontSize: 12)),
+              ],
+            ),
+          ),
+          if (active && MediaQuery.sizeOf(context).width >= 480)
+            const Text(
+              'Current step',
               style: TextStyle(
-                color: complete ? const Color(0xFF087B69) : Colors.blueGrey,
+                color: teal,
+                fontWeight: FontWeight.w600,
                 fontSize: 12,
               ),
             ),
-          ],
-        ),
+        ],
       ),
-    ],
-  );
+    );
+  }
 
-  Widget _nextActionCard() {
+  Widget? _nextActionCard() {
     if (widget.canReviewLeadership) {
       final eligible = _reviewStatuses.values.where(_leadershipEligible).length;
       return _actionBanner(
@@ -7160,23 +7518,7 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
             'Waiting for $_pendingTeacherEvaluations teacher evaluation${_pendingTeacherEvaluations == 1 ? '' : 's'} before student comments can be finalized.',
       );
     }
-    final nextStudent = _nextStudentForComment;
-    if (nextStudent != null) {
-      return _actionBanner(
-        title: 'Next action',
-        detail:
-            'Ratings are complete. Add a final class-teacher comment for each student.',
-        action: FilledButton.icon(
-          onPressed: _busy ? null : () => _openStudent(nextStudent),
-          icon: const Icon(Icons.arrow_forward),
-          label: Text(
-            _commentsCompleted == 0
-                ? 'Continue to student comments'
-                : 'Continue student comments',
-          ),
-        ),
-      );
-    }
+    if (_commentsCompleted < widget.students.length) return null;
     if (_commentsSent < widget.students.length) {
       return _actionBanner(
         title: 'Student comments complete',
@@ -7194,7 +7536,6 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
     required String title,
     required String detail,
     bool warning = false,
-    Widget? action,
   }) => Container(
     width: double.infinity,
     padding: const EdgeInsets.all(18),
@@ -7228,7 +7569,6 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
             ],
           ),
         ),
-        if (action != null) action,
       ],
     ),
   );
@@ -7309,7 +7649,7 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
               ),
         title: Text(title),
         centerTitle: true,
-        actions: compact
+        actions: compact || _studentCommentsPage
             ? null
             : [
                 Padding(
@@ -7334,99 +7674,139 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
               constraints: const BoxConstraints(maxWidth: 1180),
               child: Column(
                 children: [
-                  _workflowOverview(),
-                  const SizedBox(height: 14),
-                  _nextActionCard(),
-                  const SizedBox(height: 18),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF163B3A), Color(0xFF2F9487)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Wrap(
-                      spacing: 24,
-                      runSpacing: 18,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 650),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                  if (_studentCommentsPage) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.className,
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 6,
                             children: [
-                              Text(
-                                widget.className,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                widget.canReviewLeadership
-                                    ? 'Review the submitted ratings and class-teacher comment for each student.'
-                                    : widget.canRequestCorrections
-                                    ? 'Review approved ratings and comments, or request an audited correction when a generated report must be updated.'
-                                    : 'Add and save one final report-card comment for each student.',
-                                style: const TextStyle(
-                                  color: Color(0xFFDDF4F0),
-                                  height: 1.35,
-                                ),
-                              ),
-                              if (widget.teacherName.trim().isNotEmpty) ...[
-                                const SizedBox(height: 10),
+                              if (widget.teacherName.trim().isNotEmpty)
                                 Text(
                                   'Class teacher: ${widget.teacherName}',
                                   style: const TextStyle(
-                                    color: Colors.white,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              ],
+                              Text(
+                                '${widget.students.length} ${widget.students.length == 1 ? 'student' : 'students'}',
+                                style: const TextStyle(color: Colors.blueGrey),
+                              ),
                             ],
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                  ],
+                  _workflowOverview(),
+                  if (_nextActionCard() case final banner?) ...[
+                    const SizedBox(height: 14),
+                    banner,
+                  ],
+                  if (!_studentCommentsPage) ...[
+                    const SizedBox(height: 18),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF163B3A), Color(0xFF2F9487)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
                         ),
-                        Container(
-                          constraints: const BoxConstraints(minWidth: 150),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 14,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Wrap(
+                        spacing: 24,
+                        runSpacing: 18,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 650),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.className,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  widget.canReviewLeadership
+                                      ? 'Review the submitted ratings and class-teacher comment for each student.'
+                                      : widget.canRequestCorrections
+                                      ? 'Review approved ratings and comments, or request an audited correction when a generated report must be updated.'
+                                      : 'Add and save one final report-card comment for each student.',
+                                  style: const TextStyle(
+                                    color: Color(0xFFDDF4F0),
+                                    height: 1.35,
+                                  ),
+                                ),
+                                if (widget.teacherName.trim().isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    'Class teacher: ${widget.teacherName}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${widget.students.length}',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.w800,
+                          Container(
+                            constraints: const BoxConstraints(minWidth: 150),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 14,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.22),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${widget.students.length}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 28,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
-                              ),
-                              const Text(
-                                'Students',
-                                style: TextStyle(color: Color(0xFFDDF4F0)),
-                              ),
-                            ],
+                                const Text(
+                                  'Students',
+                                  style: TextStyle(color: Color(0xFFDDF4F0)),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 18),
                   Container(
                     decoration: BoxDecoration(
@@ -7436,12 +7816,18 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Padding(
                           padding: const EdgeInsets.all(16),
-                          child: Row(
+                          child: Wrap(
+                            spacing: 16,
+                            runSpacing: 12,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Expanded(
+                              SizedBox(
+                                width: compact ? double.infinity : 440,
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
@@ -7470,9 +7856,8 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 16),
                               SizedBox(
-                                width: 290,
+                                width: compact ? double.infinity : 290,
                                 child: TextField(
                                   controller: _search,
                                   onChanged: (_) => setState(() {}),
@@ -7590,6 +7975,8 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
                 ],
               ),
             ),
+            if (_updated.contains(studentId))
+              const Text('Updated', style: TextStyle(color: Color(0xFFB45309))),
             _reviewStatusBadge(status),
             const SizedBox(width: 10),
             TextButton.icon(
@@ -7704,7 +8091,7 @@ class _StudentFinalReview extends StatefulWidget {
   final Map<String, dynamic>? initialReview;
   final ({int current, int total, int saved})? commentProgress;
   final bool canSubmitClass;
-  final Future<void> Function(String comment, String status, bool submit)
+  final Future<void> Function(Map<String, dynamic> snapshot, bool submit)
   onCommentSaved;
   final VoidCallback? onApprovalChanged;
 
@@ -7725,6 +8112,8 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
 
   final _comment = TextEditingController();
   String _originalComment = '';
+  late Map<String, dynamic> _snapshot;
+  String? _draftBeforeRefresh;
   final _final = <String, String>{};
   final _originalFinal = <String, String>{};
   List<Map<String, dynamic>> _audit = const [];
@@ -7733,7 +8122,6 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
   bool _busy = false;
   bool _suggestionLoading = false;
   String? _suggestion;
-  String? _appliedSuggestion;
   String? _suggestionMessage;
   int _suggestionVariant = 0;
   int _suggestionRequest = 0;
@@ -7803,8 +8191,14 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
         _originalFinal
           ..clear()
           ..addAll(finalRatings);
+        _snapshot = _reviewSnapshot(data);
         _originalComment = officialComment;
         _comment.text = officialComment;
+        _suggestionRequest++;
+        _suggestionVariant = 0;
+        _suggestionLoading = false;
+        _suggestion = null;
+        _suggestionMessage = null;
         _status = data['status']?.toString() ?? 'PENDING';
         _reportSourceLocked = data['reportSourceLocked'] == true;
         _leadershipReviewer = data['leadershipReviewer']?.toString();
@@ -7825,9 +8219,6 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
             .toList();
         _loading = false;
       });
-      if (!widget.canReviewLeadership && !_reportSourceLocked) {
-        await _loadSuggestion(resetVariant: true);
-      }
     } on AssessmentApiException catch (error) {
       if (!mounted) return;
       setState(() => _loading = false);
@@ -7837,8 +8228,7 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
     }
   }
 
-  Future<void> _loadSuggestion({bool resetVariant = false}) async {
-    if (resetVariant) _suggestionVariant = 0;
+  Future<void> _generateComment() async {
     final request = ++_suggestionRequest;
     setState(() {
       _suggestionLoading = true;
@@ -7857,7 +8247,7 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
         _suggestionLoading = false;
         if (data['available'] == true) {
           _suggestion = data['suggestion']?.toString();
-          _suggestionMessage = null;
+          _suggestionVariant++;
         } else {
           _suggestion = null;
           _suggestionMessage =
@@ -7875,22 +8265,28 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
     }
   }
 
-  void _tryAnotherSuggestion() {
-    if (_appliedSuggestion != null && _comment.text == _appliedSuggestion) {
-      _comment.clear();
-    }
-    _appliedSuggestion = null;
-    _suggestionVariant += 1;
-    _loadSuggestion();
-  }
-
   void _useSuggestion() {
     final suggestion = _suggestion;
     if (suggestion == null) return;
     setState(() {
       _comment.text = suggestion;
-      _appliedSuggestion = suggestion;
     });
+  }
+
+  Future<void> _refreshChangedReview(
+    EvaluationChangedException error, {
+    required String action,
+  }) async {
+    if (!mounted ||
+        !await _reviewChanges(context, error, action: action) ||
+        !mounted) {
+      return;
+    }
+    final draft = _comment.text;
+    await _load();
+    if (mounted && !widget.canReviewLeadership && draft != _comment.text) {
+      setState(() => _draftBeforeRefresh = draft);
+    }
   }
 
   Future<void> _saveCommentAndContinue({bool submit = false}) async {
@@ -7911,15 +8307,25 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
           schoolId: widget.schoolId,
           termId: widget.termId,
           comment: comment,
+          expectedReviews: {widget.student['id'].toString(): _snapshot},
         );
         if (!mounted) return;
         setState(() {
           _originalComment = comment;
+          _draftBeforeRefresh = null;
           if (_status != 'SUBMITTED') _status = 'COMMENTS_IN_PROGRESS';
+          _snapshot = {
+            ..._snapshot,
+            'comment': comment,
+            'status': _status,
+            'finalRatings': _calculated,
+          };
         });
       }
       if (!mounted) return;
-      await widget.onCommentSaved(comment, _status, submit);
+      await widget.onCommentSaved(_snapshot, submit);
+    } on EvaluationChangedException catch (error) {
+      await _refreshChangedReview(error, action: 'saving');
     } on AssessmentApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -7970,9 +8376,12 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
       await widget.api.startTermEvaluationLeadershipReview(
         studentId: widget.student['id'],
         schoolId: widget.schoolId,
+        expectedReviews: {widget.student['id'].toString(): _snapshot},
         termId: widget.termId,
       );
       await _load();
+    } on EvaluationChangedException catch (error) {
+      await _refreshChangedReview(error, action: 'approving');
     } on AssessmentApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -7990,6 +8399,7 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
       await widget.api.approveTermEvaluationLeadershipReview(
         studentId: widget.student['id'],
         schoolId: widget.schoolId,
+        expectedReviews: {widget.student['id'].toString(): _snapshot},
         termId: widget.termId,
       );
       widget.onApprovalChanged?.call();
@@ -8001,6 +8411,8 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
           ),
         );
       }
+    } on EvaluationChangedException catch (error) {
+      await _refreshChangedReview(error, action: 'approving');
     } on AssessmentApiException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -8154,7 +8566,7 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'The official report remains unchanged until the selected approver approves this request, regenerates the report, reviews it, and publishes it.',
+                    'This report has already been generated. The selected approver must approve your changes and regenerate the report. If the report was published, they must publish the updated version.',
                   ),
                   const SizedBox(height: 16),
                   changeEditor,
@@ -8662,7 +9074,6 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
         ..clear()
         ..addAll(_originalFinal);
       _comment.text = _originalComment;
-      _appliedSuggestion = null;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Proposed changes were reset.')),
@@ -9007,7 +9418,9 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                 ),
               ),
               const SizedBox(height: 12),
-              if (!widget.canReviewLeadership && !_reportSourceLocked)
+              if (!widget.canReviewLeadership &&
+                  !_reportSourceLocked &&
+                  !lockedForReview)
                 Card(
                   color: Theme.of(
                     context,
@@ -9017,74 +9430,51 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.auto_awesome_outlined,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                            const SizedBox(width: 8),
-                            const Expanded(
-                              child: Text(
-                                'Suggested class-teacher comment',
-                                style: TextStyle(fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                            if (_suggestionLoading)
-                              const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                          ],
+                        FilledButton.tonalIcon(
+                          onPressed:
+                              lockedForReview || _busy || _suggestionLoading
+                              ? null
+                              : _generateComment,
+                          icon: _suggestionLoading
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.auto_awesome_outlined),
+                          label: const Text('Auto-generate new comment'),
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          _suggestion ??
-                              _suggestionMessage ??
-                              'Preparing a suggestion from the consolidated evaluation…',
-                          key: const ValueKey('evaluation-comment-suggestion'),
-                        ),
-                        if (_suggestion != null) ...[
+                        if (_suggestionLoading ||
+                            _suggestion != null ||
+                            _suggestionMessage != null) ...[
                           const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FilledButton.tonalIcon(
-                                key: const ValueKey(
-                                  'use-evaluation-suggestion',
-                                ),
-                                onPressed:
-                                    lockedForReview || _reportSourceLocked
-                                    ? null
-                                    : _useSuggestion,
-                                icon: const Icon(Icons.check),
-                                label: const Text('Use suggestion'),
-                              ),
-                              TextButton.icon(
-                                key: const ValueKey(
-                                  'try-another-evaluation-suggestion',
-                                ),
-                                onPressed:
-                                    lockedForReview ||
-                                        _reportSourceLocked ||
-                                        _suggestionLoading
-                                    ? null
-                                    : _tryAnotherSuggestion,
-                                icon: const Icon(Icons.refresh),
-                                label: const Text('Try another'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
                           Text(
-                            lockedForReview
-                                ? 'This suggestion is informational while leadership review is in progress.'
-                                : 'Review and edit the wording before submitting. The suggestion is never saved automatically.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                            _suggestionLoading
+                                ? 'Generating comment…'
+                                : _suggestion ?? _suggestionMessage ?? '',
+                            key: const ValueKey(
+                              'evaluation-comment-suggestion',
+                            ),
+                          ),
+                        ],
+                        if (_suggestion != null && !_suggestionLoading) ...[
+                          const SizedBox(height: 12),
+                          TextButton.icon(
+                            key: const ValueKey('use-evaluation-suggestion'),
+                            onPressed: lockedForReview || _busy
+                                ? null
+                                : _useSuggestion,
+                            icon: const Icon(Icons.check),
+                            label: const Text('Use this comment'),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Review and edit before saving',
+                            style: TextStyle(
+                              color: Color(0xFF475569),
+                              fontSize: 13,
+                            ),
                           ),
                         ],
                       ],
@@ -9092,10 +9482,40 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                   ),
                 ),
               if (!widget.canReviewLeadership) const SizedBox(height: 12),
+              if (_draftBeforeRefresh != null)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Your draft before refresh',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        SelectableText(_draftBeforeRefresh!),
+                        if (!lockedForReview && !_reportSourceLocked)
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _comment.text = _draftBeforeRefresh!;
+                              _draftBeforeRefresh = null;
+                            }),
+                            child: const Text('Use my draft'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (_draftBeforeRefresh != null)
+                const Text(
+                  'Latest saved comment',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
               TextField(
                 key: const ValueKey('evaluation-final-comment'),
                 controller: _comment,
                 readOnly:
+                    _busy ||
                     widget.canReviewLeadership ||
                     ((lockedForReview || _reportSourceLocked) &&
                         !canDraftRatingCorrection),
@@ -9188,7 +9608,7 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
                             Expanded(
                               child: Text(
                                 _reportSourceLocked
-                                    ? 'A generated report uses these approved ratings and this comment. Corrections require leadership approval.'
+                                    ? 'Edit the comment above and submit it for approval. The approver must regenerate the report after approving your changes.'
                                     : 'Leadership review has started. The evaluation is locked until it is approved or returned for changes.',
                               ),
                             ),

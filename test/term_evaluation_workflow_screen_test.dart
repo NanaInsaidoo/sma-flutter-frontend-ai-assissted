@@ -37,6 +37,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  http.Response changed(String studentId) => http.Response(
+    jsonEncode({
+      'message': 'Records changed',
+      'changedStudentIds': [studentId],
+    }),
+    409,
+  );
+
   testWidgets(
     'teacher must answer every criterion for every student before submitting',
     (tester) async {
@@ -108,7 +116,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Start ratings'));
+      expect(find.text('Start ratings'), findsOneWidget);
+      await tester.tap(find.text('Unassigned class'));
       await tester.pumpAndSettle();
 
       expect(
@@ -221,6 +230,10 @@ void main() {
         accessToken: 'token',
         client: MockClient((request) async {
           requests.add(request);
+          if (request.method == 'PUT' && ratings['HOMEWORK_HABITS'] == 'Good') {
+            ratings['HOMEWORK_HABITS'] = 'Satisfactory';
+            return changed('STU-1');
+          }
           if (request.method == 'PUT' || request.method == 'DELETE') {
             return http.Response('', 204);
           }
@@ -286,7 +299,26 @@ void main() {
       await tester.tap(find.text('Save update'));
       await tester.pumpAndSettle();
 
-      expect(requests.any((request) => request.method == 'PUT'), isTrue);
+      expect(find.text('Ratings changed for 1 student.'), findsOneWidget);
+      await tester.tap(find.text('Refresh and review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Latest rating: Satisfactory'), findsOneWidget);
+      await tester.tap(find.text('Keep my rating: Excellent'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply choices'));
+      await tester.pumpAndSettle();
+      expect(
+        requests.where((request) => request.method == 'PUT'),
+        hasLength(1),
+      );
+      await tester.tap(find.text('Save update'));
+      await tester.pumpAndSettle();
+      final save = requests.lastWhere((request) => request.method == 'PUT');
+      expect(
+        jsonDecode(save.body)['expectedRatings']['STU-1']['HOMEWORK_HABITS'],
+        'Satisfactory',
+      );
+      expect(save.body, contains('"rating":"Excellent"'));
       expect(find.text('Edit ratings'), findsOneWidget);
 
       await tester.tap(find.text('Edit ratings'));
@@ -338,6 +370,10 @@ void main() {
           );
         }
         if (request.method == 'PUT' && request.url.path.endsWith('/comment')) {
+          if (studentId == 'STU-1' && comments.isEmpty) {
+            comments[studentId] = 'A newer comment from another session.';
+            return changed(studentId);
+          }
           saveCommentRequest = request;
           comments[studentId] =
               (jsonDecode(request.body) as Map<String, dynamic>)['comment']
@@ -409,8 +445,12 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('teacher-stage-comments')));
     await tester.pumpAndSettle();
     expect(find.byTooltip('More actions'), findsNothing);
-    await tester.tap(find.text('Add comments'));
+    expect(find.text('Add comments'), findsOneWidget);
+    await tester.tap(find.text('Unassigned class'));
     await tester.pumpAndSettle();
+    expect(find.text('Current step'), findsOneWidget);
+    expect(find.text('Class teacher: Adwoa Teacher'), findsOneWidget);
+    expect(find.text('Continue to student comments'), findsNothing);
     await tester.tap(find.text('Ama Mensah'));
     await tester.pumpAndSettle();
 
@@ -426,24 +466,27 @@ void main() {
     expect(find.text('Calculated: Good'), findsNWidgets(6));
     expect(find.byType(DropdownButtonFormField<String>), findsNothing);
     expect(find.textContaining('override'), findsNothing);
-    expect(find.text('Suggested class-teacher comment'), findsOneWidget);
+    final generateComment = find.text('Auto-generate new comment');
+    expect(generateComment, findsOneWidget);
+    expect(find.text('Use this comment'), findsNothing);
     await tester.drag(find.byType(ListView).last, const Offset(0, -1200));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('use-evaluation-suggestion')));
+    await tester.tap(generateComment);
+    await tester.pumpAndSettle();
+    expect(find.text('Review and edit before saving'), findsOneWidget);
+    await tester.tap(find.text('Use this comment'));
     await tester.pump();
     TextField commentField() => tester.widget<TextField>(
       find.byKey(const ValueKey('evaluation-final-comment')),
     );
     expect(commentField().controller!.text, contains('Ama has worked well'));
 
-    await tester.tap(
-      find.byKey(const ValueKey('try-another-evaluation-suggestion')),
-    );
+    await tester.tap(generateComment);
     await tester.pumpAndSettle();
-    expect(commentField().controller!.text, isEmpty);
+    expect(commentField().controller!.text, contains('Ama has worked well'));
     expect(find.textContaining('Ama has made steady progress'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('use-evaluation-suggestion')));
+    await tester.tap(find.text('Use this comment'));
     await tester.pump();
     expect(
       commentField().controller!.text,
@@ -456,7 +499,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(saveCommentRequest, isNull);
+    await tester.tap(find.text('Refresh and review'));
+    await tester.pumpAndSettle();
+    expect(
+      commentField().controller!.text,
+      'A newer comment from another session.',
+    );
+    expect(find.text('Your draft before refresh'), findsOneWidget);
+    await tester.ensureVisible(find.text('Use my draft'));
+    await tester.tap(find.text('Use my draft'));
+    await tester.pumpAndSettle();
+    expect(saveCommentRequest, isNull);
+    await tester.tap(
+      find.byKey(const ValueKey('save-student-comment')).hitTestable().last,
+    );
+    await tester.pumpAndSettle();
     expect(saveCommentRequest, isNotNull);
+    expect(
+      jsonDecode(
+        saveCommentRequest!.body,
+      )['expectedReviews']['STU-1']['comment'],
+      'A newer comment from another session.',
+    );
     expect(saveCommentRequest!.body, contains('Ama has made steady progress.'));
     expect(find.text('Student 2 of 2'), findsOneWidget);
     expect(find.text('1 of 2 comments saved'), findsOneWidget);
@@ -749,7 +814,10 @@ void main() {
         find.byKey(const ValueKey('evaluation-correction-approver')),
       );
       await tester.pumpAndSettle();
-      final approver = find.widgetWithText(RadioListTile<String>, 'Adjoa Mensah');
+      final approver = find.widgetWithText(
+        RadioListTile<String>,
+        'Adjoa Mensah',
+      );
       await tester.ensureVisible(approver);
       await tester.tap(approver);
       await tester.enterText(
@@ -1172,6 +1240,78 @@ void main() {
       expect(find.text('Report readiness'), findsNothing);
     },
   );
+
+  testWidgets('only the teacher’s own open class card starts ratings', (
+    tester,
+  ) async {
+    await useWideScreen(tester);
+    var opened = 0;
+    final api = AssessmentApiClient(
+      accessToken: 'token',
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/assignments/42')) {
+          opened++;
+          return http.Response(
+            jsonEncode({
+              'id': 42,
+              'staffName': 'Adwoa Teacher',
+              'assignmentType': 'CLASS_TEACHER',
+              'status': 'NOT_STARTED',
+              'students': [
+                {'id': 'STU-1', 'name': 'Ama Mensah'},
+              ],
+              'ratings': {},
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'released': true,
+            'assignments': [
+              for (final (id, name) in [
+                (42, 'Adwoa Teacher'),
+                (43, 'Kojo Teacher'),
+              ])
+                {
+                  'id': id,
+                  'staffName': name,
+                  'streamId': 10,
+                  'streamName': 'Basic 4 - Section 1',
+                  'assignmentType': 'CLASS_TEACHER',
+                  'status': 'NOT_STARTED',
+                  'studentCount': 1,
+                  'completionPercent': 0,
+                },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TermEvaluationWorkflowScreen(
+          api: api,
+          schoolId: 'SCHOOL-1',
+          viewerName: 'Adwoa Teacher',
+          viewerRole: 'CLASS_TEACHER',
+          setup: setup,
+          initialStreamId: 10,
+          initialStreamName: 'Basic 4 - Section 1',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Start'), findsOneWidget);
+    await tester.tap(find.textContaining('Kojo Teacher'));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+    await tester.tap(find.textContaining('Adwoa Teacher'));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(find.text('Ama Mensah'), findsOneWidget);
+  });
 
   testWidgets(
     'class progress names the actions for saved ratings and comments',
@@ -1710,7 +1850,10 @@ void main() {
         find.byKey(const ValueKey('evaluation-correction-approver')),
       );
       await tester.pumpAndSettle();
-      final approver = find.widgetWithText(RadioListTile<String>, 'Adjoa Mensah');
+      final approver = find.widgetWithText(
+        RadioListTile<String>,
+        'Adjoa Mensah',
+      );
       await tester.ensureVisible(approver);
       await tester.tap(approver);
       await tester.enterText(
@@ -2098,6 +2241,7 @@ void main() {
       http.Request? batchApprovalRequest;
       http.Request? undoApprovalRequest;
       var batchApproved = false;
+      var newerComment = false;
       var inboxRefreshes = 0;
       final undoneApprovals = <String>{};
       final ratings = {
@@ -2119,6 +2263,10 @@ void main() {
         client: MockClient((request) async {
           if (request.method == 'POST' &&
               request.url.path.endsWith('/approve-batch')) {
+            if (!newerComment) {
+              newerComment = true;
+              return changed('STU-2');
+            }
             batchApprovalRequest = request;
             batchApproved = true;
             return http.Response(
@@ -2153,7 +2301,9 @@ void main() {
               jsonEncode({
                 'calculated': ratings,
                 'finalRatings': ratings,
-                'comment': studentId == 'STU-2'
+                'comment': studentId == 'STU-2' && newerComment
+                    ? 'Updated teacher comment.'
+                    : studentId == 'STU-2'
                     ? 'Selina is attentive, curious and increasingly confident when participating in group activities. She listens carefully to instructions and contributes thoughtful ideas during lessons.'
                     : 'A clear class-teacher comment.',
                 'status': status,
@@ -2242,6 +2392,32 @@ void main() {
       await tester.tap(find.text('Approve').hitTestable().last);
       await tester.pumpAndSettle();
 
+      expect(
+        find.text('Comments or ratings changed for 1 student.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Refresh and review the latest updates before approving.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Refresh and review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Updated teacher comment.'), findsOneWidget);
+      expect(find.text('Updated'), findsOneWidget);
+      expect(find.text('Approve selected (2)'), findsOneWidget);
+      expect(batchApproved, isFalse);
+      await tester.tap(
+        find.byKey(const ValueKey('approve-selected-class-results')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(
+        jsonDecode(
+          batchApprovalRequest!.body,
+        )['expectedReviews']['STU-2']['comment'],
+        'Updated teacher comment.',
+      );
       expect(batchApprovalRequest, isNotNull);
       expect(inboxRefreshes, 1);
       expect(batchApprovalRequest!.body, contains('STU-2'));
@@ -2314,7 +2490,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Not released'), findsOneWidget);
+    final releaseExplanation = find.text(
+      'You can enter ratings and comments once your school admin or head teacher releases evaluations.',
+    );
+    expect(find.text('Not yet released'), findsOneWidget);
+    expect(releaseExplanation, findsOneWidget);
     expect(find.byKey(const ValueKey('release-evaluations')), findsOneWidget);
     expect(find.text('Refresh'), findsNothing);
 
@@ -2327,6 +2507,7 @@ void main() {
     expect(releaseRequest, isNotNull);
     expect(releaseRequest!.url.queryParameters['termId'], '7');
     expect(find.text('Released'), findsOneWidget);
+    expect(releaseExplanation, findsNothing);
     expect(find.byKey(const ValueKey('release-evaluations')), findsNothing);
     expect(find.byKey(const ValueKey('lock-evaluations')), findsNothing);
   });

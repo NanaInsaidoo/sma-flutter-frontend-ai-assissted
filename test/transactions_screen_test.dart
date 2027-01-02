@@ -21,6 +21,32 @@ void main() {
         accessToken: 'test',
         client: MockClient((request) async {
           final path = request.url.path;
+          if (path.endsWith('/register/history')) {
+            expect(request.url.queryParameters, {
+              'from': '2026-12-25',
+              'to': '2026-12-25',
+            });
+            return http.Response(
+              jsonEncode({
+                'data': {
+                  'movements': [],
+                  'entries': [
+                    {
+                      'key': 'FEE:1',
+                      'type': 'RECEIPT',
+                      'date': '2026-12-25',
+                      'description': 'School fees',
+                      'reference': 'RC-1',
+                      'amount': 100,
+                      'available': 0,
+                    },
+                  ],
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
           if (request.method == 'POST') {
             requests.add(path);
             final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -151,6 +177,21 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Future<void> selectDate(String field, String date) async {
+        await tester.tap(find.widgetWithText(InkWell, field));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Switch to input'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(DatePickerDialog),
+            matching: find.byType(TextField),
+          ),
+          date,
+        );
+        await tap('OK');
+      }
+
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -160,6 +201,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Transaction register'), findsOneWidget);
+      await tap('All dates');
+      await selectDate('From', '12/25/2026');
+      await selectDate('To', '12/24/2026');
+      expect(
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Apply')).onPressed,
+        isNull,
+      );
+      await selectDate('To', '12/25/2026');
+      await tap('Apply');
+      expect(find.text('RC-7'), findsNothing);
+      expect(find.text('RC-1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Clear dates'));
+      await tester.pumpAndSettle();
+      expect(find.text('RC-7'), findsOneWidget);
+      expect(find.text('RC-1'), findsNothing);
       expect(find.text('Request deposit'), findsNothing);
       await tap('Receipts');
       expect(find.text('Request deposit'), findsOneWidget);
@@ -182,19 +238,13 @@ void main() {
       await tap('Bank · Operating · •••• 1842 · ACC-11');
       await tester.tap(find.text('All dates').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Switch to input'));
-      await tester.pumpAndSettle();
-      final dates = find.descendant(
-        of: find.byType(DateRangePickerDialog),
-        matching: find.byType(TextField),
-      );
-      await tester.enterText(dates.first, '12/24/2026');
-      await tester.enterText(dates.last, '01/09/2027');
-      await tap('OK');
+      await selectDate('From', '12/24/2026');
+      await selectDate('To', '01/09/2027');
+      await tap('Apply');
       for (final width in [1400.0, 900.0, 390.0]) {
         tester.view.physicalSize = Size(width, 1100);
         await tester.pumpAndSettle();
-        expect(find.text('2026-12-24 – 2027-01-09'), findsOneWidget);
+        expect(find.text('2026-12-24 to 2027-01-09'), findsOneWidget);
         expect(find.text('Select all 2 matching collections'), findsOneWidget);
       }
       tester.view.physicalSize = const Size(1400, 1100);

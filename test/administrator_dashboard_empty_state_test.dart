@@ -516,6 +516,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TermReviewScreen), findsOneWidget);
       expect(find.text('Final Reports'), findsNothing);
+      if (role == 'HEADMASTER') {
+        await tester.tap(find.text('Finance & Operations'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Finance reconciliation'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<BursarTermClosingScreen>(
+          find.byType(BursarTermClosingScreen),
+        ).management, isTrue);
+      }
     }
   });
 
@@ -538,6 +547,9 @@ void main() {
       if (path.endsWith('/bursar-term-closures/school/SCH-001')) {
         return http.Response('{"termId":1,"status":"NOT_STARTED"}', 200);
       }
+      if (path.endsWith('/schools/SCH-001/finance/register')) {
+        return http.Response('{"data":{"accounts":[]}}', 200);
+      }
       return http.Response('', 404);
     });
     addTearDown(client.close);
@@ -558,12 +570,27 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final teacherReview = find.descendant(
-        of: find.byKey(const ValueKey('sidebar-section-academics')),
-        matching: find.text('Term Review'),
-      );
+      final teacherReview = find.text('Term Review');
       expect(teacherReview, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('sidebar-section-academics')),
+          matching: teacherReview,
+        ),
+        findsNothing,
+      );
+      expect(
+        tester.getCenter(teacherReview).dy,
+        greaterThan(tester.getCenter(find.text('Finance & Operations')).dy),
+      );
+      expect(
+        tester.getCenter(teacherReview).dy,
+        lessThan(tester.getCenter(find.text('Insights & Oversight')).dy),
+      );
       expect(find.text('Term Closure'), findsNothing);
+      await tester.tap(find.text('Academics'));
+      await tester.pumpAndSettle();
+      expect(teacherReview, findsOneWidget);
       await tester.tap(teacherReview);
       await tester.pumpAndSettle();
       expect(find.byType(TeacherTermClosingScreen), findsOneWidget);
@@ -573,13 +600,24 @@ void main() {
       await tester.tap(find.text('Bursar').last);
       await tester.pumpAndSettle();
       expect(find.text('Academics'), findsNothing);
+      expect(teacherReview, findsNothing);
       expect(find.text('Term Closure'), findsNothing);
 
       await tester.tap(find.text('Finance & Operations'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Bank reconciliation'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(EditableText).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Add new account'), findsOneWidget);
+      await tester.tap(find.text('Add new account'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Concerns or irregularities (optional)'), findsOneWidget);
       final financeClosure = find.descendant(
         of: find.byKey(const ValueKey('sidebar-section-finance')),
-        matching: find.text('Finance term closure'),
+        matching: find.text('Finance reconciliation'),
       );
       expect(financeClosure, findsOneWidget);
       await tester.tap(financeClosure);
@@ -773,6 +811,7 @@ void main() {
       expect(find.text('Classes'), findsOneWidget);
       expect(find.text('Assessments'), findsNothing);
       expect(find.text('Evaluations & Comments'), findsNothing);
+      expect(find.text('Term Review'), findsOneWidget);
       expect(find.text('No active classes assigned'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -803,6 +842,7 @@ void main() {
 
       expect(find.text('Class attendance'), findsOneWidget);
       expect(find.text('View attendance'), findsOneWidget);
+      expect(find.text('Term Review'), findsOneWidget);
       expect(
         find.text('Take attendance when properly authorized'),
         findsOneWidget,

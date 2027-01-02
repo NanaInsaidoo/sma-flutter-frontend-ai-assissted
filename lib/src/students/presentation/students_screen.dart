@@ -14,7 +14,14 @@ import '../../fees/presentation/student_requirement_dialogs.dart';
 import '../../fees/presentation/payment_reversal_dialog.dart';
 import '../../assessments/presentation/report_pdf_download.dart';
 import '../../platform/presentation/document_opener.dart';
+import 'former_students_directory.dart';
+import 'student_attendance_history.dart';
+import 'student_academic_history.dart';
+import '../../incidents/data/incident_api_client.dart';
+import '../../incidents/presentation/incidents_screen.dart';
+import 'student_register.dart';
 import 'student_transfer_dialog.dart';
+import 'student_withdrawal_dialog.dart';
 import 'student_fee_adjustment_sheet.dart';
 import '../../admissions/data/admissions_api_client.dart';
 import '../../admissions/presentation/admissions_screen.dart'
@@ -52,6 +59,7 @@ class StudentsScreen extends StatefulWidget {
     this.admissionsApi,
     this.customSchoolId,
     this.viewerRole,
+    this.incidentApi,
   });
 
   final String term;
@@ -65,6 +73,7 @@ class StudentsScreen extends StatefulWidget {
   final AdmissionsApiClient? admissionsApi;
   final String? customSchoolId;
   final String? viewerRole;
+  final IncidentApiClient? incidentApi;
 
   bool get teacherView {
     final role = viewerRole?.trim().toUpperCase();
@@ -80,10 +89,18 @@ class StudentsScreen extends StatefulWidget {
 
 class _StudentsScreenState extends State<StudentsScreen> {
   late Future<List<EnrolledStudent>> _studentsFuture;
+  StudentRegisterRepository? get _register =>
+      widget.repository is StudentRegisterRepository
+          ? widget.repository as StudentRegisterRepository
+          : null;
+
+  Future<List<EnrolledStudent>> _loadLegacyRegister() =>
+      _register == null ? widget.repository.getEnrolledStudents() : Future.value(const []);
   String _query = '';
   String _selectedClass = _allClasses;
   String _selectedStatus = _allStatuses;
   bool _newThisTermOnly = false;
+  bool _showFormerStudents = false;
   EnrolledStudent? _selectedStudent;
   Future<EnrolledStudent>? _selectedStudentFuture;
   String? _selectedStudentId;
@@ -91,14 +108,14 @@ class _StudentsScreenState extends State<StudentsScreen> {
   @override
   void initState() {
     super.initState();
-    _studentsFuture = widget.repository.getEnrolledStudents();
+    _studentsFuture = _loadLegacyRegister();
     final studentId = widget.initialStudentId?.trim() ?? '';
     if (studentId.isNotEmpty) _openStudent(studentId);
   }
 
   void _retry() {
     setState(() {
-      _studentsFuture = widget.repository.getEnrolledStudents();
+      _studentsFuture = _loadLegacyRegister();
     });
   }
 
@@ -114,7 +131,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     setState(() {
       // Refresh both views from the same confirmed backend state. Without
       // this, the profile changed but the register retained its old class.
-      _studentsFuture = widget.repository.getEnrolledStudents();
+      _studentsFuture = _loadLegacyRegister();
       _selectedStudent = null;
       _selectedStudentId = studentId;
       _selectedStudentFuture = widget.repository.getStudent(studentId);
@@ -127,7 +144,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
   ) async {
     final saved = await widget.onCollectPayment?.call(source, student);
     if (saved == true && mounted) {
-      final refreshed = widget.repository.getEnrolledStudents();
+      final refreshed = _loadLegacyRegister();
       setState(() {
         _studentsFuture = refreshed;
       });
@@ -140,7 +157,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       _selectedStudent = null;
       _selectedStudentId = null;
       _selectedStudentFuture = null;
-      _studentsFuture = widget.repository.getEnrolledStudents();
+      _studentsFuture = _loadLegacyRegister();
     });
   }
 
@@ -191,6 +208,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
           }
           _selectedStudent = snapshot.requireData;
           return StudentProfileView(
+            incidentApi: widget.incidentApi,
             student: snapshot.requireData,
             admissionsApi: widget.admissionsApi,
             customSchoolId: widget.customSchoolId,
@@ -212,6 +230,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
     }
     if (_selectedStudent != null) {
       return StudentProfileView(
+        incidentApi: widget.incidentApi,
         student: _selectedStudent!,
         admissionsApi: widget.admissionsApi,
         customSchoolId: widget.customSchoolId,
@@ -230,6 +249,69 @@ class _StudentsScreenState extends State<StudentsScreen> {
       );
     }
 
+    final registerSelector = canCollectFeesForRole(widget.viewerRole)
+        ? SizedBox(
+            width: 240,
+            child: DropdownButtonFormField<bool>(
+              value: _showFormerStudents,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Student register'),
+              items: const [
+                DropdownMenuItem(value: false, child: Text('Active students')),
+                DropdownMenuItem(value: true, child: Text('Former students')),
+              ],
+              onChanged: (former) {
+                if (former == null || former == _showFormerStudents) return;
+                setState(() {
+                  _showFormerStudents = former;
+                  if (!former) {
+                    _studentsFuture = _loadLegacyRegister();
+                  }
+                });
+              },
+            ),
+          )
+        : null;
+    if (_showFormerStudents && registerSelector != null) {
+      return FormerStudentsDirectory(
+        incidentApi: widget.incidentApi,
+        key: ValueKey(widget.customSchoolId),
+        repository: widget.repository,
+        registerSelector: registerSelector,
+        onCollectPayment: widget.onCollectPayment,
+      );
+    }
+
+    final register = _register;
+    if (register != null) {
+      return StudentRegister(
+        key: ValueKey(widget.customSchoolId),
+        repository: register,
+        registerSelector: registerSelector,
+        autofocus: widget.focusSearchOnLoad,
+        onOpen: _openStudent,
+        onOpenFormer: (id) async {
+          final student = await register.getFormerStudent(id);
+          if (!mounted) return;
+          await showFormerStudentProfile(
+            incidentApi: widget.incidentApi,
+            context: context,
+            student: student,
+            repository: widget.repository,
+            onCollectPayment: widget.onCollectPayment,
+            onReport: student.term.isEmpty ? null : () => loadAndOpenDocument(
+              () => widget.repository.getFinalReport(id),
+              'application/pdf',
+              'Final-report-$id.pdf',
+            ),
+          );
+        },
+        onWithdrawals: !SchoolAdminImpersonationScope.active(context) && canManageWithdrawals(widget.viewerRole) &&
+                widget.admissionsApi != null && widget.customSchoolId != null
+            ? () => showStudentWithdrawal(context, widget.admissionsApi!, widget.customSchoolId!)
+            : null,
+      );
+    }
     return ActiveViewRefresh(
       onRefresh: _refreshRegister,
       // Loading the full register also loads student details and attendance.
@@ -259,8 +341,23 @@ class _StudentsScreenState extends State<StudentsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _StudentsHeader(teacherView: widget.teacherView),
+                    _StudentsHeader(
+                      teacherView: widget.teacherView,
+                      onWithdrawals: !SchoolAdminImpersonationScope.active(context) && canManageWithdrawals(widget.viewerRole) &&
+                              widget.admissionsApi != null && widget.customSchoolId != null
+                          ? () async {
+                              await showStudentWithdrawal(
+                                context, widget.admissionsApi!, widget.customSchoolId!,
+                              );
+                              if (mounted) _retry();
+                            }
+                          : null,
+                    ),
                     const SizedBox(height: 20),
+                    if (registerSelector != null) ...[
+                      registerSelector,
+                      const SizedBox(height: 20),
+                    ],
                     _StudentSummary(
                       students: students,
                       teacherView: widget.teacherView,
@@ -314,7 +411,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
 }
 
 class _StudentsHeader extends StatelessWidget {
-  const _StudentsHeader({required this.teacherView});
+  const _StudentsHeader({required this.teacherView, this.onWithdrawals});
+
+  final VoidCallback? onWithdrawals;
 
   final bool teacherView;
 
@@ -325,13 +424,25 @@ class _StudentsHeader extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            teacherView ? 'My Students' : 'Students',
-            style: const TextStyle(
-              color: AppColors.text,
-              fontSize: 28,
-              fontWeight: FontWeight.w800,
-            ),
+          Wrap(
+            spacing: 16,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                teacherView ? 'My Students' : 'Students',
+                style: const TextStyle(
+                  color: AppColors.text,
+                  fontSize: 28,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (onWithdrawals != null)
+                OutlinedButton.icon(
+                  onPressed: onWithdrawals,
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('Withdrawal requests'),
+                ),
+            ],
           ),
           const SizedBox(height: 6),
           Text(
@@ -1631,6 +1742,8 @@ enum _StudentProfileTab {
   overview,
   medical,
   attendance,
+  incidents,
+  academicHistory,
   fees,
   requirements,
   documents,
@@ -1652,6 +1765,7 @@ class StudentProfileView extends StatefulWidget {
     this.admissionsApi,
     this.customSchoolId,
     this.viewerRole,
+    this.incidentApi,
   });
 
   final EnrolledStudent student;
@@ -1667,6 +1781,7 @@ class StudentProfileView extends StatefulWidget {
   final AdmissionsApiClient? admissionsApi;
   final String? customSchoolId;
   final String? viewerRole;
+  final IncidentApiClient? incidentApi;
 
   bool get teacherView {
     final role = viewerRole?.trim().toUpperCase();
@@ -1900,9 +2015,18 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                   onCollectPayment: widget.onCollectPayment == null
                       ? null
                       : _collectPayment,
-                  onTransfer: readOnly ||
-                          widget.teacherView ||
-                          widget.repository == null
+                  onWithdrawal: !readOnly && canManageWithdrawals(widget.viewerRole) &&
+                          widget.admissionsApi != null && widget.customSchoolId != null
+                      ? () async {
+                          await showStudentWithdrawal(
+                            context, widget.admissionsApi!, widget.customSchoolId!,
+                            studentId: _student.id,
+                          );
+                          if (mounted) await _refreshRecord();
+                        }
+                      : null,
+                  onTransfer: readOnly || _student.status != EnrolledStudentStatus.active ||
+                          widget.teacherView || widget.repository == null
                       ? null
                       : _transfer,
                 ),
@@ -1912,6 +2036,9 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                 ],
                 const SizedBox(height: 16),
                 _ProfileTabs(
+                  showIncidents: widget.incidentApi != null,
+                  showAcademicHistory: widget.repository is StudentAcademicHistoryRepository &&
+                      (widget.repository as StudentAcademicHistoryRepository).canViewAcademicHistory,
                   selected: _tab,
                   teacherView: widget.teacherView,
                   onSelected: (tab) {
@@ -1948,7 +2075,17 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                     api: widget.admissionsApi,
                   ),
                   _StudentProfileTab.attendance => _AttendanceTab(
+                    repository: widget.repository,
                     student: _student,
+                  ),
+                  _StudentProfileTab.academicHistory => StudentAcademicHistory(
+                    key: ValueKey(_student.id),
+                    studentId: _student.id,
+                    repository: widget.repository as StudentAcademicHistoryRepository,
+                  ),
+                  _StudentProfileTab.incidents => StudentIncidentHistory(
+                    api: widget.incidentApi!,
+                    studentId: _student.id,
                   ),
                   _StudentProfileTab.fees => _FeesTab(
                     student: _student,
@@ -2414,6 +2551,7 @@ class _StudentProfileHeader extends StatelessWidget {
     this.teacherView = false,
     this.onCollectPayment,
     this.onTransfer,
+    this.onWithdrawal,
     this.onEdit,
     this.onOpenHistory,
   });
@@ -2422,6 +2560,7 @@ class _StudentProfileHeader extends StatelessWidget {
   final bool teacherView;
   final VoidCallback? onCollectPayment;
   final VoidCallback? onTransfer;
+  final VoidCallback? onWithdrawal;
   final VoidCallback? onEdit;
   final VoidCallback? onOpenHistory;
 
@@ -2491,6 +2630,13 @@ class _StudentProfileHeader extends StatelessWidget {
                     label: const Text('Change class/grade'),
                   ),
                 ],
+                if (onWithdrawal != null)
+                  OutlinedButton.icon(
+                    onPressed: onWithdrawal,
+                    icon: const Icon(Icons.person_remove_outlined),
+                    label: Text(student.status == EnrolledStudentStatus.active
+                        ? 'Withdraw student' : 'Withdrawal history'),
+                  ),
                 if (onOpenHistory != null)
                   IconButton(
                     tooltip: 'Change history',
@@ -2527,18 +2673,24 @@ class _ProfileTabs extends StatelessWidget {
     required this.selected,
     required this.onSelected,
     this.teacherView = false,
+    required this.showIncidents,
+    required this.showAcademicHistory,
   });
 
   final _StudentProfileTab selected;
   final ValueChanged<_StudentProfileTab> onSelected;
   final bool teacherView;
+  final bool showIncidents;
+  final bool showAcademicHistory;
 
   @override
   Widget build(BuildContext context) {
-    const labels = {
+    final labels = {
       _StudentProfileTab.overview: 'Overview',
       _StudentProfileTab.medical: 'Medical',
       _StudentProfileTab.attendance: 'Attendance',
+      if (showIncidents) _StudentProfileTab.incidents: 'Incidents',
+      if (showAcademicHistory) _StudentProfileTab.academicHistory: 'Academic history',
       _StudentProfileTab.fees: 'Fees',
       _StudentProfileTab.requirements: 'Items & Supplies',
       _StudentProfileTab.documents: 'Documents',
@@ -3276,7 +3428,8 @@ class _VaccinationRow extends StatelessWidget {
 }
 
 class _AttendanceTab extends StatelessWidget {
-  const _AttendanceTab({required this.student});
+  const _AttendanceTab({required this.student, required this.repository});
+  final StudentsRepository? repository;
 
   final EnrolledStudent student;
 
@@ -3318,6 +3471,14 @@ class _AttendanceTab extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 14),
+        if (repository is StudentAttendanceHistoryRepository) ...[
+          StudentAttendanceHistory(
+            key: ValueKey(student.id),
+            studentId: student.id,
+            repository: repository as StudentAttendanceHistoryRepository,
+          ),
+          const SizedBox(height: 14),
+        ],
         _SectionCard(
           title: 'Recent attendance',
           icon: Icons.fact_check_outlined,
@@ -4592,8 +4753,10 @@ class _FinancialLedgerState extends State<_FinancialLedger> {
           status: _reversalStatusLabel(reversal.status),
           amount: reversal.amount.abs(),
           description: [
-            if (reversal.paymentReference.isNotEmpty)
-              'Receipt ${reversal.paymentReference}',
+            if (reversal.receiptNumber.isNotEmpty)
+              'Receipt ${reversal.receiptNumber}'
+            else if (reversal.paymentReference.isNotEmpty)
+              'Payment reference ${reversal.paymentReference}',
             if (reversal.reason.isNotEmpty) reversal.reason,
             if (reversal.requesterName.isNotEmpty)
               'Requested by ${reversal.requesterName}',

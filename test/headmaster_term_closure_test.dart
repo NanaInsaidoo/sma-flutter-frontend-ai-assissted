@@ -1,9 +1,196 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:school_management_app/src/term_review/data/headmaster_term_closure_api_client.dart';
+import 'package:school_management_app/src/term_review/presentation/term_sign_off_action.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:school_management_app/src/term_review/domain/headmaster_term_closure_models.dart';
 import 'package:school_management_app/src/term_review/presentation/headmaster_term_closure_screen.dart';
+import 'package:school_management_app/src/settings/presentation/academic_term_management_screen.dart';
 
 void main() {
+  testWidgets(
+    'next-term date help explains the selected dates without saving',
+    (tester) async {
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.method);
+        final year = {'id': 2, 'name': '2026-2027'};
+        final third = {'id': 3, 'name': 'Third Term', 'termSequence': 3};
+        final data = switch (request.url.path.split('/').last) {
+          'academic-years' => [year],
+          'term-types' => [third],
+          'academic-terms' => [
+            {
+              'id': 1,
+              'academicYear': year,
+              'termType': {'id': 2, 'name': 'Second Term'},
+              'isCurrentTerm': true,
+              'lifecycleStatus': 'CLOSED',
+              'startDate': '2026-12-01',
+              'endDate': '2026-12-30',
+            },
+            {
+              'id': 3,
+              'academicYear': year,
+              'termType': third,
+              'lifecycleStatus': 'PREPARED',
+              'startDate': '2026-12-31',
+              'teachingStartDate': '2026-12-31',
+              'teachingEndDate': '2027-01-16',
+              'endDate': '2027-01-20',
+            },
+          ],
+          _ => throw StateError('Unexpected request'),
+        };
+        return http.Response(jsonEncode(data), 200);
+      });
+      addTearDown(client.close);
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showNextTermSetupEditor(
+                    context: context,
+                    schoolId: 'TEST',
+                    closedTermId: 1,
+                    accessToken: 'test',
+                  ),
+                  child: const Text('Resume setup'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Resume setup'));
+        await tester.pumpAndSettle();
+        expect(find.text('Set up the next term'), findsOneWidget);
+        expect(find.text('Academic work starts'), findsOneWidget);
+        expect(find.text('Academic work ends'), findsOneWidget);
+        await tester.tap(find.text('Date help'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Academic work ends on 16 Jan 2027'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('close the term from 20 Jan 2027'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Got it'));
+        await tester.pumpAndSettle();
+        expect(find.text('20 Jan 2027'), findsOneWidget);
+        expect(requests, everyElement('GET'));
+        expect(tester.takeException(), isNull);
+      }, () => client);
+    },
+  );
+
+  testWidgets('Close term confirms once and shows the recorded sign-off', (
+    tester,
+  ) async {
+    var posts = 0;
+    final client = HeadmasterTermClosureApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/school/TEST/sign-offs/SHOP'));
+        if (request.method == 'POST') {
+          expect(request.url.queryParameters['termId'], '7');
+          posts++;
+        }
+        return http.Response(
+          jsonEncode({
+            'termId': 7,
+            'signed': posts > 0,
+            'canSign': posts == 0,
+            'applicable': true,
+            'detail': posts > 0
+                ? 'Signed off by Nana Boateng'
+                : 'Ready for sign-off',
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 300,
+            child: TermSignOffAction(
+              client: client,
+              schoolId: 'TEST',
+              area: SignOffArea.shop,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close term'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(posts, 0);
+    await tester.tap(find.text('Close term'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close term').last);
+    await tester.pumpAndSettle();
+    expect(posts, 1);
+    expect(find.text('Signed off by Nana Boateng'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('Close term'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a lost sign-off response is verified without another POST', (
+    tester,
+  ) async {
+    var posts = 0;
+    final client = HeadmasterTermClosureApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          posts++;
+          throw http.ClientException('Connection lost');
+        }
+        return http.Response(
+          jsonEncode({
+            'termId': 7,
+            'signed': posts > 0,
+            'canSign': posts == 0,
+            'applicable': true,
+            'detail': posts > 0 ? 'Signed off by Kwame Mensah' : 'Ready',
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TermSignOffAction(
+            client: client,
+            schoolId: 'TEST',
+            area: SignOffArea.pettyCash,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close term'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close term').last);
+    await tester.pumpAndSettle();
+    expect(posts, 1);
+    expect(find.text('Signed off by Kwame Mensah'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets('reviews placements by class and submits the chosen sections', (
     tester,
   ) async {
@@ -69,6 +256,44 @@ void main() {
     expect(repo.submitted, {'S1': 3, 'S2': 2, 'S3': 4});
   });
 
+  testWidgets(
+    'reconciliation boxes reflect records and link to the relevant work',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final repo = _Repo(reconciliations: true);
+      var opened = '';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HeadmasterTermClosureScreen(
+              schoolId: 'TEST',
+              repository: repo,
+              workstreamActions: {
+                'SHOP': () => opened = 'shop',
+                'PETTY_CASH': () => opened = 'petty',
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
+      expect(boxes.map((box) => box.value), [true, false]);
+      expect(boxes.every((box) => box.onChanged == null), isTrue);
+      expect(
+        find.textContaining('Signed off by Nana Boateng on 30 Apr 2027, 16:00'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Shop signed off'));
+      expect(opened, 'shop');
+      await tester.tap(find.text('Petty cash signed off'));
+      expect(opened, 'petty');
+    },
+  );
+
   testWidgets('shows blockers and saves warning acknowledgements', (
     tester,
   ) async {
@@ -97,17 +322,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Term Closure Dashboard'), findsOneWidget);
     expect(find.text('All closure actions'), findsOneWidget);
-    expect(find.text('3 all actions'), findsOneWidget);
+    expect(find.text('2 all actions'), findsOneWidget);
     expect(find.text('1 cleared'), findsOneWidget);
-    expect(find.text('Needs attention'), findsOneWidget);
     expect(find.text('Needs review'), findsOneWidget);
     expect(find.text('Final closure'), findsOneWidget);
     expect(find.text('ACTION REQUIRED'), findsWidgets);
-    expect(find.text('Finance and petty cash'), findsOneWidget);
-    expect(
-      find.widgetWithText(TextButton, 'Finance and petty cash'),
-      findsNothing,
-    );
+    expect(find.text('Finance signed off'), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
     expect(find.text('Student report cards'), findsOneWidget);
     expect(find.text('Complete'), findsOneWidget);
     expect(find.text('View'), findsOneWidget);
@@ -117,7 +338,7 @@ void main() {
     expect(incidentsOpened, isTrue);
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('Warning acknowledgements'), findsNothing);
-    await tester.tap(find.text('Review warning'));
+    await tester.tap(find.text('Review warning').last);
     await tester.pumpAndSettle();
     expect(find.text('Reason for accepting this warning'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Accepted for final report');
@@ -128,83 +349,37 @@ void main() {
     expect(find.text('Reviewed'), findsOneWidget);
     expect(find.text('2 cleared'), findsOneWidget);
     expect(find.text('1 reviewed'), findsOneWidget);
-    expect(find.textContaining('need review'), findsNothing);
     expect(find.text('Final closure'), findsOneWidget);
   });
 
-  testWidgets('confirms no finance activity from the finance row menu', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1200, 2400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final repo = _Repo();
-    var attempts = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: HeadmasterTermClosureScreen(
-            schoolId: 'TEST',
-            repository: repo,
-            onConfirmNoFinanceActivity: (termId) async {
-              expect(termId, repo.value.termId);
-              attempts++;
-              if (attempts == 1) {
-                throw Exception('This term has recorded payments.');
-              }
-              return HeadmasterTermClosure(
-                termId: termId,
-                status: repo.value.status,
-                termClosed: false,
-                readyToClose: false,
-                items: [
-                  const TermClosureItem(
-                    key: 'FINANCE',
-                    label: 'Finance and petty cash',
-                    status: 'READY',
-                    severity: 'BLOCKER',
-                    detail: 'No finance activity confirmed for this term.',
-                    resolution: 'NO_FINANCE_ACTIVITY',
-                  ),
-                  ...repo.value.items.where((item) => item.key != 'FINANCE'),
-                ],
-                acknowledgements: {},
-                facilities: {},
-                summary: {},
-              );
-            },
+  test(
+    'old snapshots omit finance sign-off and retain other warnings',
+    () async {
+      final client = HeadmasterTermClosureApiClient(
+        accessToken: 'test',
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'termId': 7,
+              'termClosed': true,
+              'items': [
+                {'key': 'FINANCE', 'label': 'Finance signed off'},
+                {'key': 'PETTY_CASH', 'label': 'Petty cash signed off'},
+              ],
+              'warningAcknowledgements': {
+                'FINANCE': 'Old finance note',
+                'PETTY_CASH': 'Awaiting a count',
+              },
+            }),
+            200,
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    Future<void> openConfirmation() async {
-      await tester.tap(find.byTooltip('Finance options'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Confirm no finance activity'));
-      await tester.pumpAndSettle();
-    }
-
-    await openConfirmation();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(attempts, 0);
-
-    await openConfirmation();
-    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-    await tester.pumpAndSettle();
-    expect(find.text('This term has recorded payments.'), findsOneWidget);
-    expect(find.text('Not applicable'), findsNothing);
-
-    await openConfirmation();
-    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-    await tester.pumpAndSettle();
-    expect(find.text('Not applicable'), findsOneWidget);
-    expect(find.byTooltip('Finance options'), findsNothing);
-    expect(find.text('Needs review'), findsOneWidget);
-  });
+      );
+      final closure = await client.get('TEST');
+      expect(closure.items.single.key, 'PETTY_CASH');
+      expect(closure.acknowledgements, {'PETTY_CASH': 'Awaiting a count'});
+    },
+  );
 
   testWidgets('closes, resumes setup and begins the new term separately', (
     tester,
@@ -213,7 +388,8 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final repo = _RolloverRepo();
+    final closing = Completer<void>();
+    final repo = _RolloverRepo()..closeGate = closing.future;
     var transitioned = false;
     await tester.pumpWidget(
       MaterialApp(
@@ -243,8 +419,8 @@ void main() {
     expect(find.text('Term transition'), findsOneWidget);
     expect(find.text('Earliest closing date'), findsOneWidget);
     expect(find.text('Office opens / vacation begins'), findsNothing);
-    expect(find.text('Teaching starts'), findsOneWidget);
-    expect(find.text('Teaching ends'), findsOneWidget);
+    expect(find.text('Academic work starts'), findsOneWidget);
+    expect(find.text('Academic work ends'), findsOneWidget);
     expect(find.text('Next term closes'), findsOneWidget);
     expect(find.text('14 Jan 2027'), findsOneWidget);
     expect(find.text('31 Mar 2027'), findsOneWidget);
@@ -265,7 +441,16 @@ void main() {
     await tester.pump();
     expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
     await tester.tap(confirm);
+    await tester.pump();
+    expect(find.text('Closing term…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('First Term is complete'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('Closing term…'), findsOneWidget);
+    closing.complete();
     await tester.pumpAndSettle();
+    expect(find.text('Closing term…'), findsNothing);
     expect(find.text('First Term is complete'), findsOneWidget);
     expect(repo.begun, isFalse);
     expect(transitioned, isFalse);
@@ -286,7 +471,7 @@ void main() {
 
     await tester.tap(find.text('Resume setup'));
     await tester.pumpAndSettle();
-    expect(find.text('Teaching starts'), findsOneWidget);
+    expect(find.text('Academic work starts'), findsOneWidget);
     expect(find.text('Office opens / vacation begins'), findsNothing);
     await tester.tap(find.widgetWithText(FilledButton, 'Begin Second Term'));
     await tester.pumpAndSettle();
@@ -333,114 +518,113 @@ void main() {
     expect(selectedTerm, 2);
   });
 
-  testWidgets(
-    'keeps both transition checks with one term date editor',
-    (tester) async {
-      tester.view.physicalSize = const Size(1200, 2200);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final repo = _DateRepo();
-      var editedCurrentTermId = 0;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: HeadmasterTermClosureScreen(
-              schoolId: 'TEST',
-              repository: repo,
-              onEditCurrentTermDates: (termId) async {
-                editedCurrentTermId = termId;
-                return true;
-              },
-            ),
+  testWidgets('keeps both transition checks with one term date editor', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 2200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repo = _DateRepo();
+    var editedCurrentTermId = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HeadmasterTermClosureScreen(
+            schoolId: 'TEST',
+            repository: repo,
+            onEditCurrentTermDates: (termId) async {
+              editedCurrentTermId = termId;
+              return true;
+            },
           ),
         ),
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      final editDates = find.text('Edit current term dates');
-      final closeTerm = find.ancestor(
-        of: find.text('Close term'),
-        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
-      );
-      expect(find.text('Term transition'), findsOneWidget);
-      expect(find.text('Earliest closing date'), findsOneWidget);
-      expect(find.text('Next term readiness'), findsOneWidget);
-      expect(
-        find.text('Configure the next academic term before closing.'),
-        findsOneWidget,
-      );
-      expect(find.text('Scheduled'), findsOneWidget);
-      expect(find.text('Needs attention'), findsOneWidget);
-      expect(find.text('Term closing date'), findsNothing);
-      expect(find.text('Next operational term'), findsNothing);
-      expect(find.text('Term transition summary'), findsNothing);
-      expect(find.text('View dates'), findsNothing);
-      expect(find.text('Set up term'), findsNothing);
-      expect(find.text('Modify dates'), findsNothing);
-      expect(editDates, findsOneWidget);
-      expect(find.text('Manage next term dates'), findsNothing);
-      expect(find.text('Edit closing date'), findsNothing);
-      expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
+    final editDates = find.text('Edit current term dates');
+    final closeTerm = find.ancestor(
+      of: find.text('Close term'),
+      matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+    );
+    expect(find.text('Term transition'), findsOneWidget);
+    expect(find.text('Earliest closing date'), findsOneWidget);
+    expect(find.text('Next term readiness'), findsOneWidget);
+    expect(
+      find.text('Configure the next academic term before closing.'),
+      findsOneWidget,
+    );
+    expect(find.text('Scheduled'), findsOneWidget);
+    expect(find.text('Needs attention'), findsOneWidget);
+    expect(find.text('Term closing date'), findsNothing);
+    expect(find.text('Next operational term'), findsNothing);
+    expect(find.text('Term transition summary'), findsNothing);
+    expect(find.text('View dates'), findsNothing);
+    expect(find.text('Set up term'), findsNothing);
+    expect(find.text('Modify dates'), findsNothing);
+    expect(editDates, findsOneWidget);
+    expect(find.text('Manage next term dates'), findsNothing);
+    expect(find.text('Edit closing date'), findsNothing);
+    expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
 
-      await tester.tap(editDates);
-      await tester.pumpAndSettle();
-      expect(editedCurrentTermId, repo.value.termId);
-      expect(find.text('Scheduled'), findsOneWidget);
-      expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
+    await tester.tap(editDates);
+    await tester.pumpAndSettle();
+    expect(editedCurrentTermId, repo.value.termId);
+    expect(find.text('Scheduled'), findsOneWidget);
+    expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
 
-      repo.nextTermReady = true;
-      await tester.tap(find.byTooltip('Recheck readiness'));
-      await tester.pumpAndSettle();
-      expect(repo.getCalls, 3);
-      expect(find.text('Second Term dates'), findsOneWidget);
-      expect(find.text('11 December 2026'), findsOneWidget);
-      expect(
-        find.text('Student progression and next-term fee setup are complete.'),
-        findsOneWidget,
-      );
-      expect(find.text('Scheduled'), findsOneWidget);
-      expect(find.text('Needs attention'), findsNothing);
-      expect(find.text('CLOSURE SCHEDULED'), findsOneWidget);
-      expect(
-        find.text('You can close this term on or after 11 December 2026.'),
-        findsOneWidget,
-      );
-      expect(editDates, findsOneWidget);
-      expect(tester.widget<FilledButton>(closeTerm).onPressed, isNotNull);
+    repo.nextTermReady = true;
+    await tester.tap(find.byTooltip('Recheck readiness'));
+    await tester.pumpAndSettle();
+    expect(repo.getCalls, 3);
+    expect(find.text('Second Term dates'), findsOneWidget);
+    expect(find.text('11 December 2026'), findsOneWidget);
+    expect(
+      find.text('Student placements and next-term fee setup are ready.'),
+      findsOneWidget,
+    );
+    expect(find.text('Scheduled'), findsOneWidget);
+    expect(find.text('Needs attention'), findsNothing);
+    expect(find.text('CLOSURE SCHEDULED'), findsOneWidget);
+    expect(
+      find.text('You can close this term on or after 11 December 2026.'),
+      findsOneWidget,
+    );
+    expect(editDates, findsOneWidget);
+    expect(tester.widget<FilledButton>(closeTerm).onPressed, isNotNull);
 
-      await tester.tap(closeTerm);
-      await tester.pumpAndSettle();
-      final dialog = find.byType(AlertDialog);
-      expect(find.text('Term closure is scheduled'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: dialog,
-          matching: find.text(
-            'You can close this term on or after 11 December 2026.',
-          ),
+    await tester.tap(closeTerm);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.text('Term closure is scheduled'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text(
+          'You can close this term on or after 11 December 2026.',
         ),
-        findsOneWidget,
-      );
-      expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('Got it'));
-      await tester.pumpAndSettle();
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('Got it'));
+    await tester.pumpAndSettle();
 
-      repo.closingDateReached = true;
-      await tester.tap(find.byTooltip('Recheck readiness'));
-      await tester.pumpAndSettle();
-      expect(repo.getCalls, 4);
-      expect(find.text('Scheduled'), findsNothing);
-      expect(find.text('READY TO CLOSE'), findsOneWidget);
-      expect(tester.widget<FilledButton>(closeTerm).onPressed, isNotNull);
+    repo.closingDateReached = true;
+    await tester.tap(find.byTooltip('Recheck readiness'));
+    await tester.pumpAndSettle();
+    expect(repo.getCalls, 4);
+    expect(find.text('Scheduled'), findsNothing);
+    expect(find.text('READY TO CLOSE'), findsOneWidget);
+    expect(tester.widget<FilledButton>(closeTerm).onPressed, isNotNull);
 
-      repo.nextTermReady = false;
-      await tester.tap(find.byTooltip('Recheck readiness'));
-      await tester.pumpAndSettle();
-      expect(find.text('Needs attention'), findsOneWidget);
-      expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
-    },
-  );
+    repo.nextTermReady = false;
+    await tester.tap(find.byTooltip('Recheck readiness'));
+    await tester.pumpAndSettle();
+    expect(find.text('Needs attention'), findsOneWidget);
+    expect(tester.widget<FilledButton>(closeTerm).onPressed, isNull);
+  });
 }
 
 class _DateRepo implements HeadmasterTermClosureRepository {
@@ -469,7 +653,7 @@ class _DateRepo implements HeadmasterTermClosureRepository {
         status: nextTermReady ? 'READY' : 'ACTION_REQUIRED',
         severity: 'BLOCKER',
         detail: nextTermReady
-            ? 'Student progression and next-term fee setup are complete.'
+            ? 'Student placements and next-term fee setup are ready.'
             : 'Configure the next academic term before closing.',
       ),
     ],
@@ -516,20 +700,31 @@ class _DateRepo implements HeadmasterTermClosureRepository {
 }
 
 class _Repo implements HeadmasterTermClosureRepository {
+  _Repo({this.reconciliations = false});
+  final bool reconciliations;
   bool saved = false;
-  final value = const HeadmasterTermClosure(
+  HeadmasterTermClosure get value => HeadmasterTermClosure(
     termId: 1,
     status: 'DRAFT',
     termClosed: false,
     readyToClose: false,
     items: [
-      TermClosureItem(
-        key: 'FINANCE',
-        label: 'Finance and petty cash',
-        status: 'ACTION_REQUIRED',
-        severity: 'BLOCKER',
-        detail: 'Finance is incomplete.',
-      ),
+      if (reconciliations) ...[
+        const TermClosureItem(
+          key: 'SHOP',
+          label: 'Shop signed off',
+          status: 'READY',
+          severity: 'WARNING',
+          detail: 'Signed off by Nana Boateng on 30 Apr 2027, 16:00.',
+        ),
+        const TermClosureItem(
+          key: 'PETTY_CASH',
+          label: 'Petty cash signed off',
+          status: 'WARNING',
+          severity: 'WARNING',
+          detail: 'Count required.',
+        ),
+      ],
       TermClosureItem(
         key: 'INCIDENTS',
         label: 'Incidents and loss/damage',
@@ -586,7 +781,11 @@ class _PlacementRepo extends _RolloverRepo
 
   @override
   Future<int> savePlacementDraft(
-    String schoolId, int termId, int? nextTermId, int version, Map<String, int> sections,
+    String schoolId,
+    int termId,
+    int? nextTermId,
+    int version,
+    Map<String, int> sections,
   ) async {
     expect(version, this.version);
     draft = Map.of(sections);
@@ -663,6 +862,7 @@ class _PlacementRepo extends _RolloverRepo
 
 class _RolloverRepo implements HeadmasterTermClosureRepository {
   int getCalls = 0;
+  Future<void>? closeGate;
   bool closed = false;
   bool prepared = false;
   bool needsFees = false;
@@ -751,6 +951,7 @@ class _RolloverRepo implements HeadmasterTermClosureRepository {
     String schoolId,
     HeadmasterTermClosureInput input,
   ) async {
+    await closeGate;
     closed = true;
     return pending;
   }

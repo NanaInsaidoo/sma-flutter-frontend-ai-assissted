@@ -6,7 +6,8 @@ import '../../config/api_config.dart';
 import '../../staff/data/staff_api_client.dart';
 import '../domain/staff_attendance_models.dart';
 
-class StaffAttendanceApiClient implements StaffAttendanceRepository {
+class StaffAttendanceApiClient
+    implements StaffAttendanceRepository, StaffAttendanceHistoryRepository {
   StaffAttendanceApiClient({
     required this.accessToken,
     this.onRefreshAccessToken,
@@ -39,31 +40,58 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
   }
 
   @override
-  Future<List<StaffAttendancePerson>> getActiveStaff(String schoolId) async {
-    final users = await StaffApiClient(
+  Future<List<StaffAttendancePerson>> getActiveStaff(String schoolId) async =>
+      (await getReportStaff(
+        schoolId,
+      )).where((person) => !person.former).toList();
+
+  @override
+  Future<List<StaffAttendancePerson>> getReportStaff(String schoolId) async {
+    final staff = StaffApiClient(
       accessToken: accessToken,
       onRefreshAccessToken: onRefreshAccessToken,
-    ).getSchoolStaffUsers(customSchoolId: schoolId);
-    return users
-        .where((user) {
-          final status = user.accountStatus.toUpperCase();
-          return status != 'INACTIVE' &&
-              status != 'DISABLED' &&
-              status != 'SUSPENDED';
-        })
-        .map((user) {
-          final name = [
-            user.firstName,
-            user.middleName,
-            user.lastName,
-          ].where((v) => v.trim().isNotEmpty).join(' ');
-          return StaffAttendancePerson(
-            id: user.id,
-            name: name.isEmpty ? user.userName : name,
-            role: user.role.replaceAll('_', ' '),
-          );
-        })
-        .toList();
+    );
+    final users = await staff.getSchoolStaffUsers(
+      customSchoolId: schoolId,
+      size: 1000,
+    );
+    return users.map((user) {
+      final name = [
+        user.firstName,
+        user.middleName,
+        user.lastName,
+      ].where((v) => v.trim().isNotEmpty).join(' ');
+      return StaffAttendancePerson(
+        id: user.id,
+        name: name.isEmpty ? user.userName : name,
+        role: user.role.replaceAll('_', ' '),
+        former: const {
+          'INACTIVE',
+          'DISABLED',
+          'SUSPENDED',
+        }.contains(user.accountStatus.toUpperCase()),
+      );
+    }).toList();
+  }
+
+  @override
+  Future<List<StaffAttendanceEntry>> getStaffHistory({
+    required String schoolId,
+    required DateTime from,
+    required DateTime to,
+    required List<StaffAttendancePerson> people,
+  }) async {
+    final response = await _send(
+      'GET',
+      '/api/v2/staff-attendance/school/$schoolId?startDate=${_date(from)}&endDate=${_date(to)}',
+    );
+    final staff = {for (final person in people) person.id: person};
+    final entries = <StaffAttendanceEntry>[];
+    for (final row in _list(response).whereType<Map>()) {
+      final person = staff['${row['staffId']}'];
+      if (person != null) entries.add(_entry(person, row, null));
+    }
+    return entries;
   }
 
   @override
@@ -158,26 +186,34 @@ class StaffAttendanceApiClient implements StaffAttendanceRepository {
           approvedLeaveEndDate: leaveDates[person.id],
         );
       }
-      final lateness = record['lateness'];
-      return StaffAttendanceEntry(
-        id: _int(record['id']),
-        person: person,
-        mark: StaffAttendanceMark.values.firstWhere(
-          (mark) =>
-              mark.name.toUpperCase() == '${record!['status']}'.toUpperCase(),
-          orElse: () => StaffAttendanceMark.unmarked,
-        ),
-        timeIn: record['timeIn']?.toString(),
-        minutesLate: lateness is Map ? _int(lateness['minutesLate']) : null,
-        excused: record['excused'] as bool?,
-        absenceReason: record['absenceReason']?.toString(),
-        note: record['note']?.toString() ?? '',
-        registerStatus: record['submittedAt'] != null
-            ? 'SUBMITTED'
-            : record['registerStatus']?.toString() ?? 'DRAFT',
-        approvedLeaveEndDate: leaveDates[person.id],
-      );
+      return _entry(person, record, leaveDates[person.id]);
     }).toList();
+  }
+
+  StaffAttendanceEntry _entry(
+    StaffAttendancePerson person,
+    Map record,
+    String? approvedLeaveEndDate,
+  ) {
+    final lateness = record['lateness'];
+    return StaffAttendanceEntry(
+      id: _int(record['id']),
+      person: person,
+      mark: StaffAttendanceMark.values.firstWhere(
+        (mark) =>
+            mark.name.toUpperCase() == '${record['status']}'.toUpperCase(),
+        orElse: () => StaffAttendanceMark.unmarked,
+      ),
+      timeIn: record['timeIn']?.toString(),
+      minutesLate: lateness is Map ? _int(lateness['minutesLate']) : null,
+      excused: record['excused'] as bool?,
+      absenceReason: record['absenceReason']?.toString(),
+      note: record['note']?.toString() ?? '',
+      registerStatus: record['submittedAt'] != null
+          ? 'SUBMITTED'
+          : record['registerStatus']?.toString() ?? 'DRAFT',
+      approvedLeaveEndDate: approvedLeaveEndDate,
+    );
   }
 
   @override

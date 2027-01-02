@@ -210,6 +210,7 @@ class ApiDashboardRepository implements DashboardRepository {
         term: termName,
         academicTermId: term.id > 0 ? term.id : null,
         termClosed: admissionTerm?.closed ?? false,
+        termWelcomeEligible: admissionTerm?.active ?? false,
         academicYear: academicYear,
         termStartDate: _formatDate(admissionTerm?.teachingStartDate),
         termEndDate: _formatDate(admissionTerm?.teachingEndDate),

@@ -112,23 +112,31 @@ void main() {
 
   group('report readiness summary', () {
     test(
-      'publishing waits for the whole class and shows saved progression',
+      'publishing waits for generated results and progression is optional',
       () {
         expect(reportProgressionDecision(' Basic 5 '), 'Basic 5');
         expect(reportProgressionDecision('Pending review'), isNull);
         expect(reportProgressionDecision(' '), isNull);
+        for (final value in [
+          null,
+          'Pending review',
+          'No progression',
+          'Repeat current grade',
+          'KG1',
+        ]) {
+          expect(isPromotionDecision(value, 'KG1'), isFalse);
+        }
+        expect(isPromotionDecision('KG2', 'KG1'), isTrue);
+        expect(isPromotionDecision('Graduate', 'JHS 3'), isTrue);
         expect(
-          classPublicationBlocker(missingProgression: 3, missingResults: 2),
-          'Set progression for 3 students before publishing.',
+          classPublicationBlocker(missingResults: 2),
+          'Generate results for 2 students before publishing.',
         );
         expect(
-          classPublicationBlocker(missingProgression: 0, missingResults: 1),
+          classPublicationBlocker(missingResults: 1),
           'Generate results for 1 student before publishing.',
         );
-        expect(
-          classPublicationBlocker(missingProgression: 0, missingResults: 0),
-          isNull,
-        );
+        expect(classPublicationBlocker(missingResults: 0), isNull);
       },
     );
 

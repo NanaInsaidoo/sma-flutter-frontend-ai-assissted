@@ -102,7 +102,8 @@ void main() {
             {
               'id': 41,
               'paymentId': 6,
-              'paymentReference': 'RCPT-20260821-006',
+              'paymentReference': 'PAY303DMS8H8F',
+              'receiptNumber': 'RCP5R99CH7255',
               'customStudentId': 'STU-001-1730',
               'studentName': 'Ama Serwaa Ofori',
               'termId': 3,
@@ -141,6 +142,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'RCP-5R99-CH-7255');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(DataTable),
+        matching: find.text('RCP-5R99-CH-7255'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Ama Serwaa Ofori'));
     await tester.pumpAndSettle();
     expect(reversalLoads, 1);
@@ -182,6 +192,15 @@ void main() {
     await openPendingReversal(tester, currentUserId: 8, status: 'APPROVED');
 
     expect(find.text('Payment reversal details'), findsOneWidget);
+    final dialog = find.byType(AlertDialog);
+    expect(
+      find.descendant(of: dialog, matching: find.text('RCP-5R99-CH-7255')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('PAY-303D-MS-8H8F')),
+      findsOneWidget,
+    );
     expect(find.text('Confirmation'), findsOneWidget);
     expect(find.text('Approve'), findsNothing);
   });

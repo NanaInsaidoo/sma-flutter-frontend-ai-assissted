@@ -747,6 +747,12 @@ void main() {
         body = cashHandovers;
       } else if (path.endsWith('/reconciliations')) {
         body = [];
+      } else if (path.endsWith('/audit/history')) {
+        body = {
+          'content': auditEvents,
+          'totalElements': auditEvents.length,
+          'totalPages': 1,
+        };
       } else if (path.endsWith('/audit')) {
         body = auditEvents;
       } else if (path.endsWith('/custody/available')) {
@@ -3472,6 +3478,7 @@ void main() {
         .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Audit trail'))
         .onSelected!(true);
     await tester.pumpAndSettle();
+    expect(find.text('Date range'), findsOneWidget);
     expect(find.text('01 Sep 2026'), findsOneWidget);
     expect(find.text('4:45 PM'), findsOneWidget);
     expect(

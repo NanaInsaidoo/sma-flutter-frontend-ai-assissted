@@ -85,6 +85,17 @@ class AuditLogRecord {
   final String userAgent;
   final String? metadata;
 
+  bool get isParentSession => actionType == 'PARENT_IMPERSONATION';
+
+  bool get isStudentActivity =>
+      actionType == 'PAYMENT_REVERSAL' || actionType == 'SCORE_CORRECTION';
+
+  String get eventKey => switch (actionType) {
+    'PAYMENT_REVERSAL' => 'PRV-$id',
+    'SCORE_CORRECTION' => 'SCORE-$id',
+    _ => id,
+  };
+
   String get subjectName {
     if (subjectDisplayName.trim().isNotEmpty) return subjectDisplayName.trim();
     if (subjectUsername.trim().isNotEmpty) return subjectUsername.trim();

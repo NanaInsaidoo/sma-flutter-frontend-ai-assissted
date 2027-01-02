@@ -79,6 +79,7 @@ void main() {
     expect(refreshNotifications, 0);
     expect(find.text('Student Fees'), findsOneWidget);
     expect(find.text('Payment Reversals'), findsNothing);
+    expect(find.text('Payment History'), findsNothing);
     expect(find.text('Record Payment'), findsNothing);
 
     await tester

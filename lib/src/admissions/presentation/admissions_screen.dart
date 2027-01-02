@@ -1,3 +1,5 @@
+import '../../students/presentation/student_withdrawal_dialog.dart';
+import '../../students/presentation/former_students_directory.dart';
 import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -310,9 +312,11 @@ class AdmissionsScreen extends StatefulWidget {
     this.onStartAdmissionRequestConsumed,
     this.api,
     this.canImport = false,
+    this.onOpenStudents,
   });
 
   final bool canImport;
+  final VoidCallback? onOpenStudents;
   final String customSchoolId;
   final String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
@@ -502,6 +506,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
         builder: (_) => StudentOnboarding(
           api: _api,
           school: widget.customSchoolId,
+          onOpenStudents: widget.onOpenStudents,
           onOpenHousehold: _openHousehold,
         ),
       ),
@@ -3698,6 +3703,35 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   }
 
   Future<void> _openStudentProfile(AdmissionStudent student) async {
+    if (const {'WITHDRAWN', 'ALUMNI'}.contains(student.status.toUpperCase())) {
+      final repository = ApiStudentsRepository(
+        customSchoolId: widget.customSchoolId,
+        accessToken: widget.api.accessToken,
+        onRefreshAccessToken: widget.api.onRefreshAccessToken,
+      );
+      try {
+        final record = await repository.getFormerStudent(
+          student.customStudentId,
+        );
+        if (!mounted) return;
+        final paid = await showFormerStudentProfile(
+          context: context,
+          repository: repository,
+          student: record,
+          onCollectPayment: (context, detail) => showHouseholdFeeCollection(
+            context: context,
+            api: _feeApi,
+            customSchoolId: widget.customSchoolId,
+            householdId: _household.householdId!,
+            studentId: detail.id,
+          ),
+        );
+        if (mounted && paid == true) _reloadDashboard();
+      } on ApiStudentsException catch (error) {
+        if (mounted) _showHouseholdMessage(error.message);
+      }
+      return;
+    }
     if (student.status.toUpperCase() == 'DRAFT') {
       try {
         final details = await widget.api.getStudentDetails(
@@ -3990,6 +4024,22 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
                       onChannel: (value) => setState(() => _channel = value),
                       onEditStudent: _editStudent,
                       onFamilyQueries: _showFamilyQueries,
+                      onWithdrawal:
+                          canManageWithdrawals(widget.viewerRole) &&
+                              _household.householdId != null &&
+                              dashboard.students.any(
+                                (s) => s.status.toUpperCase() == 'ACTIVE',
+                              )
+                          ? () async {
+                              await showStudentWithdrawal(
+                                context,
+                                widget.api,
+                                widget.customSchoolId,
+                                householdId: _household.householdId,
+                              );
+                              if (mounted) _reloadDashboard();
+                            }
+                          : null,
                       household: _household,
                       dashboard: dashboard,
                       primaryGuardianKey: _primaryGuardianKey,
@@ -4044,6 +4094,7 @@ class _HouseholdWorkspace extends StatelessWidget {
     required this.onChannel,
     required this.onEditStudent,
     required this.onFamilyQueries,
+    this.onWithdrawal,
     required this.household,
     required this.dashboard,
     required this.primaryGuardianKey,
@@ -4075,6 +4126,7 @@ class _HouseholdWorkspace extends StatelessWidget {
   final String? settingPrimaryGuardianKey;
   final ValueChanged<AdmissionGuardian> onSetPrimaryGuardian;
   final VoidCallback onAddGuardian;
+  final VoidCallback? onWithdrawal;
   final VoidCallback onAddStudent;
   final ValueChanged<AdmissionGuardian> onOpenGuardian;
   final ValueChanged<AdmissionStudent> onOpenStudent;
@@ -4296,6 +4348,7 @@ class _HouseholdWorkspace extends StatelessWidget {
                 students: students.length,
                 onAddGuardian: onAddGuardian,
                 onAddStudent: _hasGuardian ? onAddStudent : null,
+                onWithdrawal: onWithdrawal,
               ),
               const SizedBox(height: 12),
               if (assisting) ...[
@@ -4378,6 +4431,7 @@ class _HouseholdProfileHeader extends StatelessWidget {
     required this.assisting,
     required this.onAssist,
     required this.onEndSession,
+    this.onWithdrawal,
     required this.household,
     required this.guardians,
     required this.students,
@@ -4393,6 +4447,7 @@ class _HouseholdProfileHeader extends StatelessWidget {
   final VoidCallback onEndSession;
   final VoidCallback onAddGuardian;
   final VoidCallback? onAddStudent;
+  final VoidCallback? onWithdrawal;
 
   @override
   Widget build(BuildContext context) {
@@ -4478,6 +4533,12 @@ class _HouseholdProfileHeader extends StatelessWidget {
                     label: const Text('End session'),
                   )
                 else if (!SchoolAdminImpersonationScope.active(context)) ...[
+                  if (onWithdrawal != null)
+                    OutlinedButton.icon(
+                      onPressed: onWithdrawal,
+                      icon: const Icon(Icons.group_remove_outlined, size: 18),
+                      label: const Text('Withdraw all students'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: onAddGuardian,
                     icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
@@ -16282,6 +16343,7 @@ Color _guardianStatusColor(String status) {
 
 String _studentStatusLabel(String status) {
   final normalized = status.trim();
+  if (normalized.toUpperCase() == 'ALUMNI') return 'Graduated';
   if (normalized.isEmpty) return 'In progress';
   return _titleCase(normalized.replaceAll('_', ' '));
 }

@@ -12,10 +12,12 @@ class ClassPlacementScreen extends StatefulWidget {
     required this.load,
     required this.saveDraft,
     this.practice = false,
+    this.setupOnly = false,
   });
 
   final String termName;
   final bool practice;
+  final bool setupOnly;
   final Future<Map<String, dynamic>> Function() load;
   final Future<int> Function(int version, Map<String, int> sections) saveDraft;
 
@@ -126,7 +128,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
   }
 
   void move(_Pupil pupil, _Section target) {
-    if (positions[pupil.id] == target.id || full(target)) return;
+    if (saving || positions[pupil.id] == target.id || full(target)) return;
     setState(() {
       history.add((
         grade: selected,
@@ -138,6 +140,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
   }
 
   void undo() {
+    if (saving) return;
     setState(() {
       final last = history.removeLast();
       selected = last.grade;
@@ -146,7 +149,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
     });
   }
 
-  Future<void> save() async {
+  Future<void> save({bool returnToSetup = false}) async {
     if (saving) return;
     final snapshot = Map.of(positions);
     setState(() => saving = true);
@@ -158,6 +161,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
         savedPositions = snapshot;
         draftWarning = null;
       });
+      if (returnToSetup && !dirty) Navigator.pop(context);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -191,7 +195,9 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
               children: [
                 Text(snapshot.error.toString().replaceFirst('Exception: ', '')),
                 TextButton(
-                  onPressed: () => setState(() => loading = load()),
+                  onPressed: () => setState(() {
+                    loading = load();
+                  }),
                   child: const Text('Retry'),
                 ),
               ],
@@ -343,7 +349,7 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                       if (graduates > 0) Text('$graduates graduating'),
                       if (missing > 0)
                         Text(
-                          feesDeferred
+                          widget.setupOnly ? 'Fees pending for $missing receiving sections' : feesDeferred
                               ? 'Fee setup deferred for $missing sections'
                               : 'Publish fees for $missing receiving sections to continue',
                           style: const TextStyle(color: Colors.brown),
@@ -362,7 +368,12 @@ class _ClassPlacementScreenState extends State<ClassPlacementScreen> {
                         onPressed: history.isEmpty ? null : undo,
                         child: const Text('Undo last move'),
                       ),
-                      FilledButton(
+                      if (widget.setupOnly)
+                        FilledButton(
+                          onPressed: saving ? null : () => save(returnToSetup: true),
+                          child: const Text('Save and return'),
+                        )
+                      else FilledButton(
                         onPressed: saving || (missing > 0 && !feesDeferred)
                             ? null
                             : () => review(grades),

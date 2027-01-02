@@ -44,7 +44,11 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
   IncidentTermContext? _term;
   bool _loading = true;
   String? _error;
-  String _search = '';
+  final _search = TextEditingController();
+  Timer? _debounce;
+  int _request = 0;
+  DateTimeRange? _dates;
+  bool _searching = false;
   String _severity = '';
   String _status = '';
   int _pageIndex = 0;
@@ -65,7 +69,77 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<IncidentPage> _fetchPage() => _api.getIncidents(
+    page: _pageIndex,
+    status: _status,
+    severity: _severity,
+    query: _search.text,
+    from: _dates?.start,
+    to: _dates?.end.add(const Duration(days: 1, microseconds: -1)),
+  );
+
+  Future<void> _filter({int page = 0}) async {
+    _debounce?.cancel();
+    final request = ++_request;
+    setState(() {
+      _pageIndex = page;
+      _searching = true;
+    });
+    try {
+      final result = await _fetchPage();
+      if (!mounted || request != _request) return;
+      setState(() {
+        _page = result;
+        _searching = false;
+      });
+    } catch (error) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        _searching = false;
+        _error = '$error';
+      });
+    }
+  }
+
+  void _onSearch(String value) {
+    _debounce?.cancel();
+    _request++;
+    setState(() => _searching = true);
+    _debounce = Timer(const Duration(milliseconds: 300), () => _filter());
+  }
+
+  Future<void> _pickDates() async {
+    final dates = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: DateTime.now(),
+      initialDateRange: _dates,
+    );
+    if (!mounted || dates == null) return;
+    _dates = dates;
+    _filter();
+  }
+
+  void _showRecent() {
+    _search.clear();
+    _dates = null;
+    _severity = '';
+    _status = '';
+    _showIncidentList = false;
+    _filter();
+  }
+
   Future<void> _load() async {
+    _debounce?.cancel();
+    final request = ++_request;
+    _searching = false;
     setState(() {
       _loading = true;
       _error = null;
@@ -73,14 +147,10 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
     try {
       final values = await Future.wait([
         _api.getStats(),
-        _api.getIncidents(
-          page: _pageIndex,
-          status: _status,
-          severity: _severity,
-        ),
+        _fetchPage(),
         _api.getCurrentTerm(),
       ]);
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _stats = values[0] as IncidentDashboardStats;
         _page = values[1] as IncidentPage;
@@ -88,7 +158,7 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _error = '$error';
         _loading = false;
@@ -142,7 +212,7 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
       return Column(
         children: [
           _IncidentListPageHeader(
-            onBack: () => setState(() => _showIncidentList = false),
+            onBack: _showRecent,
             onRefresh: _load,
             onCreate: _openCreate,
           ),
@@ -160,27 +230,28 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
                         _IncidentListCard(
                           page: _page!,
                           search: _search,
+                          searching: _searching,
+                          dates: _dates,
+                          onDates: _pickDates,
+                          onClearDates: () {
+                            _dates = null;
+                            _filter();
+                          },
                           severity: _severity,
                           status: _status,
-                          onSearch: (value) => setState(() => _search = value),
+                          onSearch: _onSearch,
                           onSeverity: (value) {
                             _severity = value;
-                            _pageIndex = 0;
-                            _load();
+                            _filter();
                           },
                           onStatus: (value) {
                             _status = value;
-                            _pageIndex = 0;
-                            _load();
+                            _filter();
                           },
                           onOpen: _openIncident,
                           showAll: true,
-                          onToggleView: () =>
-                              setState(() => _showIncidentList = false),
-                          onPage: (value) {
-                            _pageIndex = value;
-                            _load();
-                          },
+                          onToggleView: _showRecent,
+                          onPage: (value) => _filter(page: value),
                         ),
                       ],
                     ),
@@ -213,27 +284,29 @@ class _IncidentsScreenState extends State<IncidentsScreen> {
                         _IncidentListCard(
                           page: _page!,
                           search: _search,
+                          searching: _searching,
+                          dates: _dates,
+                          onDates: _pickDates,
+                          onClearDates: () {
+                            _dates = null;
+                            _filter();
+                          },
                           severity: _severity,
                           status: _status,
-                          onSearch: (value) => setState(() => _search = value),
+                          onSearch: _onSearch,
                           onSeverity: (value) {
                             _severity = value;
-                            _pageIndex = 0;
-                            _load();
+                            _filter();
                           },
                           onStatus: (value) {
                             _status = value;
-                            _pageIndex = 0;
-                            _load();
+                            _filter();
                           },
                           onOpen: _openIncident,
                           showAll: false,
                           onToggleView: () =>
                               setState(() => _showIncidentList = true),
-                          onPage: (value) {
-                            _pageIndex = value;
-                            _load();
-                          },
+                          onPage: (value) => _filter(page: value),
                         ),
                         const SizedBox(height: 18),
                         _ActivityCard(
@@ -835,6 +908,10 @@ class _IncidentListCard extends StatelessWidget {
   const _IncidentListCard({
     required this.page,
     required this.search,
+    required this.searching,
+    required this.dates,
+    required this.onDates,
+    required this.onClearDates,
     required this.severity,
     required this.status,
     required this.onSearch,
@@ -846,7 +923,11 @@ class _IncidentListCard extends StatelessWidget {
     required this.onPage,
   });
   final IncidentPage page;
-  final String search;
+  final TextEditingController search;
+  final bool searching;
+  final DateTimeRange? dates;
+  final VoidCallback onDates;
+  final VoidCallback onClearDates;
   final String severity;
   final String status;
   final ValueChanged<String> onSearch;
@@ -858,20 +939,7 @@ class _IncidentListCard extends StatelessWidget {
   final ValueChanged<int> onPage;
   @override
   Widget build(BuildContext context) {
-    final query = search.toLowerCase();
-    final filteredItems = page.items
-        .where(
-          (item) =>
-              query.isEmpty ||
-              publicIdMatches(item.incidentId, query) ||
-              item.title.toLowerCase().contains(query) ||
-              (item.primaryStudent?.name.toLowerCase().contains(query) ??
-                  false),
-        )
-        .toList();
-    final items = showAll
-        ? filteredItems
-        : filteredItems.take(5).toList(growable: false);
+    final items = showAll ? page.items : page.items.take(5).toList();
     return Card(
       child: Column(
         children: [
@@ -908,37 +976,60 @@ class _IncidentListCard extends StatelessWidget {
                 ),
                 if (showAll) ...[
                   const SizedBox(height: 12),
-                  Row(
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Expanded(
+                      SizedBox(
+                        width: 340,
                         child: TextField(
+                          controller: search,
                           onChanged: onSearch,
                           decoration: const InputDecoration(
                             prefixIcon: Icon(Icons.search_rounded),
-                            hintText: 'Search student or incident…',
+                            hintText: 'Student name, ID or incident…',
                             isDense: true,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
                       _Filter(
                         value: severity,
                         hint: 'All severity',
                         values: const ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'],
                         onChanged: onSeverity,
                       ),
-                      const SizedBox(width: 10),
                       _Filter(
                         value: status,
                         hint: 'All status',
                         values: const [
                           'OPEN',
+                          'REPORTED',
+                          'IN_PROGRESS',
+                          'REOPENED',
                           'ESCALATED',
+                          'RESOLVED',
+                          'CLOSED',
                           'CLOSED_RESOLVED',
                           'CLOSED_UNRESOLVED',
                         ],
                         onChanged: onStatus,
                       ),
+                      OutlinedButton.icon(
+                        onPressed: onDates,
+                        icon: const Icon(Icons.date_range_outlined),
+                        label: Text(
+                          dates == null
+                              ? 'Date range'
+                              : '${_formatDate(dates!.start)} – ${_formatDate(dates!.end)}',
+                        ),
+                      ),
+                      if (dates != null)
+                        IconButton(
+                          tooltip: 'Clear dates',
+                          onPressed: onClearDates,
+                          icon: const Icon(Icons.close),
+                        ),
                     ],
                   ),
                 ],
@@ -946,7 +1037,9 @@ class _IncidentListCard extends StatelessWidget {
             ),
           ),
           const Divider(height: 1),
-          if (items.isEmpty)
+          if (searching)
+            const LinearProgressIndicator()
+          else if (items.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 20, vertical: 34),
               child: _EmptyCardState(
@@ -1000,7 +1093,13 @@ class _IncidentListCard extends StatelessWidget {
                                   ),
                                 ),
                                 DataCell(
-                                  Text(item.primaryStudent?.name ?? '—'),
+                                  Text(
+                                    item.students.isEmpty
+                                        ? '—'
+                                        : item.students
+                                              .map((p) => p.name)
+                                              .join(', '),
+                                  ),
                                 ),
                                 DataCell(
                                   _Pill(
@@ -1037,40 +1136,44 @@ class _IncidentListCard extends StatelessWidget {
                 );
               },
             ),
-          if (showAll) ...[
+          if (showAll && !searching) ...[
             const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Text(
-                    'Page ${page.page + 1} of ${page.totalPages == 0 ? 1 : page.totalPages}',
-                    style: const TextStyle(
-                      color: AppColors.muted,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    onPressed: page.page > 0
-                        ? () => onPage(page.page - 1)
-                        : null,
-                    icon: const Icon(Icons.chevron_left_rounded),
-                  ),
-                  IconButton(
-                    onPressed: page.page + 1 < page.totalPages
-                        ? () => onPage(page.page + 1)
-                        : null,
-                    icon: const Icon(Icons.chevron_right_rounded),
-                  ),
-                ],
-              ),
-            ),
+            _IncidentPager(page: page, onPage: onPage),
           ],
         ],
       ),
     );
   }
+}
+
+class _IncidentPager extends StatelessWidget {
+  const _IncidentPager({required this.page, required this.onPage});
+  final IncidentPage page;
+  final ValueChanged<int> onPage;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(12),
+    child: Row(
+      children: [
+        Text(
+          '${page.totalElements} cases · Page ${page.page + 1} of ${page.totalPages == 0 ? 1 : page.totalPages}',
+          style: const TextStyle(color: AppColors.muted, fontSize: 12),
+        ),
+        const Spacer(),
+        IconButton(
+          onPressed: page.page > 0 ? () => onPage(page.page - 1) : null,
+          icon: const Icon(Icons.chevron_left_rounded),
+        ),
+        IconButton(
+          onPressed: page.page + 1 < page.totalPages
+              ? () => onPage(page.page + 1)
+              : null,
+          icon: const Icon(Icons.chevron_right_rounded),
+        ),
+      ],
+    ),
+  );
 }
 
 class _IncidentTile extends StatelessWidget {
@@ -1091,7 +1194,9 @@ class _IncidentTile extends StatelessWidget {
       ),
     ),
     title: Text(
-      item.primaryStudent?.name ?? item.title,
+      item.students.isEmpty
+          ? item.title
+          : item.students.map((p) => p.name).join(', '),
       style: const TextStyle(fontWeight: FontWeight.w700),
     ),
     subtitle: Text(
@@ -1208,6 +1313,167 @@ class _ActivityCard extends StatelessWidget {
                   ),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class StudentIncidentHistory extends StatefulWidget {
+  const StudentIncidentHistory({
+    super.key,
+    required this.api,
+    required this.studentId,
+  });
+
+  final IncidentApiClient api;
+  final String studentId;
+
+  @override
+  State<StudentIncidentHistory> createState() => _StudentIncidentHistoryState();
+}
+
+class _StudentIncidentHistoryState extends State<StudentIncidentHistory> {
+  int _page = 0;
+  late Future<IncidentPage> _history = _fetch();
+
+  Future<IncidentPage> _fetch() =>
+      widget.api.getIncidents(studentId: widget.studentId, page: _page);
+
+  void _load(int page) {
+    setState(() {
+      _page = page;
+      _history = _fetch();
+    });
+  }
+
+  @override
+  void didUpdateWidget(StudentIncidentHistory oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.studentId != oldWidget.studentId ||
+        widget.api.customSchoolId != oldWidget.api.customSchoolId) {
+      _page = 0;
+      _history = _fetch();
+    }
+  }
+
+  Future<void> _open(IncidentRecord incident) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          body: SafeArea(
+            child: IncidentDetailView(
+              api: widget.api,
+              initial: incident,
+              onBack: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) _load(_page);
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(18),
+      child: FutureBuilder<IncidentPage>(
+        future: _history,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const LinearProgressIndicator();
+          }
+          if (snapshot.hasError) {
+            return TextButton.icon(
+              onPressed: () => _load(_page),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Could not load incident history. Retry'),
+            );
+          }
+          final page = snapshot.requireData;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Incidents across all terms',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+              if (page.items.isEmpty)
+                const Text('No linked incidents for this student.'),
+              for (final incident in page.items) ...[
+                const Divider(height: 24),
+                _case(incident),
+              ],
+              if (page.totalPages > 1)
+                _IncidentPager(page: page, onPage: _load),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _case(IncidentRecord incident) {
+    final roles = incident.students
+        .where((person) => person.personId == widget.studentId)
+        .map((person) => person.roleName)
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final actions = incident.actions.where(
+      (action) => action.studentId == widget.studentId,
+    );
+    return InkWell(
+      onTap: () => _open(incident),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  incident.title,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                _Pill(
+                  text: _label(incident.status),
+                  color: _statusColor(incident.status),
+                ),
+                Text(_formatDate(incident.incidentDate)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '${displayPublicId(incident.incidentId)} · ${incident.incidentTypeName} · ${roles.join(', ')}',
+            ),
+            if (actions.isEmpty)
+              const Text('No action recorded for this student')
+            else
+              for (final action in actions)
+                Text(
+                  [
+                    action.actionTypeName,
+                    action.description,
+                  ].where((text) => text.isNotEmpty).join(' · '),
+                ),
+            if (incident.closureNote.isNotEmpty) Text(incident.closureNote),
+            if (incident.actions.any((action) => action.studentId == null))
+              const Text(
+                'See case details for actions recorded against the incident.',
+              ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => _open(incident),
+                child: const Text('View incident'),
+              ),
+            ),
           ],
         ),
       ),
@@ -1773,9 +2039,9 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
   Future<void> _addAction() async {
     final types = await widget.api.getReference('action-types');
     if (!mounted) return;
-    final result = await showDialog<(IncidentLookup, String)>(
+    final result = await showDialog<(IncidentLookup, String, String)>(
       context: context,
-      builder: (_) => _ActionDialog(types: types),
+      builder: (_) => _ActionDialog(types: types, students: _incident.students),
     );
     if (result != null) {
       _mutate(
@@ -1783,6 +2049,7 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
           _incident.incidentId,
           type: result.$1,
           description: result.$2,
+          studentId: result.$3,
         ),
       );
     }
@@ -1792,9 +2059,13 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
     if (action.actionId == null) return;
     final types = await widget.api.getReference('action-types');
     if (!mounted) return;
-    final result = await showDialog<(IncidentLookup, String)>(
+    final result = await showDialog<(IncidentLookup, String, String)>(
       context: context,
-      builder: (_) => _ActionDialog(types: types, source: action),
+      builder: (_) => _ActionDialog(
+        types: types,
+        students: _incident.students,
+        source: action,
+      ),
     );
     if (result != null) {
       _mutate(
@@ -1803,6 +2074,7 @@ class _IncidentDetailViewState extends State<IncidentDetailView> {
           actionId: action.actionId!,
           type: result.$1,
           description: result.$2,
+          studentId: result.$3,
         ),
       );
     }
@@ -1962,6 +2234,17 @@ class _ActionsCard extends StatelessWidget {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Text(
+                      action.studentId == null
+                          ? 'Entire incident'
+                          : incident.students
+                                    .where(
+                                      (p) => p.personId == action.studentId,
+                                    )
+                                    .map((p) => p.name)
+                                    .firstOrNull ??
+                                displayPublicId(action.studentId!),
+                    ),
                     if (action.description.isNotEmpty) Text(action.description),
                     const SizedBox(height: 4),
                     Text(
@@ -4067,7 +4350,12 @@ class _PersonDialogState extends State<_PersonDialog> {
 }
 
 class _ActionDialog extends StatefulWidget {
-  const _ActionDialog({required this.types, this.source});
+  const _ActionDialog({
+    required this.types,
+    required this.students,
+    this.source,
+  });
+  final Iterable<IncidentPerson> students;
   final List<IncidentLookup> types;
   final IncidentAction? source;
   @override
@@ -4076,6 +4364,7 @@ class _ActionDialog extends StatefulWidget {
 
 class _ActionDialogState extends State<_ActionDialog> {
   IncidentLookup? type;
+  late String studentId = widget.source?.studentId ?? '';
   late final TextEditingController description;
   @override
   void initState() {
@@ -4102,6 +4391,7 @@ class _ActionDialogState extends State<_ActionDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.source == null ? 'Add action taken' : 'Edit action'),
+    scrollable: true,
     content: SizedBox(
       width: 440,
       child: Column(
@@ -4118,6 +4408,29 @@ class _ActionDialogState extends State<_ActionDialog> {
                 .toList(),
             onChanged: (value) => setState(() => type = value),
           ),
+          if (widget.students.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: studentId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Applies to'),
+              items: [
+                const DropdownMenuItem(
+                  value: '',
+                  child: Text('Entire incident'),
+                ),
+                for (final student in widget.students)
+                  DropdownMenuItem(
+                    value: student.personId,
+                    child: Text(
+                      '${student.name} · ${displayPublicId(student.personId)}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) => setState(() => studentId = value ?? ''),
+            ),
+          ],
           const SizedBox(height: 10),
           TextField(
             controller: description,
@@ -4136,7 +4449,11 @@ class _ActionDialogState extends State<_ActionDialog> {
       FilledButton(
         onPressed: type == null
             ? null
-            : () => Navigator.pop(context, (type!, description.text.trim())),
+            : () => Navigator.pop(context, (
+                type!,
+                description.text.trim(),
+                studentId,
+              )),
         child: Text(widget.source == null ? 'Add action' : 'Save changes'),
       ),
     ],

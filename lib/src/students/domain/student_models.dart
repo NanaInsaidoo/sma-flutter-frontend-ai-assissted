@@ -1,3 +1,4 @@
+import '../../attendance/domain/attendance_change_history.dart';
 import '../../fees/domain/fee_models.dart';
 import '../../fees/domain/class_requirement_models.dart';
 
@@ -281,9 +282,11 @@ class StudentAttendanceEntry {
   const StudentAttendanceEntry({
     required this.date,
     required this.status,
+    this.streamId,
     this.note = '',
   });
 
+  final int? streamId;
   final DateTime date;
   final String status;
   final String note;
@@ -437,6 +440,7 @@ class StudentPaymentReversal {
     required this.id,
     required this.paymentId,
     required this.paymentReference,
+    this.receiptNumber = '',
     required this.amount,
     required this.status,
     required this.reason,
@@ -452,6 +456,7 @@ class StudentPaymentReversal {
   final int id;
   final int paymentId;
   final String paymentReference;
+  final String receiptNumber;
   final double amount;
   final String status;
   final String reason;
@@ -631,7 +636,101 @@ class StudentActivity {
   final DateTime occurredOn;
 }
 
+class FormerStudent {
+  const FormerStudent({
+    required this.status,
+    this.leftOn,
+    this.balance = 0,
+    this.canPay = false,
+    required this.id,
+    required this.name,
+    required this.grade,
+    required this.term,
+    required this.year,
+  });
+
+  final String id;
+  final String name;
+  final String grade;
+  final String term;
+  final String year;
+  final String status;
+  final DateTime? leftOn;
+  final double balance;
+  final bool canPay;
+}
+
+enum StudentRegisterView { assessed, admitted, browse }
+
+class StudentRegisterEntry {
+  const StudentRegisterEntry({
+    required this.id,
+    required this.name,
+    required this.grade,
+    required this.section,
+    required this.status,
+    required this.subject,
+    this.assessedAt,
+    this.admittedAt,
+  });
+
+  final String id;
+  final String name;
+  final String grade;
+  final String section;
+  final String status;
+  final String subject;
+  final DateTime? assessedAt;
+  final DateTime? admittedAt;
+
+  bool get former => status == 'ALUMNI' || status == 'WITHDRAWN';
+  String get className => section.isEmpty || section.startsWith(grade)
+      ? (section.isEmpty ? grade : section)
+      : '$grade · $section';
+}
+
+class StudentRegisterPage {
+  const StudentRegisterPage({
+    required this.students,
+    required this.grades,
+    required this.hasNext,
+  });
+
+  final List<StudentRegisterEntry> students;
+  final List<String> grades;
+  final bool hasNext;
+}
+
+abstract interface class StudentRegisterRepository {
+  Future<StudentRegisterPage> getRegister({
+    required StudentRegisterView view,
+    required String search,
+    required String grade,
+    required int page,
+  });
+  Future<FormerStudent> getFormerStudent(String studentId);
+}
+
+abstract interface class StudentAcademicHistoryRepository {
+  bool get canViewAcademicHistory;
+  Future<List<Map<String, dynamic>>> academicPeriods(String studentId);
+  Future<Map<String, dynamic>> academicHistory(String studentId, int term);
+  Future<List<int>> academicReport(String studentId, int term, int? version);
+}
+
+abstract interface class StudentAttendanceHistoryRepository {
+  Future<List<AttendanceChangeHistoryEntry>> attendanceChanges(
+    String studentId, int streamId, DateTime day,
+  );
+  Future<List<StudentAttendanceEntry>> attendanceHistory(
+    String studentId, DateTime from, DateTime to,
+  );
+}
+
 abstract interface class StudentsRepository {
+  Future<List<FormerStudent>> getFormerStudents();
+  Future<List<int>> getFinalReport(String studentId);
+
   Future<List<EnrolledStudent>> getEnrolledStudents();
 
   Future<EnrolledStudent> getStudent(String studentId);

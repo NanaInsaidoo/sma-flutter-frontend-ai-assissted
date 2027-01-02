@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/students/presentation/students_screen.dart';
+import 'package:school_management_app/src/students/data/api_students_repository.dart';
 import 'package:school_management_app/src/students/domain/student_models.dart';
 import 'package:school_management_app/src/fees/data/fee_api_client.dart';
 import 'package:school_management_app/src/fees/domain/class_requirement_models.dart';
@@ -98,6 +99,14 @@ class _LiveReversalStudentsRepository extends FakeStudentsRepository {
   Future<EnrolledStudent> getStudent(String studentId) async => _record;
 }
 
+class _FormerStudentsRepository extends FakeStudentsRepository {
+  @override
+  Future<List<FormerStudent>> getFormerStudents() async => const [
+    FormerStudent(status: 'Graduated', id: 'STU9TABH8WY0G', name: 'Kofi Amoah', grade: 'JHS 3', term: 'Third Term', year: '2026-2027'),
+    FormerStudent(status: 'Withdrawn', id: 'STUA123456789', name: 'Ama Addo', grade: 'JHS 3', term: '', year: ''),
+  ];
+}
+
 void main() {
   Future<void> pumpStudents(
     WidgetTester tester, {
@@ -134,6 +143,92 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the live register only requests recent rows until search or browse', (tester) async {
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      expect(request.url.path, endsWith('/schools/SCH/student-register'));
+      final params = request.url.queryParameters;
+      final rows = params['search'] == 'Kofi' ? ['Kofi Amoah'] :
+          List.generate(params['view'] == 'BROWSE' ? 20 : 5, (i) => 'Student $i');
+      return http.Response(jsonEncode({
+        'students': [
+          for (final name in rows) {
+            'id': 'STU-${rows.indexOf(name)}', 'name': name, 'status': 'ACTIVE', 'grade': 'JHS 3',
+            'section': 'Section 1', 'subject': 'Science', 'assessedAt': '2026-12-30T12:00:00',
+          }
+        ],
+        'grades': ['JHS 3'],
+        'hasNext': params['view'] == 'BROWSE',
+      }), 200);
+    });
+    await pumpStudents(tester, viewerRole: 'ADMINISTRATOR', repository: ApiStudentsRepository(
+      customSchoolId: 'SCH', accessToken: 'test', viewerRole: 'ADMINISTRATOR', client: client,
+    ));
+    expect(requests.single.queryParameters, {'view': 'ASSESSED'});
+    expect(tester.widget<DataTable>(find.byType(DataTable)).rows, hasLength(5));
+    await tester.enterText(find.byKey(const Key('students-search')), 'Kofi');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters['search'], 'Kofi');
+    expect(find.text('Kofi Amoah'), findsOneWidget);
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    await tester.tap(find.text('Browse all students'));
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters['view'], 'BROWSE');
+    expect(tester.widget<DataTable>(find.byType(DataTable)).rows, hasLength(20));
+    await tester.ensureVisible(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(requests.last.queryParameters['page'], '1');
+  });
+
+  testWidgets('Former students search matches names and formatted IDs and shows published reports only', (tester) async {
+    await pumpStudents(tester, viewerRole: 'ADMINISTRATOR', repository: _FormerStudentsRepository());
+    await tester.tap(find.text('Active students'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Former students').last);
+    await tester.pumpAndSettle();
+    expect(find.text('View final report'), findsOneWidget);
+    expect(find.text('No published final report'), findsOneWidget);
+    await tester.tap(find.text('All statuses'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Withdrawn').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Kofi Amoah'), findsNothing);
+    expect(find.text('Ama Addo'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'amoah');
+    await tester.pump();
+    expect(find.text('No former students match your search.'), findsOneWidget);
+    await tester.tap(find.text('Clear filters'));
+    await tester.pumpAndSettle();
+    expect(find.text('All statuses'), findsOneWidget);
+    expect(find.text('Ama Addo'), findsOneWidget);
+    expect(find.text('Kofi Amoah'), findsOneWidget);
+    await tester.tap(find.text('Status').last);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Kofi Amoah')).dy,
+        lessThan(tester.getTopLeft(find.text('Ama Addo')).dy));
+    await tester.tap(find.text('Status').last);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Kofi Amoah')).dy,
+        greaterThan(tester.getTopLeft(find.text('Ama Addo')).dy));
+    await tester.enterText(find.byType(TextField), 'amoah');
+    await tester.pump();
+    expect(find.text('Ama Addo'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'STU-9TAB-H8-WY0G');
+    await tester.pump();
+    expect(find.text('Kofi Amoah'), findsOneWidget);
+    await tester.tap(find.text('Former students'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Active students').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Enrolled students (6)'), findsOneWidget);
+  });
 
   testWidgets('shows enrolled register and filters students', (tester) async {
     await pumpStudents(tester);

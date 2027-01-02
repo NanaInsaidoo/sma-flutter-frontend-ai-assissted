@@ -2,17 +2,14 @@ import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../domain/staff_review_models.dart';
 import '../domain/teacher_term_review_models.dart';
-import '../domain/bursar_term_closure_models.dart';
 import '../domain/headmaster_term_closure_models.dart';
 import 'teacher_review_management_panel.dart';
-import 'bursar_term_closing_screen.dart';
 import 'facility_inspection_prototype.dart';
 import 'headmaster_term_closure_screen.dart';
 
 enum _TermReviewView {
   dashboard,
   teacherReviews,
-  finance,
   staffReviews,
   facilityInspection,
 }
@@ -23,9 +20,7 @@ class TermReviewScreen extends StatefulWidget {
     required this.schoolId,
     required this.repository,
     this.teacherReviewRepository,
-    this.bursarClosureRepository,
     this.headmasterClosureRepository,
-    this.onConfirmNoFinanceActivity,
     this.reviewerUserId,
     this.reviewerDisplayName,
     this.onTermTransitioned,
@@ -36,17 +31,17 @@ class TermReviewScreen extends StatefulWidget {
     this.onOpenIncidents,
     this.onOpenSettings,
     this.onEditCurrentTermDates,
+    this.onOpenSetup,
     this.onSetUpNextTerm,
     this.onBeginNextTerm,
     this.onOpenFees,
+    this.onOpenShop,
+    this.onOpenExpenses,
   });
   final String schoolId;
   final StaffReviewRepository repository;
   final TeacherTermReviewRepository? teacherReviewRepository;
-  final BursarTermClosureRepository? bursarClosureRepository;
   final HeadmasterTermClosureRepository? headmasterClosureRepository;
-  final Future<HeadmasterTermClosure> Function(int termId)?
-  onConfirmNoFinanceActivity;
   final int? reviewerUserId;
   final String? reviewerDisplayName;
   final VoidCallback? onTermTransitioned;
@@ -57,10 +52,13 @@ class TermReviewScreen extends StatefulWidget {
   final VoidCallback? onOpenIncidents;
   final VoidCallback? onOpenSettings;
   final Future<bool> Function(int termId)? onEditCurrentTermDates;
+  final VoidCallback? onOpenSetup;
   final Future<bool> Function(int termId)? onSetUpNextTerm;
   final Future<Map<String, dynamic>> Function(int closedTermId, int nextTermId)?
   onBeginNextTerm;
   final ValueChanged<int>? onOpenFees;
+  final VoidCallback? onOpenShop;
+  final VoidCallback? onOpenExpenses;
   @override
   State<TermReviewScreen> createState() => _TermReviewScreenState();
 }
@@ -140,7 +138,6 @@ class _TermReviewScreenState extends State<TermReviewScreen> {
         return switch (_view) {
           _TermReviewView.dashboard => _dashboardView(),
           _TermReviewView.teacherReviews => _teacherReviewView(),
-          _TermReviewView.finance => _financeView(),
           _TermReviewView.staffReviews => _staffReviewView(data, rows),
           _TermReviewView.facilityInspection => FacilityInspectionPrototype(
             onBack: _backToDashboard,
@@ -167,17 +164,18 @@ class _TermReviewScreenState extends State<TermReviewScreen> {
           repository: widget.headmasterClosureRepository!,
           embedded: true,
           onEditCurrentTermDates: widget.onEditCurrentTermDates,
+          onOpenSetup: widget.onOpenSetup,
           onSetUpNextTerm: widget.onSetUpNextTerm,
           onBeginNextTerm: widget.onBeginNextTerm,
           onOpenFees: widget.onOpenFees,
-          onConfirmNoFinanceActivity: widget.onConfirmNoFinanceActivity,
           onOpenFacilities: () => _showView(_TermReviewView.facilityInspection),
           workstreamActions: {
             if (widget.teacherReviewRepository != null)
               'TEACHER_REVIEWS': () =>
                   _showView(_TermReviewView.teacherReviews),
-            if (widget.bursarClosureRepository != null)
-              'FINANCE': () => _showView(_TermReviewView.finance),
+            if (widget.onOpenShop != null) 'SHOP': widget.onOpenShop!,
+            if (widget.onOpenExpenses != null)
+              'PETTY_CASH': widget.onOpenExpenses!,
             'STAFF_REVIEWS': () => _showView(_TermReviewView.staffReviews),
             if (widget.onOpenAttendance != null)
               'STUDENT_ATTENDANCE': widget.onOpenAttendance!,
@@ -221,33 +219,6 @@ class _TermReviewScreenState extends State<TermReviewScreen> {
           onChanged: _handleWorkstreamChanged,
         ),
       ],
-    ),
-  );
-
-  Widget _financeView() => RefreshIndicator(
-    onRefresh: _refresh,
-    child: LayoutBuilder(
-      builder: (context, constraints) => ListView(
-        padding: EdgeInsets.symmetric(
-          horizontal: ((constraints.maxWidth - 1120) / 2).clamp(
-            16.0,
-            double.infinity,
-          ),
-        ).copyWith(top: 24, bottom: 48),
-        children: [
-          _backButton(),
-          const SizedBox(height: 16),
-          BursarTermClosingScreen(
-            key: ValueKey('bursar-closure-$_termGeneration'),
-            schoolId: widget.schoolId,
-            actorUserId: widget.reviewerUserId,
-            repository: widget.bursarClosureRepository!,
-            management: true,
-            embedded: true,
-            onChanged: _handleWorkstreamChanged,
-          ),
-        ],
-      ),
     ),
   );
 
@@ -409,6 +380,8 @@ class _ReviewForm extends StatefulWidget {
 }
 
 class _ReviewFormState extends State<_ReviewForm> {
+  final _formKey = GlobalKey<FormState>();
+  bool _showErrors = false;
   late StaffReview _review;
   late Map<String, int> _ratings;
   late int? _overall;
@@ -509,184 +482,226 @@ class _ReviewFormState extends State<_ReviewForm> {
         ),
       ],
     ),
-    body: ListView(
+    body: SingleChildScrollView(
       padding: EdgeInsets.symmetric(
         horizontal: ((MediaQuery.sizeOf(context).width - 720) / 2).clamp(
           12.0,
           double.infinity,
         ),
       ).copyWith(top: 24, bottom: 48),
-      children: [
-        Container(
-          decoration: _card(),
-          padding: const EdgeInsets.all(22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+      child: Form(
+        key: _formKey,
+        autovalidateMode: _showErrors
+            ? AutovalidateMode.onUserInteraction
+            : AutovalidateMode.disabled,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              decoration: _card(),
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: AppColors.green.withValues(alpha: .12),
-                    child: Text(
-                      _initials(_review.staffName),
-                      style: const TextStyle(
-                        color: AppColors.green,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _review.staffName,
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 28,
+                        backgroundColor: AppColors.green.withValues(alpha: .12),
+                        child: Text(
+                          _initials(_review.staffName),
                           style: const TextStyle(
-                            fontSize: 22,
+                            color: AppColors.green,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _review.role,
-                          style: const TextStyle(color: AppColors.muted),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _review.staffName,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _review.role,
+                              style: const TextStyle(color: AppColors.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_locked) ...[
+                    const Divider(height: 24, color: AppColors.border),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 12,
+                      runSpacing: 8,
+                      children: [
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.lock_outline,
+                              size: 18,
+                              color: Color(0xFF475467),
+                            ),
+                            SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Read-only review',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF475467),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _saving ? null : _reopen,
+                          icon: const Icon(Icons.lock_open_outlined),
+                          label: const Text('Reopen review'),
                         ),
                       ],
                     ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            _Section(
+              title: 'Performance ratings',
+              subtitle: _locked
+                  ? null
+                  : 'Rate each area from 1 (needs significant improvement) to 5 (excellent).',
+              child: Column(
+                children: [
+                  ...[..._common, ..._roleQuestions].map(
+                    (q) => _ratingField(
+                      key: ValueKey(q.$1),
+                      label: q.$2,
+                      value: _ratings[q.$1],
+                      onChanged: _locked
+                          ? null
+                          : (v) => setState(() => _ratings[q.$1] = v),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _ratingField(
+                    key: const ValueKey('overallRating'),
+                    label: 'Overall performance',
+                    value: _overall,
+                    emphasized: true,
+                    onChanged: _locked
+                        ? null
+                        : (v) => setState(() => _overall = v),
                   ),
                 ],
               ),
-              if (_locked) ...[
-                const Divider(height: 24, color: AppColors.border),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 8,
-                  children: [
-                    const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.lock_outline,
-                          size: 18,
-                          color: Color(0xFF475467),
-                        ),
-                        SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            'Read-only review',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF475467),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: _saving ? null : _reopen,
-                      icon: const Icon(Icons.lock_open_outlined),
-                      label: const Text('Reopen review'),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _Section(
-          title: 'Performance ratings',
-          subtitle: _locked
-              ? null
-              : 'Rate each area from 1 (needs significant improvement) to 5 (excellent).',
-          child: Column(
-            children: [
-              ...[..._common, ..._roleQuestions].map(
-                (q) => _RatingRow(
-                  key: ValueKey(q.$1),
-                  label: q.$2,
-                  value: _ratings[q.$1],
-                  onChanged: _locked
-                      ? null
-                      : (v) => setState(() => _ratings[q.$1] = v),
-                ),
-              ),
-              const SizedBox(height: 8),
-              _RatingRow(
-                key: const ValueKey('overallRating'),
-                label: 'Overall performance',
-                value: _overall,
-                emphasized: true,
-                onChanged: _locked ? null : (v) => setState(() => _overall = v),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        _Section(
-          title: 'Written assessment',
-          subtitle: _locked
-              ? null
-              : 'Record clear evidence and practical next steps.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _field(_strengths, 'Strengths demonstrated', required: true),
-              _field(
-                _improvements,
-                'Areas requiring improvement',
-                required: true,
-              ),
-              _field(_training, 'Support or training required'),
-              _field(
-                _actions,
-                'Recommended actions for next term',
-                required: true,
-              ),
-              _field(_comments, 'Final comments'),
-              if (_locked)
-                _savedField('Formal follow-up', _followUp ? 'Required' : 'None')
-              else
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _followUp,
-                  onChanged: (v) => setState(() => _followUp = v),
-                  title: const Text(
-                    'Formal follow-up required',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 18),
+            _Section(
+              title: 'Written assessment',
+              subtitle: _locked
+                  ? null
+                  : 'Record clear evidence and practical next steps.',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _field(_strengths, 'Strengths demonstrated', required: true),
+                  _field(
+                    _improvements,
+                    'Areas requiring improvement',
+                    required: true,
                   ),
-                  subtitle: const Text(
-                    'Flag this review for a documented follow-up next term.',
+                  _field(_training, 'Support or training required'),
+                  _field(
+                    _actions,
+                    'Recommended actions for next term',
+                    required: true,
                   ),
-                ),
-            ],
-          ),
+                  _field(_comments, 'Final comments'),
+                  if (_locked)
+                    _savedField(
+                      'Formal follow-up',
+                      _followUp ? 'Required' : 'None',
+                    )
+                  else
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _followUp,
+                      onChanged: (v) => setState(() => _followUp = v),
+                      title: const Text(
+                        'Formal follow-up required',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: const Text(
+                        'Flag this review for a documented follow-up next term.',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            if (!_locked)
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: _saving ? null : () => _save(false),
+                    child: const Text('Save draft'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _saving ? null : () => _save(true),
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('Complete review'),
+                  ),
+                ],
+              ),
+          ],
         ),
-        const SizedBox(height: 24),
-        if (!_locked)
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: _saving ? null : () => _save(false),
-                child: const Text('Save draft'),
-              ),
-              FilledButton.icon(
-                onPressed: _saving ? null : () => _save(true),
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('Complete review'),
-              ),
-            ],
-          ),
-      ],
+      ),
     ),
   );
+
+  Widget _ratingField({
+    required Key key,
+    required String label,
+    required int? value,
+    required ValueChanged<int>? onChanged,
+    bool emphasized = false,
+  }) {
+    return FormField<int>(
+      key: key,
+      initialValue: value,
+      validator: (score) => score == null || score < 1 || score > 5
+          ? 'Choose a rating from 1 to 5.'
+          : null,
+      builder: (field) => _RatingRow(
+        label: label,
+        value: value,
+        emphasized: emphasized,
+        errorText: field.errorText,
+        onChanged: onChanged == null
+            ? null
+            : (score) {
+                field.didChange(score);
+                onChanged(score);
+              },
+      ),
+    );
+  }
 
   Widget _field(
     TextEditingController controller,
@@ -696,9 +711,12 @@ class _ReviewFormState extends State<_ReviewForm> {
     if (_locked) return _savedField(label, controller.text);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
-      child: TextField(
+      child: TextFormField(
         controller: controller,
         maxLines: 3,
+        validator: (value) => required && (value ?? '').trim().isEmpty
+            ? 'Enter ${label.toLowerCase()}.'
+            : null,
         decoration: InputDecoration(
           labelText: required ? '$label *' : label,
           alignLabelWithHint: true,
@@ -741,19 +759,17 @@ class _ReviewFormState extends State<_ReviewForm> {
   );
   Future<void> _save(bool complete) async {
     if (complete) {
-      final missingRatings = [
-        ..._common,
-        ..._roleQuestions,
-      ].any((q) => !_ratings.containsKey(q.$1));
-      if (missingRatings ||
-          _overall == null ||
-          _strengths.text.trim().isEmpty ||
-          _improvements.text.trim().isEmpty ||
-          _actions.text.trim().isEmpty) {
-        _message(
-          'Complete every rating and the required written fields before completing the review.',
-          error: true,
-        );
+      final invalid = _formKey.currentState!.validateGranularly();
+      if (invalid.isNotEmpty) {
+        setState(() => _showErrors = true);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !invalid.first.mounted) return;
+          Scrollable.ensureVisible(
+            invalid.first.context,
+            alignment: 0.12,
+            duration: const Duration(milliseconds: 250),
+          );
+        });
         return;
       }
     }
@@ -772,6 +788,7 @@ class _ReviewFormState extends State<_ReviewForm> {
             );
       if (!mounted) return;
       setState(() {
+        _showErrors = false;
         if (complete) {
           _loadReview(saved);
         } else {
@@ -906,15 +923,16 @@ class _ReviewRow extends StatelessWidget {
 
 class _RatingRow extends StatelessWidget {
   const _RatingRow({
-    super.key,
     required this.label,
     required this.value,
     required this.onChanged,
+    required this.errorText,
     this.emphasized = false,
   });
   final String label;
   final int? value;
   final ValueChanged<int>? onChanged;
+  final String? errorText;
   final bool emphasized;
 
   @override
@@ -929,6 +947,7 @@ class _RatingRow extends StatelessWidget {
     );
     final onScoreChanged = onChanged;
     final score = value;
+    final hasError = errorText != null;
     final rating = onScoreChanged == null
         ? Text(
             score == null ? 'No score recorded' : '$score / 5',
@@ -943,23 +962,38 @@ class _RatingRow extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
-        color: emphasized ? AppColors.greenSoft : AppColors.background,
-        border: Border.all(color: AppColors.border),
+        color: hasError
+            ? colors.error.withValues(alpha: .06)
+            : emphasized
+            ? AppColors.greenSoft
+            : AppColors.background,
+        border: Border.all(color: hasError ? colors.error : AppColors.border),
         borderRadius: BorderRadius.circular(10),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < 488) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [criterion, const SizedBox(height: 4), rating],
-            );
-          }
-          return Row(
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(child: criterion),
-              const SizedBox(width: 16),
-              rating,
+              if (constraints.maxWidth < 488) ...[
+                criterion,
+                const SizedBox(height: 4),
+                rating,
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: criterion),
+                    const SizedBox(width: 16),
+                    rating,
+                  ],
+                ),
+              if (hasError) ...[
+                const SizedBox(height: 4),
+                Text(
+                  errorText!,
+                  style: TextStyle(color: colors.error, fontSize: 13),
+                ),
+              ],
             ],
           );
         },
@@ -973,8 +1007,8 @@ class _RatingRow extends StatelessWidget {
       child: SegmentedButton<int>(
         expandedInsets: EdgeInsets.zero,
         showSelectedIcon: false,
-        emptySelectionAllowed: value == null,
-        selected: {if (value != null) value!},
+        emptySelectionAllowed: value == null || value! < 1 || value! > 5,
+        selected: {if (value != null && value! >= 1 && value! <= 5) value!},
         onSelectionChanged: (selection) => onScoreChanged(selection.single),
         style: ButtonStyle(
           padding: const WidgetStatePropertyAll(EdgeInsets.zero),

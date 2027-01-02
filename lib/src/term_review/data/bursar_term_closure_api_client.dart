@@ -32,14 +32,14 @@ class BursarTermClosureApiClient implements BursarTermClosureRepository {
     body: {'actorUserId': actorUserId, 'reason': reason},
   );
   @override
-  Future<BursarTermClosure> reopen(
+  Future<BursarTermClosure> returnApproved(
     String s, {
     required int? actorUserId,
     required String reason,
   }) => _call(
     'POST',
     s,
-    action: 'reopen',
+    action: 'return-approved',
     body: {'actorUserId': actorUserId, 'reason': reason},
   );
   @override
@@ -58,7 +58,6 @@ class BursarTermClosureApiClient implements BursarTermClosureRepository {
     'bursarUserId': i.actorUserId,
     'feesReviewed': i.feesReviewed,
     'paymentsReconciled': i.paymentsReconciled,
-    'pettyCashClosed': i.pettyCashClosed,
     'recommendationsReviewed': i.recommendationsReviewed,
     'cashTotal': i.cashTotal,
     'bankTotal': i.bankTotal,
@@ -117,8 +116,6 @@ class BursarTermClosureApiClient implements BursarTermClosureRepository {
       consolidatedRecommendations: list('consolidatedRecommendations'),
       feesReviewed: j['feesReviewed'] == true,
       paymentsReconciled: j['paymentsReconciled'] == true,
-      pettyCashClosed: j['pettyCashClosed'] == true,
-      pettyCashBlocker: j['pettyCashBlocker']?.toString(),
       recommendationsReviewed: j['recommendationsReviewed'] == true,
       cashTotal: d(j['cashTotal']),
       bankTotal: d(j['bankTotal']),
@@ -126,6 +123,8 @@ class BursarTermClosureApiClient implements BursarTermClosureRepository {
       discrepancyExplanation: '${j['discrepancyExplanation'] ?? ''}',
       unresolvedItems: '${j['unresolvedItems'] ?? ''}',
       snapshotLocked: j['snapshotLocked'] == true,
+      figuresChanged: j['figuresChanged'] == true,
+      signedOff: j['signedOff'] == true,
       submittedAt: DateTime.tryParse('${j['submittedAt'] ?? ''}'),
       approvedAt: DateTime.tryParse('${j['approvedAt'] ?? ''}'),
       approvedBy: j['approvedBy'] == null ? null : n(j['approvedBy']),

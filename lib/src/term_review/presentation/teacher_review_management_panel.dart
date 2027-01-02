@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
 import '../domain/teacher_term_review_models.dart';
+import 'teacher_term_closing_screen.dart';
 
 class TeacherReviewManagementPanel extends StatefulWidget {
   const TeacherReviewManagementPanel({
@@ -34,6 +35,24 @@ class _TeacherReviewManagementPanelState
     setState(() {
       future = widget.repository.getDashboard(widget.schoolId);
     });
+  }
+
+  Future<void> _openMyReview(int userId) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('My term review')),
+          body: TeacherTermClosingScreen(
+            schoolId: widget.schoolId,
+            teacherUserId: userId,
+            repository: widget.repository,
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    reload();
+    widget.onChanged?.call();
   }
 
   @override
@@ -259,11 +278,23 @@ class _TeacherReviewManagementPanelState
       ],
     );
     final status = _TeacherStatus(teacher.status);
-    final action = teacher.status == 'SUBMITTED' || teacher.status == 'CLOSED'
+    final isMyReview =
+        teacher.teacherUserId == widget.actorUserId &&
+        (teacher.status == 'DRAFT' || teacher.status == 'NOT_STARTED');
+    final action = isMyReview
+        ? TextButton(
+            onPressed: () => _openMyReview(teacher.teacherUserId),
+            child: const Text('Complete my review'),
+          )
+        : teacher.status == 'SUBMITTED' || teacher.status == 'CLOSED'
         ? TextButton.icon(
             onPressed: () => _reopenTeacher(teacher),
             icon: const Icon(Icons.lock_open_outlined, size: 17),
-            label: const Text('Reopen review'),
+            label: Text(
+              teacher.teacherUserId == widget.actorUserId
+                  ? 'Reopen my review'
+                  : 'Reopen review',
+            ),
           )
         : null;
     return Padding(
@@ -452,14 +483,28 @@ class _TeacherReviewManagementPanelState
       ),
     );
     if (reason != null && mounted) {
-      await widget.repository.reopen(
-        widget.schoolId,
-        t.teacherUserId,
-        actorUserId: widget.actorUserId,
-        reason: reason,
-      );
-      reload();
-      widget.onChanged?.call();
+      try {
+        await widget.repository.reopen(
+          widget.schoolId,
+          t.teacherUserId,
+          actorUserId: widget.actorUserId,
+          reason: reason,
+        );
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(error.toString())));
+        }
+        return;
+      }
+      if (!mounted) return;
+      if (t.teacherUserId == widget.actorUserId) {
+        await _openMyReview(t.teacherUserId);
+      } else {
+        reload();
+        widget.onChanged?.call();
+      }
     }
   }
 

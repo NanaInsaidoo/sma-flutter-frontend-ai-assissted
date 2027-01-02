@@ -13,7 +13,6 @@ class BursarTermClosure {
     required this.consolidatedRecommendations,
     required this.feesReviewed,
     required this.paymentsReconciled,
-    required this.pettyCashClosed,
     required this.recommendationsReviewed,
     required this.cashTotal,
     required this.bankTotal,
@@ -21,19 +20,20 @@ class BursarTermClosure {
     required this.discrepancyExplanation,
     required this.unresolvedItems,
     this.snapshotLocked = false,
+    this.figuresChanged = false,
+    this.signedOff = false,
     this.submittedAt,
     this.approvedAt,
     this.approvedBy,
     this.reviewReason = '',
-    this.pettyCashBlocker,
   });
   final int termId, pendingAdjustmentCount, pendingReversalCount;
   final String status, discrepancyExplanation, unresolvedItems;
   final bool snapshotLocked;
+  final bool figuresChanged, signedOff;
   final DateTime? submittedAt, approvedAt;
   final int? approvedBy;
   final String reviewReason;
-  final String? pettyCashBlocker;
   final double expectedFees,
       collectedFees,
       waivedFees,
@@ -42,10 +42,7 @@ class BursarTermClosure {
       cashTotal,
       bankTotal,
       mobileMoneyTotal;
-  final bool feesReviewed,
-      paymentsReconciled,
-      pettyCashClosed,
-      recommendationsReviewed;
+  final bool feesReviewed, paymentsReconciled, recommendationsReviewed;
   final List<Map<String, dynamic>> teacherRecommendations,
       consolidatedRecommendations;
   bool get noFinanceActivity => status == 'NO_FINANCE_ACTIVITY';
@@ -59,7 +56,6 @@ class BursarTermClosureInput {
     required this.actorUserId,
     required this.feesReviewed,
     required this.paymentsReconciled,
-    required this.pettyCashClosed,
     required this.recommendationsReviewed,
     required this.cashTotal,
     required this.bankTotal,
@@ -69,10 +65,7 @@ class BursarTermClosureInput {
     required this.consolidatedRecommendations,
   });
   final int? actorUserId;
-  final bool feesReviewed,
-      paymentsReconciled,
-      pettyCashClosed,
-      recommendationsReviewed;
+  final bool feesReviewed, paymentsReconciled, recommendationsReviewed;
   final double cashTotal, bankTotal, mobileMoneyTotal;
   final String discrepancyExplanation, unresolvedItems;
   final List<Map<String, dynamic>> consolidatedRecommendations;
@@ -98,7 +91,7 @@ abstract class BursarTermClosureRepository {
     required int? actorUserId,
     required String reason,
   });
-  Future<BursarTermClosure> reopen(
+  Future<BursarTermClosure> returnApproved(
     String schoolId, {
     required int? actorUserId,
     required String reason,

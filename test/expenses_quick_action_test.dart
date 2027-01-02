@@ -12,14 +12,13 @@ import 'package:school_management_app/src/expenses/presentation/expenses_screen.
 import 'package:school_management_app/src/theme/app_theme.dart';
 
 void main() {
-  testWidgets('administrator can close a balanced reconciliation', (
+  testWidgets('completed counts show the audit record without a second close action', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1600, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    var closeCalls = 0;
     final client = MockClient((request) async {
       final path = request.url.path;
       Object data = <dynamic>[];
@@ -36,21 +35,17 @@ void main() {
             {
               'id': 51,
               'reconciliationCode': 'REC-FINAL',
-              'status': closeCalls == 0 ? 'CONFIRMED' : 'VARIANCE_CLOSED',
+              'status': 'VARIANCE_CLOSED',
               'requestedAt': '2026-11-12T10:00:00',
               'confirmedAt': '2026-11-12T11:00:00',
               'expectedCash': 80,
               'expectedMomo': 0,
               'actualCash': 80,
               'actualMomo': 0,
-              if (closeCalls > 0) 'closedAt': '2026-11-12T12:00:00',
+              'closedAt': '2026-11-12T12:00:00',
             },
           ],
         };
-      } else if (path.endsWith('/finance/reconciliations/51/close')) {
-        expect(request.method, 'POST');
-        closeCalls++;
-        data = {'id': 51};
       }
       return http.Response(jsonEncode({'data': data}), 200);
     });
@@ -80,18 +75,6 @@ void main() {
     await tester.ensureVisible(find.text('REC-FINAL'));
     await tester.tap(find.text('REC-FINAL'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Close reconciliation'));
-    await tester.tap(find.text('Close reconciliation'));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text('Close reconciliation'),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(closeCalls, 1);
     expect(find.text('Reconciliation closed'), findsOneWidget);
     expect(find.text('Close reconciliation'), findsNothing);
   });
@@ -4407,7 +4390,7 @@ void main() {
               'requestedByUserId': 1,
               'assignedTo': 'Julis Attaka',
               'assignedToUserId': 2,
-              'status': review == null ? 'AWAITING_REVIEW' : 'CONFIRMED',
+              'status': review == null ? 'AWAITING_REVIEW' : 'VARIANCE_CLOSED',
               'expectedCash': 500,
               'expectedMomo': 100,
               'actualCash': 500,
@@ -4418,12 +4401,14 @@ void main() {
               if (review != null) ...{
                 'reviewedAt': '2026-09-11',
                 'reviewedBy': 'Ben Benasco',
+                'closedAt': '2026-09-11',
+                'closedBy': 'Ben Benasco',
               },
             },
           ];
         } else if (path.endsWith('/finance/reconciliations/91/review')) {
           review = jsonDecode(request.body) as Map<String, dynamic>;
-          data = {'status': 'CONFIRMED'};
+          data = {'status': 'VARIANCE_CLOSED'};
         }
         return http.Response(
           jsonEncode({'data': data}),
@@ -4484,7 +4469,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(review, {'actualCash': 500, 'actualMomo': 100});
       expect(find.text('Confirm count'), findsNothing);
-      expect(find.text('Confirmed · Julis Attaka'), findsOneWidget);
+      expect(find.text('Closed · Julis Attaka'), findsOneWidget);
+      expect(find.text('Reconciliation closed'), findsOneWidget);
+      expect(find.text('Close reconciliation'), findsNothing);
       await tester.tap(find.text('More details'));
       await tester.pumpAndSettle();
       expect(find.text('Custodian confirmed'), findsOneWidget);
@@ -5338,7 +5325,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('finance reports preview and export current-term records', (
+  testWidgets('finance reports preview and export records by academic term', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1800, 1200);
@@ -5436,6 +5423,59 @@ void main() {
       dynamic data;
       if (request.url.path.endsWith('/academic-context/current')) {
         data = {'academicTermId': 10};
+      } else if (request.url.path.endsWith('/academic-terms')) {
+        data = [
+          {
+            'id': 10,
+            'termType': 'Third Term',
+            'academicYear': '2026-2027',
+            'startDate': '2026-12-31',
+            'endDate': '2027-01-16',
+            'isCurrentTerm': true,
+          },
+          {
+            'id': 9,
+            'termType': 'Second Term',
+            'academicYear': '2026-2027',
+            'startDate': [2026, 12, 1],
+            'endDate': [2026, 12, 30],
+            'isClosed': true,
+          },
+        ];
+      } else if (request.url.path.endsWith('/finance/cycles/9')) {
+        data = {
+          'id': 11,
+          'academicTermId': 9,
+          'customSchoolId': 'SCH-001',
+          'status': 'CARRIED_FORWARD',
+          'cashBalance': 960,
+          'momoBalance': 0,
+        };
+      } else if (request.url.queryParameters['academicTermId'] == '9') {
+        data = request.url.path.endsWith('/finance/transactions')
+            ? [
+                {
+                  'id': 501,
+                  'transactionCode': 'TOP-HISTORY-1',
+                  'transactionType': 'TOP_UP',
+                  'status': 'CONFIRMED',
+                  'cashAmount': 1000,
+                  'actualAmount': 1000,
+                  'confirmedAt': '2026-08-12T10:00:00',
+                  'transactionDate': '2026-08-12',
+                },
+                {
+                  'id': 502,
+                  'transactionCode': 'EXP-HISTORY-1',
+                  'transactionType': 'EXPENSE',
+                  'sourcePocket': 'CASH',
+                  'paymentChannel': 'CASH',
+                  'status': 'COMPLETE',
+                  'actualAmount': 40,
+                  'transactionDate': '2026-08-13',
+                },
+              ]
+            : [];
       } else if (request.url.path.endsWith('/finance/overview')) {
         data = {
           'cycle': {'id': 12, 'status': 'ACTIVE', 'floatApprovedAmount': 1000},
@@ -5590,6 +5630,43 @@ void main() {
     expect(downloadedCsv, isNot(contains('"...12345678"')));
     expect('EXP-REPORT-701'.allMatches(downloadedCsv!).length, 1);
     expect(downloadedCsv, isNot(contains('"EXP-REPORT-702"')));
+
+    Future<void> selectTerm(String label) async {
+      await tester.tap(find.byKey(const ValueKey('finance-report-term')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await selectReport('Petty cash ledger');
+    await selectTerm('Second Term · 2026-2027');
+    expect(find.text('1–30 Dec 2026'), findsOneWidget);
+    expect(
+      find.text('Closing balance (carried forward) · GH¢960'),
+      findsOneWidget,
+    );
+    expect(find.text('TOP-HISTORY-1'), findsOneWidget);
+    expect(find.text('GHS 40.00'), findsOneWidget);
+    expect(find.text('TOP-REPORT-801'), findsNothing);
+    await tester.tap(find.text('Download CSV'));
+    await tester.pumpAndSettle();
+    expect(downloadedCsvName, startsWith('petty-cash-ledger-SCH-001-term-9-'));
+    expect(
+      downloadedCsv,
+      contains('"Academic term","Second Term · 2026-2027"'),
+    );
+    expect(downloadedCsv, contains('"Term dates","1–30 Dec 2026"'));
+    expect(
+      downloadedCsv,
+      contains('"Closing balance (carried forward)","GHS 960.00"'),
+    );
+    expect(downloadedCsv, contains('"TOP-HISTORY-1"'));
+    expect(downloadedCsv, contains('"EXP-HISTORY-1"'));
+    expect(downloadedCsv, isNot(contains('TOP-REPORT-801')));
+    await selectTerm('Third Term · 2026-2027 (Current)');
+    expect(find.text('31 Dec 2026 – 16 Jan 2027'), findsOneWidget);
+    expect(find.text('Current pocket balance · GH¢600'), findsOneWidget);
+    expect(find.text('TOP-HISTORY-1'), findsNothing);
 
     for (final (label, reference, fileStem) in [
       ('Petty cash ledger', 'TOP-REPORT-801', 'petty-cash-ledger'),

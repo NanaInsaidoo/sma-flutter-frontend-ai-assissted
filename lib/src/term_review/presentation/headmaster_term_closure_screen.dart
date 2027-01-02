@@ -13,11 +13,11 @@ class HeadmasterTermClosureScreen extends StatefulWidget {
     this.actorUserId,
     this.onTermTransitioned,
     this.onEditCurrentTermDates,
+    this.onOpenSetup,
     this.onSetUpNextTerm,
     this.onBeginNextTerm,
     this.onOpenFees,
     this.onOpenFacilities,
-    this.onConfirmNoFinanceActivity,
     this.embedded = false,
     this.workstreamActions = const {},
   });
@@ -26,13 +26,12 @@ class HeadmasterTermClosureScreen extends StatefulWidget {
   final int? actorUserId;
   final VoidCallback? onTermTransitioned;
   final Future<bool> Function(int termId)? onEditCurrentTermDates;
+  final VoidCallback? onOpenSetup;
   final Future<bool> Function(int termId)? onSetUpNextTerm;
   final Future<Map<String, dynamic>> Function(int closedTermId, int nextTermId)?
   onBeginNextTerm;
   final ValueChanged<int>? onOpenFees;
   final VoidCallback? onOpenFacilities;
-  final Future<HeadmasterTermClosure> Function(int termId)?
-  onConfirmNoFinanceActivity;
   final bool embedded;
   final Map<String, VoidCallback> workstreamActions;
   @override
@@ -141,6 +140,25 @@ class _State extends State<HeadmasterTermClosureScreen> {
       closure.termClosed && closure.transition['status'] == 'PENDING_SETUP';
 
   Widget _dashboard(HeadmasterTermClosure x) {
+    if (_setupPending(x) && widget.onOpenSetup != null) {
+      final previous = _termLabel(x, 'currentTermName', 'This term');
+      final next = _termLabel(x, 'nextTermName', 'new term');
+      return _card(Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _sectionHeading('$previous is complete', 'The closing record is saved.'),
+          const SizedBox(height: 18),
+          Wrap(spacing: 12, runSpacing: 10, children: [
+            OutlinedButton.icon(
+              onPressed: openReport,
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: const Text('Management report'),
+            ),
+            FilledButton(onPressed: widget.onOpenSetup, child: Text('Begin $next')),
+          ]),
+        ],
+      ));
+    }
     if (_setupPending(x)) return _pendingSetup(x);
     final blockers = x.items
         .where((item) => item.severity == 'BLOCKER' && !item.ready)
@@ -474,6 +492,24 @@ class _State extends State<HeadmasterTermClosureScreen> {
   }) {
     final status = _actionStatus(item);
     final color = _actionStatusColor(status);
+    final indicator = item.reconciliation
+        ? Tooltip(
+            message: 'Updated when the responsible person selects Close term',
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: Checkbox(
+                value: item.ready,
+                onChanged: null,
+                fillColor: WidgetStatePropertyAll(
+                  item.ready ? AppColors.green : Colors.transparent,
+                ),
+                checkColor: Colors.white,
+                side: BorderSide(color: color, width: 1.6),
+              ),
+            ),
+          )
+        : Icon(_actionStatusIcon(status), color: color, size: 22);
     final isFacilities = item.key == 'FACILITIES';
     final VoidCallback? openWorkstream = isFacilities
         ? widget.onOpenFacilities ?? _openFacilitiesDialog
@@ -483,12 +519,6 @@ class _State extends State<HeadmasterTermClosureScreen> {
         : null;
     final action = reviewWarning ?? (isFacilities ? null : openWorkstream);
     final title = _actionTitle(item.label, openWorkstream ?? reviewWarning);
-    final showFinanceOptions =
-        item.key == 'FINANCE' &&
-        !item.ready &&
-        item.canConfirmNoFinanceActivity &&
-        data?.termClosed == false &&
-        widget.onConfirmNoFinanceActivity != null;
     final buttons = [
       if (isFacilities)
         OutlinedButton.icon(
@@ -507,25 +537,19 @@ class _State extends State<HeadmasterTermClosureScreen> {
           ),
           label: Text(_actionLabel(item)),
         ),
-      if (showFinanceOptions)
-        PopupMenuButton<String>(
-          enabled: !saving,
-          tooltip: 'Finance options',
-          icon: const Icon(Icons.more_horiz),
-          onSelected: (_) => _confirmNoFinanceActivity(),
-          itemBuilder: (_) => const [
-            PopupMenuItem(
-              value: 'confirm',
-              child: Text('Confirm no finance activity'),
-            ),
-          ],
-        ),
     ];
-    final decoration = showDivider
-        ? const BoxDecoration(
-            border: Border(bottom: BorderSide(color: AppColors.border)),
-          )
-        : null;
+    final needsAttention =
+        !item.ready && !_isReviewedWarning(item) && !_isScheduleItem(item);
+    final decoration = BoxDecoration(
+      color: needsAttention
+          ? (item.warning ? AppColors.amber : AppColors.red).withValues(
+              alpha: .06,
+            )
+          : null,
+      border: showDivider
+          ? const Border(bottom: BorderSide(color: AppColors.border))
+          : null,
+    );
     if (compact) {
       return Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
@@ -538,11 +562,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
               children: [
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
-                  child: Icon(
-                    _actionStatusIcon(status),
-                    color: color,
-                    size: 22,
-                  ),
+                  child: indicator,
                 ),
                 const SizedBox(width: 10),
                 Expanded(child: title),
@@ -592,10 +612,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
         children: [
           SizedBox(
             width: 34,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Icon(_actionStatusIcon(status), color: color, size: 22),
-            ),
+            child: Align(alignment: Alignment.centerLeft, child: indicator),
           ),
           Expanded(
             flex: 5,
@@ -606,7 +623,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
                 const SizedBox(height: 3),
                 Text(
                   item.detail,
-                  maxLines: 2,
+                  maxLines: item.reconciliation ? null : 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: AppColors.muted, fontSize: 13),
                 ),
@@ -662,7 +679,6 @@ class _State extends State<HeadmasterTermClosureScreen> {
   }
 
   String _actionStatus(TermClosureItem item) {
-    if (item.noFinanceActivity) return 'Not applicable';
     if (item.ready) return 'Complete';
     if (_isScheduleItem(item)) return 'Scheduled';
     if (_isReviewedWarning(item)) return 'Reviewed';
@@ -719,7 +735,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
       return 'Academic';
     }
     if (key.contains('ATTENDANCE')) return 'Attendance';
-    if (key.contains('FINANCE')) return 'Finance';
+    if (item.reconciliation) return 'Finance';
     if (key.contains('STAFF')) return 'Staff';
     if (key.contains('INCIDENT')) return 'Student welfare';
     if (key.contains('FACILIT')) return 'Operations';
@@ -734,11 +750,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
     if (item.warning) return 'Review warning';
     if (item.ready) return 'View';
     if (key.contains('TEACHER')) return 'Review teachers';
-    if (key.contains('FINANCE')) {
-      return _actionStatus(item) == 'Not started'
-          ? 'Start closure'
-          : 'Continue closure';
-    }
+    if (key == 'PETTY_CASH') return 'Open petty cash';
     if (key.contains('STAFF_REVIEWS')) return 'Review staff';
     if (key.contains('EVALUATION')) return 'Approve evaluations';
     if (key.contains('REPORT_CORRECTION')) return 'Review corrections';
@@ -746,39 +758,6 @@ class _State extends State<HeadmasterTermClosureScreen> {
     if (key.contains('ATTENDANCE')) return 'Review attendance';
     if (key.contains('INCIDENT')) return 'Review incidents';
     return 'Go to area';
-  }
-
-  Future<void> _confirmNoFinanceActivity() async {
-    final confirm = widget.onConfirmNoFinanceActivity;
-    final termId = data?.termId;
-    if (saving || confirm == null || termId == null) return;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Confirm no finance activity'),
-        content: const SizedBox(
-          width: 416,
-          child: Text(
-            'Confirm this term had no fee charges, payments, expenses or '
-            'petty-cash setup. The app will check the term’s records before '
-            'marking Finance and petty cash as not applicable.',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Confirm'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true || saving) return;
-    await run(() => confirm(termId), 'No finance activity confirmed.');
   }
 
   Future<void> _openWarning(TermClosureItem item) async {
@@ -810,9 +789,16 @@ class _State extends State<HeadmasterTermClosureScreen> {
                   autofocus: !locked,
                   maxLines: 3,
                   onChanged: (_) => setDialogState(() {}),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Reason for accepting this warning',
-                    helperText: 'Required if the warning remains at closure.',
+                    helperText:
+                        'Enter at least 5 characters to accept this warning.',
+                    errorText:
+                        !locked &&
+                            controller.text.isNotEmpty &&
+                            controller.text.trim().length < 5
+                        ? 'Enter at least 5 characters.'
+                        : null,
                     alignLabelWithHint: true,
                   ),
                 ),
@@ -1076,11 +1062,11 @@ class _State extends State<HeadmasterTermClosureScreen> {
                   runSpacing: 10,
                   children: [
                     _transitionValue(
-                      'Teaching starts',
+                      'Academic work starts',
                       _transitionDate(preview['teachingStartDate']),
                     ),
                     _transitionValue(
-                      'Teaching ends',
+                      'Academic work ends',
                       _transitionDate(preview['teachingEndDate']),
                     ),
                     _transitionValue(
@@ -1091,7 +1077,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '${preview['promotionsResolvable'] ?? 0} of ${preview['students'] ?? 0} student progression decisions ready.',
+                  '${preview['promotionsResolvable'] ?? 0} of ${preview['students'] ?? 0} student placements ready.',
                 ),
                 const SizedBox(height: 6),
               ],
@@ -1239,7 +1225,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Later'),
           ),
-          if (widget.onSetUpNextTerm != null)
+          if (widget.onOpenSetup != null || widget.onSetUpNextTerm != null)
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
               child: Text('Begin $nextName'),
@@ -1247,7 +1233,12 @@ class _State extends State<HeadmasterTermClosureScreen> {
         ],
       ),
     );
-    if (mounted && beginSetup == true) await _setUpNextTerm(closure.termId);
+    if (!mounted || beginSetup != true) return;
+    if (widget.onOpenSetup != null) {
+      widget.onOpenSetup!();
+    } else {
+      await _setUpNextTerm(closure.termId);
+    }
   }
 
   String _closureMessage(
@@ -1372,11 +1363,11 @@ class _State extends State<HeadmasterTermClosureScreen> {
               runSpacing: 12,
               children: [
                 _transitionValue(
-                  'Teaching starts',
+                  'Academic work starts',
                   _transitionDate(preview['teachingStartDate']),
                 ),
                 _transitionValue(
-                  'Teaching ends',
+                  'Academic work ends',
                   _transitionDate(preview['teachingEndDate']),
                 ),
                 _transitionValue(
@@ -1522,73 +1513,115 @@ class _State extends State<HeadmasterTermClosureScreen> {
     'Closure draft saved.',
   );
   Future<void> closeTerm() async {
+    if (saving) return;
     final c = TextEditingController();
+    var closing = false;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (x) => AlertDialog(
-        title: const Text('Close this term?'),
-        content: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'This saves the closing record. You can set up and begin the next term afterward.',
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, updateDialog) {
+          if (closing) {
+            return const PopScope(
+              canPop: false,
+              child: AlertDialog(
+                title: Text('Closing term…'),
+                content: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    ),
+                    SizedBox(width: 16),
+                    Flexible(child: Text('Saving the term closing record.')),
+                  ],
                 ),
-                const SizedBox(height: 14),
-                const Text(
-                  'Type CLOSE TERM to continue.',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            );
+          }
+          return AlertDialog(
+            title: const Text('Close this term?'),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'This saves the academic closing record. Shop and petty-cash transactions can continue. You can set up and begin the next term afterward.',
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Type CLOSE TERM to continue.',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 14),
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: c,
+                      builder: (_, value, _) => TextField(
+                        controller: c,
+                        autofocus: true,
+                        decoration: InputDecoration(
+                          labelText: 'Confirmation',
+                          errorText:
+                              value.text.isNotEmpty &&
+                                  value.text.trim() != 'CLOSE TERM'
+                              ? 'Type CLOSE TERM exactly.'
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: c,
-                  autofocus: true,
-                  decoration: const InputDecoration(labelText: 'Confirmation'),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(x, false),
-            child: const Text('Cancel'),
-          ),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: c,
-            builder: (context, value, child) => FilledButton(
-              onPressed: value.text.trim() == 'CLOSE TERM'
-                  ? () => Navigator.pop(x, true)
-                  : null,
-              child: child,
-            ),
-            child: const Text('Close term'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: c,
+                builder: (context, value, child) => FilledButton(
+                  onPressed: value.text.trim() == 'CLOSE TERM'
+                      ? () async {
+                          if (closing || !mounted) return;
+                          updateDialog(() => closing = true);
+                          await run(
+                            () => widget.repository.close(
+                              widget.schoolId,
+                              input(confirmation: 'CLOSE TERM'),
+                            ),
+                            'The term is closed.',
+                          );
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext, true);
+                          }
+                        }
+                      : null,
+                  child: child,
+                ),
+                child: const Text('Close term'),
+              ),
+            ],
+          );
+        },
       ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) => c.dispose());
-    if (confirmed == true) {
-      await run(
-        () => widget.repository.close(
-          widget.schoolId,
-          input(confirmation: 'CLOSE TERM'),
-        ),
-        'The term is closed.',
-      );
-      final closed = data;
-      if (!mounted || closed == null || !closed.termClosed) return;
-      if (_setupPending(closed)) {
-        await _showClosureComplete(closed);
-      } else if (closed.transition.isNotEmpty) {
-        await _showTransitionComplete(closed.transition);
-        if (!mounted) return;
-        await _reloadCurrentTerm();
-        if (mounted) widget.onTermTransitioned?.call();
-      }
+    final closed = data;
+    if (confirmed != true || !mounted || closed == null || !closed.termClosed) {
+      return;
+    }
+    if (_setupPending(closed)) {
+      await _showClosureComplete(closed);
+    } else if (closed.transition.isNotEmpty) {
+      await _showTransitionComplete(closed.transition);
+      if (!mounted) return;
+      await _reloadCurrentTerm();
+      if (mounted) widget.onTermTransitioned?.call();
     }
   }
 
@@ -1622,7 +1655,7 @@ class _State extends State<HeadmasterTermClosureScreen> {
               ),
             const SizedBox(height: 10),
             const Text(
-              'Vacation admissions, fees and payments are available. Academic activity before teaching starts will show a warning and require a reason.',
+              'Vacation admissions, fees and payments are available. Starting academic work early will show a warning and require a reason.',
               style: TextStyle(color: AppColors.muted),
             ),
           ],

@@ -43,6 +43,64 @@ void main() {
     expect(page.logs.single.actorName, 'Eric GoM');
   });
 
+  testWidgets('parent activity opens the matching session, including pending changes', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const session = '1ebf5173-f04f-46ba-a7da-6457c2a24370';
+    final row = {
+      ..._record,
+      'customSchoolId': 'MAPLE',
+      'subjectUsername': 'G1',
+      'subjectDisplayName': 'Akosua Sarpong',
+      'performedByDisplayName': 'Ama Mensah',
+      'actionType': 'PARENT_IMPERSONATION',
+      'description': 'Submitted student changes for approval',
+      'metadata': jsonEncode({
+        'Session': session, 'Household': 'Sarpong Household',
+        'Proposed fields': 'Date of birth', 'Outcome': 'Pending approval',
+        'Change request': '57', 'Approver': 'Nana'
+      })
+    };
+    Uri? request;
+    final client = MockClient((req) async {
+      if (req.url.path.endsWith('/scopes')) {
+        return http.Response('[{"value":"school:MAPLE","type":"SCHOOL","label":"Maple Academy"}]', 200);
+      }
+      if (req.url.path.endsWith('/statistics')) return http.Response('{}', 200);
+      final timeline = req.url.queryParameters['search'] == session;
+      if (timeline) request = req.url;
+      return http.Response(jsonEncode({
+        'logs': [
+          row,
+          if (timeline) ...[
+            {...row, 'id': 40, 'description': 'Started parent session', 'metadata': jsonEncode({'Session':session})},
+            {...row, 'id': 39, 'description': 'Unrelated session', 'metadata': '{"Session":"other"}'},
+          ],
+        ], 'totalPages':1,
+      }), 200);
+    });
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light, home: Scaffold(
+      body: AuditActivityScreen(repository: AuditApiClient(accessToken:'token', client: client)),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('audit-action-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Parent impersonation').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Submitted student changes for approval'));
+    await tester.pumpAndSettle();
+    expect(request?.queryParameters['scopeKey'], 'school:MAPLE');
+    expect(request?.queryParameters['actionType'], 'PARENT_IMPERSONATION');
+    expect(request?.queryParameters.containsKey('startDate'), isFalse);
+    expect(find.text('Ama Mensah assisted Akosua Sarpong'), findsOneWidget);
+    expect(find.text('Started parent session'), findsOneWidget);
+    expect(find.text('Proposed fields · Date of birth'), findsOneWidget);
+    expect(find.text('Outcome · Pending approval'), findsOneWidget);
+    expect(find.text('Unrelated session'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('administrator can review and open audit activity', (
     tester,
   ) async {

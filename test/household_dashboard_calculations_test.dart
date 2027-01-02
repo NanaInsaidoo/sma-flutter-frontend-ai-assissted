@@ -3,6 +3,16 @@ import 'package:school_management_app/src/admissions/domain/household_dashboard_
 import 'package:school_management_app/src/fees/domain/fee_models.dart';
 
 void main() {
+  test('former children stay visible while owed or when the balance is unknown', () {
+    for (final status in ['WITHDRAWN', 'ALUMNI']) {
+      expect(showInHousehold(status, _account(balance: 350)), isTrue);
+      expect(showInHousehold(status, _account(balance: 0)), isFalse);
+      expect(showInHousehold(status, _account(balance: -25)), isFalse);
+      expect(showInHousehold(status, null), isTrue);
+    }
+    expect(showInHousehold('ACTIVE', _account(balance: 0)), isTrue);
+  });
+
   test('empty zero-balance account is not assessed, never settled', () {
     final account = _account(balance: 0);
     expect(householdHasAssessedFees(account), isFalse);

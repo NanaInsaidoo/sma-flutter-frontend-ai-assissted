@@ -141,6 +141,11 @@ void main() {
     expect(find.text('Esi Assessment'), findsOneWidget);
     expect(find.text('Headteacher'), findsNothing);
     expect(find.text('Assistant head'), findsNothing);
+    await tester.ensureVisible(find.text('Submit inspection'));
+    await tester.tap(find.text('Submit inspection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select a condition.').hitTestable(), findsWidgets);
+    expect(find.text('Select a condition.'), findsWidgets);
   });
 
   testWidgets(

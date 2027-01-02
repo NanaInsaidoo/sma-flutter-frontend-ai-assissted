@@ -290,6 +290,39 @@ class AdmissionsApiClient {
     return AdmissionStudent.fromJson(_decodeMap(response));
   }
 
+  Future<Map<String, dynamic>> withdrawalWorkspace(
+    String school, {
+    String? studentId,
+    int? householdId,
+  }) async {
+    final path = '/api/schools/$school/withdrawals';
+    if (studentId == null && householdId == null) {
+      return {'requests': _extractList(_decode(await _send('GET', '$path/history')))};
+    }
+    return _decodeMap(await _send('GET', _withQuery(path, {
+      if (studentId != null) 'studentId': studentId,
+      if (householdId != null) 'householdId': '$householdId',
+    })));
+  }
+
+  Future<void> requestWithdrawal(String school, Map<String, dynamic> input) async {
+    await _send('POST', '/api/schools/$school/withdrawals', body: input);
+  }
+
+  Future<void> decideWithdrawal(
+    String school, String id, {required bool approve, String? note}
+  ) async {
+    await _send('POST', '/api/schools/$school/withdrawals/$id/decision',
+        body: {'approve': approve, 'note': note});
+    _studentChanges.add((school: school, path: '/status'));
+  }
+
+  Future<Uint8List> withdrawalReport(String school, String batch, [String? student]) async {
+    final suffix = student == null ? '' : '/${Uri.encodeComponent(student)}';
+    final response = await _send('GET', '/api/schools/$school/withdrawals/$batch/reports$suffix');
+    return response.bodyBytes;
+  }
+
   Future<Map<String, dynamic>> getStudentRecordContext(
     String school,
     String student,
@@ -1004,6 +1037,11 @@ class AdmissionsApiClient {
   String _register(String school) => '/api/admissions/schools/${Uri.encodeComponent(school)}/register';
 
   Map<String, dynamic> _registerRecord(Map<String, dynamic> record) {
+    if (record['batches'] is List) {
+      for (final batch in (record['batches'] as List).whereType<Map<String, dynamic>>()) {
+        _registerRecord(batch);
+      }
+    }
     for (final field in ['start', 'balanceDate']) {
       if (record[field] is List) record[field] = _dateText(record[field]);
     }
@@ -1028,10 +1066,13 @@ class AdmissionsApiClient {
       (await _send('GET', '${_register(school)}/template')).bodyBytes;
 
   Future<Map<String, dynamic>> uploadRegister(String school, String fileName, Uint8List bytes,
-      {String? balanceDate, List<int>? mapping}) async {
-    final path = '${_register(school)}/batches';
+      {required String version, String? replaceId, String? balanceDate, List<int>? mapping}) async {
+    final suffix = replaceId == null ? '' : '/${Uri.encodeComponent(replaceId)}/replace';
+    final path = '${_register(school)}/batches$suffix';
     final response = await _send('POST', path, multipart: () {
       final request = http.MultipartRequest('POST', Uri.parse('$baseUrl$path'));
+      request.fields['version'] = version;
+      request.fields['validateFirst'] = 'true';
       if (balanceDate != null) request.fields['balanceDate'] = balanceDate;
       if (mapping != null) request.fields['mapping'] = mapping.join(',');
       request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: fileName));
@@ -1066,7 +1107,7 @@ class AdmissionsApiClient {
         'POST' => _client.post(uri, headers: headers, body: encodedBody),
         'PUT' => _client.put(uri, headers: headers, body: encodedBody),
         'PATCH' => _client.patch(uri, headers: headers, body: encodedBody),
-        'DELETE' => _client.delete(uri, headers: headers),
+        'DELETE' => _client.delete(uri, headers: headers, body: encodedBody),
         _ => _client.get(uri, headers: headers),
       }.timeout(Duration(seconds: path.contains('/register/') ? 60 : 15));
     }

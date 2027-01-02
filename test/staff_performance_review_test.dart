@@ -79,6 +79,54 @@ void main() {
     expect(repository.savedDrafts, 1);
     expect(repository.lastDraft?.ratings, {'professionalism': 2, 'quality': 4});
     expect(find.text('Draft saved.'), findsOneWidget);
+
+    final ratingError = find.text('Choose a rating from 1 to 5.');
+    expect(ratingError, findsNothing);
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.first, '  ');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Complete review'));
+    await tester.tap(find.text('Complete review'));
+    await tester.pumpAndSettle();
+
+    expect(ratingError, findsNWidgets(9));
+    expect(
+      find.descendant(of: professionalism, matching: ratingError),
+      findsNothing,
+    );
+    final firstMissing = find.byKey(const ValueKey('reliability'));
+    expect(score(firstMissing, 3).hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('overallRating')),
+        matching: ratingError,
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Enter strengths demonstrated.'), findsOneWidget);
+    expect(find.text('Enter areas requiring improvement.'), findsOneWidget);
+    expect(
+      find.text('Enter recommended actions for next term.'),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextField>(fields.at(2)).decoration?.errorText,
+      isNull,
+    );
+    expect(
+      tester.widget<TextField>(fields.at(4)).decoration?.errorText,
+      isNull,
+    );
+
+    await tester.tap(score(firstMissing, 3));
+    await tester.pumpAndSettle();
+    expect(ratingError, findsNWidgets(8));
+    await tester.ensureVisible(fields.first);
+    await tester.enterText(fields.first, 'Explains difficult ideas clearly.');
+    await tester.pumpAndSettle();
+    expect(find.text('Enter strengths demonstrated.'), findsNothing);
+    expect(find.text('Enter areas requiring improvement.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('completed staff reviews show saved values until reopened', (

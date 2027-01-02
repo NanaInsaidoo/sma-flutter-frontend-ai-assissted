@@ -3,9 +3,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../common/impersonation_bar.dart';
-
 import '../../common/active_view_refresh.dart';
+import '../../auth/data/session_store.dart';
+import '../../common/impersonation_bar.dart';
+import 'term_welcome.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
 import '../data/dashboard_repository.dart';
@@ -26,6 +27,8 @@ import '../../assessments/presentation/assessment_dashboard_screen.dart';
 import '../../assessments/presentation/evaluation_management_screen.dart';
 import '../../classes/presentation/grade_streams_screen.dart';
 import '../../classes/presentation/teacher_classes_screen.dart';
+import '../../expenses/data/finance_api_client.dart';
+import '../../expenses/presentation/bank_reconciliation_screen.dart';
 import '../../expenses/presentation/expenses_screen.dart';
 import '../../expenses/presentation/transactions_screen.dart';
 import '../../fees/presentation/fee_management_screen.dart';
@@ -36,6 +39,7 @@ import '../../incidents/presentation/incidents_screen.dart';
 import '../../settings/presentation/academic_term_management_screen.dart';
 import '../../settings/presentation/school_settings_screen.dart';
 import '../../term_review/presentation/term_review_screen.dart';
+import '../../term_review/presentation/next_term_setup_screen.dart';
 import '../../term_review/data/staff_review_api_client.dart';
 import '../../term_review/data/teacher_term_review_api_client.dart';
 import '../../term_review/data/bursar_term_closure_api_client.dart';
@@ -85,10 +89,13 @@ enum _SchoolAdminPage {
   expenses,
   transactions,
   transactionAccounts,
+  bankReconciliation,
+  financeReconciliation,
   incidents,
   reports,
   calendar,
   termReview,
+  nextTermSetup,
   auditActivity,
   settings,
 }
@@ -172,6 +179,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   late Future<bool> _shopAccess;
   late Future<bool> _payrollAccess;
   Future<TeacherWorkspaceSnapshot>? _teacherWorkspace;
+  String? _welcomedTerm;
   bool _sidebarCollapsed = false;
   late _SchoolAdminPage _selectedPage;
   int _pageReloadRevision = 0;
@@ -713,6 +721,26 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     );
   }
 
+  void _showTermWelcome(DashboardSnapshot data) {
+    final termId = data.academicTermId;
+    final userId = widget.userId;
+    if (_selectedPage != _SchoolAdminPage.dashboard || !data.termWelcomeEligible ||
+        data.termClosed || userId == null || termId == null || _schoolId.isEmpty) {
+      return;
+    }
+    final key = '$_schoolId.$userId.$termId.${data.academicYear}';
+    if (_welcomedTerm == key) return;
+    _welcomedTerm = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _selectedPage != _SchoolAdminPage.dashboard) return;
+      if (!SessionStore.claimTermWelcome(key)) return;
+      showDialog<void>(
+        context: context,
+        builder: (_) => TermWelcome(school: data.schoolName, term: data.term),
+      );
+    });
+  }
+
   Widget _buildDashboard() {
     return FutureBuilder<DashboardSnapshot>(
       future: _dashboard,
@@ -726,6 +754,9 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
         final teachingRole = _isTeachingRole(_activeRole);
         final dashboardUnavailable = snapshot.hasError && !teachingRole;
         final data = snapshot.data ?? _teachingWorkspaceSnapshot();
+        if (!SchoolAdminImpersonationScope.active(context)) {
+          _showTermWelcome(data);
+        }
         return LayoutBuilder(
           builder: (context, constraints) {
             final desktop = constraints.maxWidth >= 1100;
@@ -1226,6 +1257,7 @@ class _DashboardBody extends StatelessWidget {
     if (selectedPage == _SchoolAdminPage.admissions) {
       return AdmissionsScreen(
         customSchoolId: schoolId,
+        onOpenStudents: () => onSelectPage(_SchoolAdminPage.students),
         canImport: !delegated &&
             const {'ADMINISTRATOR', 'ADMIN', 'HEAD_TEACHER', 'HEADMASTER'}
                 .contains(role?.trim().toUpperCase()),
@@ -1261,6 +1293,13 @@ class _DashboardBody extends StatelessWidget {
 
     if (selectedPage == _SchoolAdminPage.students) {
       return StudentsScreen(
+        incidentApi: _canAcknowledgeAttendance(role)
+            ? IncidentApiClient(
+                customSchoolId: schoolId,
+                accessToken: accessToken,
+                onRefreshAccessToken: onRefreshAccessToken,
+              )
+            : null,
         customSchoolId: schoolId,
         viewerRole: role,
         admissionsApi: AdmissionsApiClient(
@@ -1418,11 +1457,62 @@ class _DashboardBody extends StatelessWidget {
       );
     }
 
+    final headmasterClosureRepository = HeadmasterTermClosureApiClient(
+      accessToken: accessToken,
+      onRefreshAccessToken: onRefreshAccessToken,
+    );
+    if (selectedPage == _SchoolAdminPage.nextTermSetup && _canManageTermClosure(role)) {
+      return NextTermSetupScreen(
+        schoolId: schoolId,
+        repository: headmasterClosureRepository,
+        editDates: (closedTermId) => showNextTermSetupEditor(
+          context: context,
+          schoolId: schoolId,
+          closedTermId: closedTermId,
+          accessToken: accessToken,
+          onRefreshAccessToken: onRefreshAccessToken,
+        ),
+        openFees: (termId) => Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: const Text('Back to term setup')),
+            body: FeeManagementScreen(
+              customSchoolId: schoolId,
+              schoolName: schoolName ?? data.schoolName,
+              accessToken: accessToken,
+              onRefreshAccessToken: onRefreshAccessToken,
+              role: role,
+              userId: userId,
+              openFeeStructureOnLoad: true,
+              initialFeeStructureTermId: termId,
+              onWorkflowChanged: onFeeWorkflowChanged,
+            ),
+          ),
+        )),
+        onReturn: () => onSelectPage(_SchoolAdminPage.dashboard),
+        onStarted: () {
+          onRefresh();
+          onSelectPage(_SchoolAdminPage.dashboard);
+        },
+      );
+    }
     if (selectedPage == _SchoolAdminPage.shop) {
       return SchoolShopScreen(
+        signOffClient: headmasterClosureRepository,
         role: role,
         api: ShopApiClient(
           schoolId: schoolId,
+          accessToken: accessToken,
+          onRefreshAccessToken: onRefreshAccessToken,
+        ),
+      );
+    }
+
+    if (selectedPage == _SchoolAdminPage.bankReconciliation &&
+        role?.trim().toUpperCase() == 'BURSAR') {
+      return BankReconciliationScreen(
+        key: ValueKey((schoolId, userId)),
+        schoolId: schoolId,
+        api: FinanceApiClient(
           accessToken: accessToken,
           onRefreshAccessToken: onRefreshAccessToken,
         ),
@@ -1445,6 +1535,7 @@ class _DashboardBody extends StatelessWidget {
 
     if (selectedPage == _SchoolAdminPage.expenses) {
       return ExpensesScreen(
+        signOffClient: headmasterClosureRepository,
         customSchoolId: schoolId,
         accessToken: accessToken,
         onRefreshAccessToken: onRefreshAccessToken,
@@ -1524,6 +1615,19 @@ class _DashboardBody extends StatelessWidget {
       );
     }
 
+    if (selectedPage == _SchoolAdminPage.financeReconciliation &&
+        _canManageTermClosure(role)) {
+      return BursarTermClosingScreen(
+        schoolId: schoolId,
+        actorUserId: userId,
+        management: true,
+        signOffClient: headmasterClosureRepository,
+        repository: BursarTermClosureApiClient(
+          accessToken: accessToken,
+          onRefreshAccessToken: onRefreshAccessToken,
+        ),
+      );
+    }
     if (selectedPage == _SchoolAdminPage.termReview) {
       final normalizedRole = role?.trim().toUpperCase();
       final teacherRepository = TeacherTermReviewApiClient(
@@ -1545,17 +1649,13 @@ class _DashboardBody extends StatelessWidget {
       }
       if (normalizedRole == 'BURSAR') {
         return BursarTermClosingScreen(
+        signOffClient: headmasterClosureRepository,
           schoolId: schoolId,
           actorUserId: userId,
           repository: bursarRepository,
           onOpenFees: () => onSelectPage(_SchoolAdminPage.fees),
-          onOpenExpenses: () => onSelectPage(_SchoolAdminPage.expenses),
         );
       }
-      final headmasterClosureRepository = HeadmasterTermClosureApiClient(
-        accessToken: accessToken,
-        onRefreshAccessToken: onRefreshAccessToken,
-      );
       final canManageTermClosure = _canManageTermClosure(normalizedRole);
       return TermReviewScreen(
         schoolId: schoolId,
@@ -1566,14 +1666,9 @@ class _DashboardBody extends StatelessWidget {
           onRefreshAccessToken: onRefreshAccessToken,
         ),
         teacherReviewRepository: teacherRepository,
-        bursarClosureRepository: bursarRepository,
         headmasterClosureRepository: headmasterClosureRepository,
-        onConfirmNoFinanceActivity: canManageTermClosure
-            ? (termId) => headmasterClosureRepository.confirmNoFinanceActivity(
-                schoolId,
-                termId,
-              )
-            : null,
+        onOpenShop: () => onSelectPage(_SchoolAdminPage.shop),
+        onOpenExpenses: () => onSelectPage(_SchoolAdminPage.expenses),
         onOpenAttendance: () => onSelectPage(_SchoolAdminPage.attendance),
         onOpenStaffAttendance: () =>
             onSelectPage(_SchoolAdminPage.staffAttendance),
@@ -1594,18 +1689,8 @@ class _DashboardBody extends StatelessWidget {
                 return saved;
               }
             : null,
-        onSetUpNextTerm: canManageTermClosure
-            ? (closedTermId) => showNextTermSetupEditor(
-                context: context,
-                schoolId: schoolId,
-                closedTermId: closedTermId,
-                accessToken: accessToken,
-                onRefreshAccessToken: onRefreshAccessToken,
-              )
-            : null,
-        onBeginNextTerm: canManageTermClosure
-            ? (closedTermId, nextTermId) => headmasterClosureRepository
-                  .beginNextTerm(schoolId, closedTermId, nextTermId)
+        onOpenSetup: canManageTermClosure
+            ? () => onSelectPage(_SchoolAdminPage.nextTermSetup)
             : null,
         onOpenFees: (termId) => onOpenFeeWorkflow(termId: termId),
         onTermTransitioned: () {
@@ -1694,27 +1779,13 @@ class _DashboardBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (!SchoolAdminImpersonationScope.active(context) && data.termClosed && _canManageTermClosure(role)) ...[
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Wrap(
-                        spacing: 16,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          const Text(
-                            'Next term setup pending',
-                            style: TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                          FilledButton.tonal(
-                            onPressed: () =>
-                                onSelectPage(_SchoolAdminPage.termReview),
-                            child: const Text('Resume setup'),
-                          ),
-                        ],
-                      ),
-                    ),
+                if (!delegated && data.termClosed && _canManageTermClosure(role)) ...[
+                  _NextTermBanner(
+                    key: ValueKey('$schoolId-${data.academicTermId}'),
+                    repository: headmasterClosureRepository,
+                    school: schoolId,
+                    term: data.term,
+                    onOpen: () => onSelectPage(_SchoolAdminPage.nextTermSetup),
                   ),
                 ],
                 if (dashboardUnavailable) ...[
@@ -1767,6 +1838,46 @@ class _DashboardBody extends StatelessWidget {
       ),
     );
   }
+}
+
+class _NextTermBanner extends StatefulWidget {
+  const _NextTermBanner({
+    super.key,
+    required this.repository,
+    required this.school,
+    required this.term,
+    required this.onOpen,
+  });
+
+  final HeadmasterTermClosureApiClient repository;
+  final String school, term;
+  final VoidCallback onOpen;
+
+  @override
+  State<_NextTermBanner> createState() => _NextTermBannerState();
+}
+
+class _NextTermBannerState extends State<_NextTermBanner> {
+  late final future = widget.repository.get(widget.school);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: future,
+    builder: (context, snapshot) {
+      final next = snapshot.data?.transitionPreview['nextTermName'] ?? 'new term';
+      return Card(child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Wrap(
+          spacing: 16, runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('${widget.term} is closed', style: const TextStyle(fontWeight: FontWeight.w800)),
+            FilledButton(onPressed: widget.onOpen, child: Text('Begin $next')),
+          ],
+        ),
+      ));
+    },
+  );
 }
 
 class _DashboardDataUnavailableBanner extends StatelessWidget {
@@ -5721,8 +5832,10 @@ bool _canManageLeave(String? role) => const {
 bool _canAcknowledgeAttendance(String? role) => const {
   'ADMINISTRATOR',
   'HEAD_TEACHER',
+  'ASSISTANT_HEAD_TEACHER',
   'ADMIN',
   'HEADMASTER',
+  'OWNER',
 }.contains(role?.trim().toUpperCase());
 
 bool _canManageCalendar(String? role) => const {
@@ -6994,13 +7107,15 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
 
   bool get _isBursar => widget.role?.trim().toUpperCase() == 'BURSAR';
 
-  bool get _standaloneTermClosure => const {
-    'ADMINISTRATOR',
-    'ADMIN',
-    'HEAD_TEACHER',
-    'HEADMASTER',
-    'ASSISTANT_HEAD_TEACHER',
-  }.contains(widget.role?.trim().toUpperCase());
+  bool get _standaloneTermPage =>
+      _isTeachingRole(widget.role) ||
+      const {
+        'ADMINISTRATOR',
+        'ADMIN',
+        'HEAD_TEACHER',
+        'HEADMASTER',
+        'ASSISTANT_HEAD_TEACHER',
+      }.contains(widget.role?.trim().toUpperCase());
 
   @override
   void initState() {
@@ -7030,7 +7145,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
 
   _SidebarSectionId? _sectionForPage(_SchoolAdminPage page) {
     if (page == _SchoolAdminPage.termReview) {
-      if (_standaloneTermClosure) return null;
+      if (_standaloneTermPage) return null;
       return _isBursar
           ? _SidebarSectionId.finance
           : _SidebarSectionId.academics;
@@ -7061,6 +7176,8 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
       _SchoolAdminPage.expenses,
       _SchoolAdminPage.transactions,
       _SchoolAdminPage.transactionAccounts,
+      _SchoolAdminPage.bankReconciliation,
+      _SchoolAdminPage.financeReconciliation,
     }.contains(page)) {
       return _SidebarSectionId.finance;
     }
@@ -7232,10 +7349,10 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                   page: _SchoolAdminPage.finalReports,
                 ),
               ],
-              if (!delegated && !_standaloneTermClosure)
+              if (!delegated && !_standaloneTermPage)
                 _navButton(
                   icon: Icons.event_available_outlined,
-                  label: isTeacher ? 'Term Review' : 'Term Closure',
+                  label: 'Term Closure',
                   page: _SchoolAdminPage.termReview,
                 ),
             ],
@@ -7291,9 +7408,17 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
             ),
             if (isBursar)
               _navButton(
+                icon: Icons.account_balance_outlined,
+                label: 'Bank reconciliation',
+                page: _SchoolAdminPage.bankReconciliation,
+              ),
+            if (!delegated && (isBursar || _canManageTermClosure(role)))
+              _navButton(
                 icon: Icons.event_available_outlined,
-                label: 'Finance term closure',
-                page: _SchoolAdminPage.termReview,
+                label: 'Finance reconciliation',
+                page: isBursar
+                    ? _SchoolAdminPage.termReview
+                    : _SchoolAdminPage.financeReconciliation,
               ),
             if (!delegated && const {
               'ADMIN',
@@ -7310,10 +7435,10 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
               ),
           ],
         ),
-        if (!delegated && _standaloneTermClosure)
+        if (!delegated && _standaloneTermPage)
           _navButton(
             icon: Icons.event_available_outlined,
-            label: 'Term Closure',
+            label: isTeacher ? 'Term Review' : 'Term Closure',
             page: _SchoolAdminPage.termReview,
           ),
         _SidebarSection(

@@ -8,6 +8,7 @@ import '../../theme/app_theme.dart';
 import '../data/audit_api_client.dart';
 import '../domain/audit_models.dart';
 import 'audit_csv_export.dart';
+import 'parent_session_activity.dart';
 
 enum _AuditPeriod { today, sevenDays, thirtyDays, custom, all }
 
@@ -43,6 +44,9 @@ class AuditActivityScreen extends StatefulWidget {
 
 class _AuditActivityScreenState extends State<AuditActivityScreen> {
   static const _actions = <String>[
+    'PAYMENT_REVERSAL',
+    'SCORE_CORRECTION',
+    'PARENT_IMPERSONATION',
     'CREATE',
     'EDIT',
     'SUSPEND',
@@ -209,7 +213,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
         ),
         SizedBox(height: 5),
         Text(
-          'Review account, access and security activity recorded for this workspace.',
+          'Review account activity, parent sessions, payment reversals and score corrections.',
           style: TextStyle(color: AppColors.muted, fontSize: 14),
         ),
       ],
@@ -365,7 +369,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
       onSubmitted: (_) => _reloadFromFirstPage(),
       decoration: const InputDecoration(
         labelText: 'Search activity',
-        hintText: 'Person, username or description',
+        hintText: 'Name, student ID, receipt or reference',
         prefixIcon: Icon(Icons.search_rounded),
       ),
     );
@@ -482,7 +486,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                     children: [
                       SizedBox(width: 320, child: search),
                       if (scope != null) SizedBox(width: 230, child: scope),
-                      SizedBox(width: 190, child: action),
+                      SizedBox(width: 220, child: action),
                       SizedBox(width: 190, child: period),
                       clear,
                     ],
@@ -631,12 +635,12 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
 
   Widget _activityListItem(AuditLogRecord record) {
     final style = _actionStyle(record.actionType);
-    final selected = _selectedRecords.containsKey(record.id);
+    final selected = _selectedRecords.containsKey(record.eventKey);
     return Material(
-      key: ValueKey('audit-mobile-row-${record.id}'),
+      key: ValueKey('audit-mobile-row-${record.eventKey}'),
       color: selected ? AppColors.greenSoft : Colors.white,
       child: InkWell(
-        key: ValueKey('audit-open-${record.id}'),
+        key: ValueKey('audit-open-${record.eventKey}'),
         onTap: () => _showDetails(record),
         child: Container(
           width: double.infinity,
@@ -651,7 +655,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                 width: 48,
                 height: 48,
                 child: Checkbox(
-                  key: ValueKey('audit-select-${record.id}'),
+                  key: ValueKey('audit-select-${record.eventKey}'),
                   value: selected,
                   onChanged: (value) =>
                       _setRecordSelected(record, value ?? false),
@@ -674,7 +678,9 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            record.actionType,
+                            record.isStudentActivity || record.isParentSession
+                                ? _actionLabel(record.actionType)
+                                : record.actionType,
                             style: TextStyle(
                               color: style.color,
                               fontSize: 14,
@@ -717,7 +723,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${_scopeLabel(record.customSchoolId)} · Event #${record.id}',
+                      '${_scopeLabel(record.customSchoolId)} · Event #${record.eventKey}',
                       style: const TextStyle(
                         color: AppColors.muted,
                         fontSize: 14,
@@ -756,7 +762,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
     final records = [...sourceRecords]..sort(_compareRecords);
     final allSelected = _allPageRecordsSelected(records);
     final anySelected = records.any(
-      (record) => _selectedRecords.containsKey(record.id),
+      (record) => _selectedRecords.containsKey(record.eventKey),
     );
     final hasScope = _scopes.length > 1;
     final sortColumnIndex = switch (_sortField) {
@@ -840,15 +846,15 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
   DataRow _activityDataRow(AuditLogRecord record, int index, bool hasScope) {
     final style = _actionStyle(record.actionType);
     return DataRow(
-      key: ValueKey('audit-row-${record.id}'),
+      key: ValueKey('audit-row-${record.eventKey}'),
       color: WidgetStateProperty.all(
         index.isOdd ? const Color(0xFFFBFCFC) : Colors.white,
       ),
       cells: [
         DataCell(
           Checkbox(
-            key: ValueKey('audit-select-${record.id}'),
-            value: _selectedRecords.containsKey(record.id),
+            key: ValueKey('audit-select-${record.eventKey}'),
+            value: _selectedRecords.containsKey(record.eventKey),
             onChanged: (selected) =>
                 _setRecordSelected(record, selected ?? false),
           ),
@@ -872,7 +878,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           SizedBox(
             width: 90,
             child: Text(
-              displayPublicIds('#${record.id}'),
+              displayPublicIds('#${record.eventKey}'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
@@ -887,8 +893,10 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           SizedBox(
             width: 112,
             child: Text(
-              record.actionType,
-              maxLines: 1,
+              record.isStudentActivity || record.isParentSession
+                  ? _actionLabel(record.actionType)
+                  : record.actionType,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: style.color,
@@ -925,7 +933,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           ),
         DataCell(
           InkWell(
-            key: ValueKey('audit-open-${record.id}'),
+            key: ValueKey('audit-open-${record.eventKey}'),
             onTap: () => _showDetails(record),
             borderRadius: BorderRadius.circular(8),
             child: SizedBox(
@@ -935,7 +943,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                   Expanded(
                     child: Text(
                       record.description,
-                      maxLines: 1,
+                      maxLines: record.isStudentActivity || record.isParentSession ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12),
                     ),
@@ -1091,16 +1099,16 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
 
   bool _allPageRecordsSelected(List<AuditLogRecord> records) =>
       records.isNotEmpty &&
-      records.every((record) => _selectedRecords.containsKey(record.id));
+      records.every((record) => _selectedRecords.containsKey(record.eventKey));
 
   void _togglePageSelection(List<AuditLogRecord> records) {
     final clearPage = _allPageRecordsSelected(records);
     setState(() {
       for (final record in records) {
         if (clearPage) {
-          _selectedRecords.remove(record.id);
+          _selectedRecords.remove(record.eventKey);
         } else {
-          _selectedRecords[record.id] = record;
+          _selectedRecords[record.eventKey] = record;
         }
       }
     });
@@ -1109,9 +1117,9 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
   void _setRecordSelected(AuditLogRecord record, bool selected) {
     setState(() {
       if (selected) {
-        _selectedRecords[record.id] = record;
+        _selectedRecords[record.eventKey] = record;
       } else {
-        _selectedRecords.remove(record.id);
+        _selectedRecords.remove(record.eventKey);
       }
     });
   }
@@ -1148,8 +1156,8 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
       'Date and time',
       'School/Scope',
       'Action',
-      'Affected account',
-      'Affected username',
+      'Affected account or student',
+      'Username or student ID',
       'Affected role',
       'Done by',
       'Done by username',
@@ -1247,7 +1255,20 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
   }
 
   Future<void> _showDetails(AuditLogRecord record) {
-    final metadata = _prettyMetadata(record.metadata);
+    if (record.isParentSession) {
+      return showDialog<void>(
+        context: context,
+        builder: (_) => ParentSessionActivity(
+          record: record,
+          repository: widget.repository,
+          scopeKey: _scopeKey,
+        ),
+      );
+    }
+    final metadata = record.isStudentActivity ? '' : _prettyMetadata(record.metadata);
+    final details = record.isStudentActivity
+        ? _schoolDetails(record.metadata)
+        : const <String, dynamic>{};
     return showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1269,34 +1290,53 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
               children: [
                 _detail('Date and time', _dateTime(record.timestamp)),
                 _detail('Scope', _scopeLabel(record.customSchoolId)),
-                _detail('Affected account', record.subjectName),
-                if (record.subjectUsername.isNotEmpty)
-                  _detail('Username', record.subjectUsername),
-                if (record.subjectRole.isNotEmpty)
-                  _detail('Role', _actionLabel(record.subjectRole)),
-                _detail('Performed by', record.actorName),
-                const SizedBox(height: 8),
-                const Text(
-                  'Activity details',
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                _detail(
+                  record.isStudentActivity ? 'Student' : 'Affected account',
+                  record.subjectName,
                 ),
-                const SizedBox(height: 5),
-                Text(record.description),
-                if (metadata.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  ExpansionTile(
-                    tilePadding: EdgeInsets.zero,
-                    title: const Text('Recorded change details'),
-                    children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: SelectableText(
-                          metadata,
-                          style: const TextStyle(fontFamily: 'monospace'),
-                        ),
-                      ),
-                    ],
+                if (record.subjectUsername.isNotEmpty)
+                  _detail(
+                    record.isStudentActivity ? 'Student ID' : 'Username',
+                    record.subjectUsername,
                   ),
+                if (!record.isStudentActivity && record.subjectRole.isNotEmpty)
+                  _detail('Role', _actionLabel(record.subjectRole)),
+                _detail(
+                  record.isStudentActivity
+                      ? _actorLabel(details['Status'])
+                      : 'Performed by',
+                  record.actorName,
+                ),
+                if (details.isNotEmpty)
+                  for (final field in details.entries)
+                    _detail(
+                      field.key,
+                      _activityValue(field.key, field.value.toString()),
+                    )
+                else ...[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Activity details',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(record.description),
+                  if (metadata.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: const Text('Recorded change details'),
+                      children: [
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SelectableText(
+                            metadata,
+                            style: const TextStyle(fontFamily: 'monospace'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
                 if (record.ipAddress.isNotEmpty || record.userAgent.isNotEmpty)
                   ExpansionTile(
@@ -1321,6 +1361,34 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
         ],
       ),
     );
+  }
+
+  Map<String, dynamic> _schoolDetails(String? metadata) {
+    if (metadata == null) return const {};
+    try {
+      final data = jsonDecode(metadata);
+      if (data is Map<String, dynamic>) return data;
+    } on FormatException {
+      return {};
+    }
+    return const {};
+  }
+
+  String _actorLabel(Object? status) => switch (status) {
+    'APPROVED' => 'Approved by',
+    'REJECTED' => 'Rejected by',
+    'CANCELLED' => 'Cancelled by',
+    'PENDING' || 'PENDING_APPROVAL' => 'Submitted by',
+    _ => 'Approved and applied by',
+  };
+
+  String _activityValue(String label, String value) {
+    if (label == 'Status') return _actionLabel(value);
+    if (label == 'Requested on' || label == 'Republished on') {
+      final date = DateTime.tryParse(value);
+      if (date != null) return _dateTimeSingleLine(date);
+    }
+    return value;
   }
 
   Widget _detail(String label, String value) {
@@ -1788,6 +1856,9 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
   }
 
   static String _actionLabel(String value) {
+    if (value == 'PAYMENT_REVERSAL') return 'Payment reversal';
+    if (value == 'PARENT_IMPERSONATION') return 'Parent impersonation';
+    if (value == 'SCORE_CORRECTION') return 'Score correction';
     final words = value
         .trim()
         .toLowerCase()
@@ -1799,11 +1870,23 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
 
   _ActionStyle _actionStyle(String action) {
     return switch (action) {
+      'PARENT_IMPERSONATION' => const _ActionStyle(
+        Color(0xFF884600),
+        Icons.manage_accounts_outlined,
+      ),
       'CREATE' => const _ActionStyle(
         AppColors.green,
         Icons.person_add_alt_1_rounded,
       ),
       'EDIT' => const _ActionStyle(AppColors.blue, Icons.edit_note_rounded),
+      'SCORE_CORRECTION' => const _ActionStyle(
+        AppColors.blue,
+        Icons.edit_note_rounded,
+      ),
+      'PAYMENT_REVERSAL' => const _ActionStyle(
+        AppColors.amber,
+        Icons.receipt_long_outlined,
+      ),
       'LOGIN' ||
       'LOGOUT' => const _ActionStyle(AppColors.green, Icons.login_rounded),
       'LOGIN_FAILED' => const _ActionStyle(

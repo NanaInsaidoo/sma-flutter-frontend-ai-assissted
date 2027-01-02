@@ -410,7 +410,10 @@ class _LeaveManagementScreenState extends State<LeaveManagementScreen> {
                                 value: -1,
                                 child: Text('All staff'),
                               ),
-                              for (final staff in _maps(_context!['staff']))
+                              for (final staff in [
+                                ..._maps(_context!['staff']),
+                                ..._maps(_context!['formerStaff']),
+                              ])
                                 DropdownMenuItem(
                                   value: staff['id'] as int,
                                   child: Text(

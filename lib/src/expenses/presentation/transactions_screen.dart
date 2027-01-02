@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:file_picker/file_picker.dart' as picker;
 import 'package:flutter/material.dart';
+import '../../common/history_date_range.dart';
 import '../../theme/app_theme.dart';
 import '../data/finance_api_client.dart';
 import 'finance_report_export.dart';
@@ -154,6 +155,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       );
   String get _path => '/api/schools/${widget.schoolId}/finance/register';
   _Row? _register;
+  _Row? _history;
   String? _error;
   bool _loading = false;
   bool _opening = false;
@@ -186,9 +188,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     });
     try {
       final register = await _api.get(_path) as _Row;
+      final period = _registerFilters.period;
+      final history = period == null ? null : await _loadHistory(period);
       if (!mounted) return;
       setState(() {
         _register = register;
+        _history = history;
         _requestFilters.page = 0;
         _registerFilters.page = 0;
         if (_requestFilters.status != null &&
@@ -446,11 +451,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   List<_Row> get _movements => _rows(_register?['movements']);
 
   List<_Row> get _entries {
-    // Both tabs read the same movement. Only a recorded movement is a register entry.
+    // A date search can span terms. Deposit requests always use the live register.
+    final data = _requests ? _register : _history ?? _register;
     final entries = <String, _Row>{
       if (!_requests)
-        for (final row in _rows(_register?['entries'])) row['key']: row,
-      for (final m in _movements)
+        for (final row in _rows(data?['entries'])) row['key']: row,
+      for (final m in _rows(data?['movements']))
         if (_requests || m['recordedAt'] != null)
           "MOV-${m['id']}": {
             'key': "MOV-${m['id']}",
@@ -517,19 +523,46 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     return rows;
   }
 
+  Future<_Row> _loadHistory(DateTimeRange period) async {
+    return await _api.get('$_path/history', query: {
+      'from': _date(period.start),
+      'to': _date(period.end),
+    }) as _Row;
+  }
+
   Future<void> _choosePeriod() async {
-    final period = await showDateRangePicker(
-      context: context,
+    final filters = _filtersForTab;
+    final period = await showHistoryDateRange(
+      context,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100, 12, 31),
-      initialDateRange: _filtersForTab.period,
-      helpText: _requests ? 'Request dates' : 'Transaction dates',
+      initialRange: _filtersForTab.period,
+      title: _requests ? 'Request dates' : 'Transaction dates',
     );
-    if (mounted && period != null) {
+    if (!mounted || period == null || _loading) return;
+    if (filters == _requestFilters) {
       setState(() {
-        _filtersForTab.period = period;
-        _filtersForTab.page = 0;
+        filters.period = period;
+        filters.page = 0;
       });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final history = await _loadHistory(period);
+      if (!mounted) return;
+      setState(() {
+        _history = history;
+        filters.period = period;
+        filters.page = 0;
+      });
+    } on FinanceApiException catch (error) {
+      if (mounted) _message(error.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -578,18 +611,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             ),
           ),
         OutlinedButton.icon(
-          onPressed: _choosePeriod,
+          onPressed: _loading ? null : _choosePeriod,
           icon: const Icon(Icons.date_range_outlined),
           label: Text(
             _filtersForTab.period == null
                 ? 'All dates'
-                : '${_date(_filtersForTab.period!.start)} – ${_date(_filtersForTab.period!.end)}',
+                : '${_date(_filtersForTab.period!.start)} to ${_date(_filtersForTab.period!.end)}',
           ),
         ),
         if (_filtersForTab.period != null)
           IconButton(
             tooltip: 'Clear dates',
-            onPressed: () => setState(() {
+            onPressed: _loading ? null : () => setState(() {
+              if (!_requests) _history = null;
               _filtersForTab.period = null;
               _filtersForTab.page = 0;
             }),
@@ -640,7 +674,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       );
     }
     final saved = await exportFinanceCsv(
-      'transactions-${_register!['termId']}.csv',
+      _history == null
+          ? 'transactions-${_register!['termId']}.csv'
+          : 'transactions-${_date(_registerFilters.period!.start)}-${_date(_registerFilters.period!.end)}.csv',
       csv.toString(),
     );
     if (!saved && mounted) _message('Could not download the register.');
@@ -734,11 +770,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            _requests
-                                ? 'Request status'
-                                : 'Transaction register',
+                            _requests ? 'Request status' : 'Transaction register',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
+                          if (!_requests && _history == null)
+                            const Text('Current term'),
                           Wrap(
                             spacing: 8,
                             runSpacing: 8,
@@ -989,7 +1025,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         (row['reference']?.toString().startsWith('REQ-') == true
             ? row['reference']
             : null);
-    final related = _rows(_register!['entries']).where((entry) {
+    final related = _rows((_history ?? _register!)['entries']).where((entry) {
       if (entry['key'] == row['key']) return false;
       if (entry['key'] == row['linkedTo'] || entry['linkedTo'] == row['key']) {
         return true;
@@ -1592,12 +1628,12 @@ class _RequestMovementState extends State<_RequestMovement> {
   }
 
   Future<void> _chooseDates() async {
-    final range = await showDateRangePicker(
-      context: context,
+    final range = await showHistoryDateRange(
+      context,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100, 12, 31),
-      initialDateRange: _dates,
-      helpText: 'Collection dates',
+      initialRange: _dates,
+      title: 'Collection dates',
     );
     if (range != null && mounted) {
       setState(() {
@@ -1691,7 +1727,7 @@ class _RequestMovementState extends State<_RequestMovement> {
                       label: Text(
                         _dates == null
                             ? 'All dates'
-                            : '${_date(_dates!.start)} – ${_date(_dates!.end)}',
+                            : '${_date(_dates!.start)} to ${_date(_dates!.end)}',
                         textAlign: TextAlign.center,
                       ),
                     ),

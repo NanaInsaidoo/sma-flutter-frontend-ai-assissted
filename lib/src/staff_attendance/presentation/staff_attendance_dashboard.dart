@@ -30,12 +30,14 @@ class _StaffReportConfig {
     required this.startDate,
     required this.endDate,
     required this.output,
+    required this.customRange,
   });
 
   final Set<String> staffIds;
   final DateTime startDate;
   final DateTime endDate;
   final String output;
+  final bool customRange;
 }
 
 class _StaffAttendanceReportRow {
@@ -146,7 +148,7 @@ class _StaffReportDialogState extends State<_StaffReportDialog> {
     final today = DateTime.now();
     final selected = await showDatePicker(
       context: context,
-      firstDate: DateTime(today.year - 2),
+      firstDate: DateTime(1900),
       lastDate: today,
       initialDate: from
           ? (_from ?? _to ?? widget.termStart)
@@ -222,7 +224,7 @@ class _StaffReportDialogState extends State<_StaffReportDialog> {
                                 title: Text(person.name),
                                 subtitle: Text(
                                   displayPublicIds(
-                                    '${displayRoleName(person.role)} · ${person.id}',
+                                    '${displayRoleName(person.role)} · ${person.id}${person.former ? ' · Inactive' : ''}',
                                   ),
                                 ),
                                 controlAffinity:
@@ -327,6 +329,7 @@ class _StaffReportDialogState extends State<_StaffReportDialog> {
                     startDate: _period == 'TERM' ? widget.termStart : _from!,
                     endDate: _period == 'TERM' ? widget.termEnd : _to!,
                     output: _output,
+                    customRange: _period == 'DATES',
                   ),
                 ),
           icon: const Icon(Icons.analytics_outlined),
@@ -533,7 +536,11 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
   Future<void> _openReportBuilder() async {
     setState(() => _reportLoading = true);
     try {
-      final people = await widget.repository.getActiveStaff(widget.schoolId);
+      final repository = widget.repository;
+      final people = repository is StaffAttendanceHistoryRepository
+          ? await (repository as StaffAttendanceHistoryRepository)
+                .getReportStaff(widget.schoolId)
+          : await repository.getActiveStaff(widget.schoolId);
       if (!mounted) return;
       setState(() => _reportLoading = false);
       final dates =
@@ -573,23 +580,36 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
         : people
               .where((person) => config.staffIds.contains(person.id))
               .toList();
-    final recordedDays = (_data?.days ?? const <StaffAttendanceDayRecord>[])
-        .where(
-          (day) =>
-              !day.date.isBefore(config.startDate) &&
-              !day.date.isAfter(config.endDate) &&
-              const {'SUBMITTED', 'DRAFT'}.contains(day.status),
-        )
-        .toList();
-    final registers = await Future.wait(
-      recordedDays.map(
-        (day) => widget.repository.getDailyRegister(
+    final repository = widget.repository;
+    final List<List<StaffAttendanceEntry>> registers;
+    if (repository is StaffAttendanceHistoryRepository) {
+      registers = [
+        await (repository as StaffAttendanceHistoryRepository).getStaffHistory(
           schoolId: widget.schoolId,
-          date: day.date,
-          people: people,
+          from: config.startDate,
+          to: config.endDate,
+          people: selectedPeople,
         ),
-      ),
-    );
+      ];
+    } else {
+      final recordedDays = (_data?.days ?? const <StaffAttendanceDayRecord>[])
+          .where(
+            (day) =>
+                !day.date.isBefore(config.startDate) &&
+                !day.date.isAfter(config.endDate) &&
+                const {'SUBMITTED', 'DRAFT'}.contains(day.status),
+          )
+          .toList();
+      registers = await Future.wait(
+        recordedDays.map(
+          (day) => widget.repository.getDailyRegister(
+            schoolId: widget.schoolId,
+            date: day.date,
+            people: people,
+          ),
+        ),
+      );
+    }
     final entriesByStaff = <String, List<StaffAttendanceEntry>>{
       for (final person in selectedPeople) person.id: [],
     };
@@ -598,46 +618,60 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
         entriesByStaff[entry.person.id]?.add(entry);
       }
     }
-    final rows = selectedPeople.map((person) {
-      final entries = entriesByStaff[person.id] ?? const [];
-      final present = entries
-          .where((entry) => entry.mark == StaffAttendanceMark.present)
-          .length;
-      final late = entries
-          .where((entry) => entry.mark == StaffAttendanceMark.late)
-          .length;
-      final excused = entries
-          .where(
-            (entry) =>
-                entry.mark == StaffAttendanceMark.absent &&
-                entry.excused == true,
-          )
-          .length;
-      final unexcused = entries
-          .where(
-            (entry) =>
-                entry.mark == StaffAttendanceMark.absent &&
-                entry.excused != true,
-          )
-          .length;
-      final marked = present + late + excused + unexcused;
-      return _StaffAttendanceReportRow(
-        person: person,
-        recordedDays: marked,
-        present: present,
-        late: late,
-        excused: excused,
-        unexcused: unexcused,
-        attendanceRate: marked == 0 ? 0 : ((present + late) * 100) / marked,
-        punctualityRate: present + late == 0
-            ? 0
-            : (present * 100) / (present + late),
-      );
-    }).toList()..sort((a, b) => a.person.name.compareTo(b.person.name));
+    final rows =
+        selectedPeople
+            .where(
+              (person) =>
+                  !person.former ||
+                  config.staffIds.contains(person.id) ||
+                  entriesByStaff[person.id]!.isNotEmpty,
+            )
+            .map((person) {
+              final entries = entriesByStaff[person.id] ?? const [];
+              final present = entries
+                  .where((entry) => entry.mark == StaffAttendanceMark.present)
+                  .length;
+              final late = entries
+                  .where((entry) => entry.mark == StaffAttendanceMark.late)
+                  .length;
+              final excused = entries
+                  .where(
+                    (entry) =>
+                        entry.mark == StaffAttendanceMark.absent &&
+                        entry.excused == true,
+                  )
+                  .length;
+              final unexcused = entries
+                  .where(
+                    (entry) =>
+                        entry.mark == StaffAttendanceMark.absent &&
+                        entry.excused != true,
+                  )
+                  .length;
+              final marked = present + late + excused + unexcused;
+              return _StaffAttendanceReportRow(
+                person: person,
+                recordedDays: marked,
+                present: present,
+                late: late,
+                excused: excused,
+                unexcused: unexcused,
+                attendanceRate: marked == 0
+                    ? 0
+                    : ((present + late) * 100) / marked,
+                punctualityRate: present + late == 0
+                    ? 0
+                    : (present * 100) / (present + late),
+              );
+            })
+            .toList()
+          ..sort((a, b) => a.person.name.compareTo(b.person.name));
     final report = _StaffAttendanceReport(
       startDate: config.startDate,
       endDate: config.endDate,
-      termLabel: '${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''}',
+      termLabel: config.customRange
+          ? 'Selected dates'
+          : '${_term?.termLabel ?? ''} · ${_term?.academicYear ?? ''}',
       rows: rows,
     );
     if (!mounted) return;

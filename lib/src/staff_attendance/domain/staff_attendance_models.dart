@@ -7,10 +7,12 @@ class StaffAttendancePerson {
     required this.id,
     required this.name,
     required this.role,
+    this.former = false,
   });
   final String id;
   final String name;
   final String role;
+  final bool former;
   String get initials => name
       .split(RegExp(r'\s+'))
       .where((part) => part.isNotEmpty)
@@ -148,6 +150,16 @@ class NonSchoolDayInput {
   final String name;
   final String type;
   final String description;
+}
+
+abstract interface class StaffAttendanceHistoryRepository {
+  Future<List<StaffAttendancePerson>> getReportStaff(String schoolId);
+  Future<List<StaffAttendanceEntry>> getStaffHistory({
+    required String schoolId,
+    required DateTime from,
+    required DateTime to,
+    required List<StaffAttendancePerson> people,
+  });
 }
 
 abstract class StaffAttendanceRepository {

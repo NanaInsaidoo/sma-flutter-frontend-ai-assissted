@@ -5,7 +5,7 @@ import 'package:school_management_app/src/term_review/presentation/bursar_term_c
 
 void main() {
   testWidgets('bursar can review snapshot and save a draft', (tester) async {
-    final repo = _Repo();
+    final repo = _Repo(status: 'DRAFT');
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -18,7 +18,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Finance term closure'), findsOneWidget);
+    expect(find.text('Finance reconciliation'), findsOneWidget);
     expect(find.text('Expected fees'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Save draft'),
@@ -31,6 +31,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(repo.saved, isTrue);
     expect(find.text('Draft saved.'), findsOneWidget);
+    final fields = find.byType(TextField);
+    await tester.ensureVisible(fields.first);
+    await tester.enterText(fields.first, '-5');
+    await tester.ensureVisible(fields.last);
+    await tester.enterText(fields.last, ' ');
+    await tester.ensureVisible(find.text('Submit for approval'));
+    await tester.tap(find.text('Submit for approval'));
+    await tester.pumpAndSettle();
+    expect(find.text('Confirmation required'), findsNWidgets(3));
+    expect(find.text('Enter a valid amount of 0 or more.'), findsOneWidget);
+    expect(
+      find.text('Explain the difference in at least 5 characters.'),
+      findsOneWidget,
+    );
+    expect(find.text('List unresolved items or enter “None”.'), findsOneWidget);
+    final checkbox = find.byType(CheckboxListTile).first;
+    expect(checkbox.hitTestable(), findsOneWidget);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    expect(find.text('Confirmation required'), findsNWidgets(2));
   });
 
   testWidgets('headmaster sees live totals while waiting for the bursar', (
@@ -42,17 +62,15 @@ void main() {
     expect(find.text('Expected fees'), findsOneWidget);
     expect(find.text('Payment reconciliation'), findsNothing);
     expect(find.text('Unresolved financial items'), findsNothing);
-    expect(find.text('Approve finance closure'), findsNothing);
+    expect(find.text('Approve reconciliation'), findsNothing);
   });
 
   testWidgets('headmaster can return a blocked submission on a narrow screen', (
     tester,
   ) async {
-    const blocker = 'Finish and close the open petty-cash reconciliation.';
-    final repo = _Repo(status: 'SUBMITTED', pettyCashBlocker: blocker);
+    final repo = _Repo(status: 'SUBMITTED', figuresChanged: true);
     await _openManagement(tester, repo, width: 320);
-    expect(find.text('Ready for your review'), findsOneWidget);
-    expect(find.text(blocker), findsOneWidget);
+    expect(find.text('Finance review needed'), findsOneWidget);
 
     final scrollable = find.byType(Scrollable).first;
     await tester.scrollUntilVisible(
@@ -66,7 +84,7 @@ void main() {
     position.jumpTo(position.maxScrollExtent);
     await tester.pumpAndSettle();
     final approve = find.ancestor(
-      of: find.text('Approve finance closure'),
+      of: find.text('Approve reconciliation'),
       matching: find.byWidgetPredicate((widget) => widget is FilledButton),
     );
     expect(tester.widget<FilledButton>(approve).onPressed, isNull);
@@ -85,8 +103,8 @@ void main() {
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(repo.returnedReason, 'Complete the cash count.');
-    expect(find.text('Bursar preparing the closure'), findsOneWidget);
-    expect(find.text('Approve finance closure'), findsNothing);
+    expect(find.text('Bursar preparing the reconciliation'), findsOneWidget);
+    expect(find.text('Approve reconciliation'), findsNothing);
   });
 
   testWidgets('headmaster can approve a submitted reconciliation', (
@@ -94,7 +112,7 @@ void main() {
   ) async {
     final repo = _Repo(status: 'SUBMITTED');
     await _openManagement(tester, repo);
-    final approve = find.text('Approve finance closure');
+    final approve = find.text('Approve reconciliation');
     await tester.scrollUntilVisible(
       approve,
       300,
@@ -103,8 +121,8 @@ void main() {
     await tester.tap(approve);
     await tester.pumpAndSettle();
     expect(repo.approved, isTrue);
-    expect(find.text('Finance closure approved'), findsOneWidget);
-    expect(find.text('Reopen approved closure'), findsOneWidget);
+    expect(find.text('Finance reconciliation approved'), findsOneWidget);
+    expect(find.text('Return for revision'), findsOneWidget);
   });
 }
 
@@ -133,13 +151,13 @@ Future<void> _openManagement(
 }
 
 class _Repo implements BursarTermClosureRepository {
-  _Repo({this.status = 'NOT_STARTED', this.pettyCashBlocker});
+  _Repo({this.status = 'NOT_STARTED', this.figuresChanged = false});
 
   bool saved = false;
   bool approved = false;
   String? returnedReason;
   String status;
-  final String? pettyCashBlocker;
+  final bool figuresChanged;
 
   BursarTermClosure get value => BursarTermClosure(
     termId: 1,
@@ -161,7 +179,6 @@ class _Repo implements BursarTermClosureRepository {
     ],
     feesReviewed: false,
     paymentsReconciled: false,
-    pettyCashClosed: false,
     recommendationsReviewed: false,
     cashTotal: status == 'NOT_STARTED' ? 0 : 320,
     bankTotal: status == 'NOT_STARTED' ? 0 : 280,
@@ -169,7 +186,7 @@ class _Repo implements BursarTermClosureRepository {
     discrepancyExplanation: '',
     unresolvedItems: 'None',
     snapshotLocked: status == 'SUBMITTED' || status == 'APPROVED',
-    pettyCashBlocker: pettyCashBlocker,
+    figuresChanged: figuresChanged && status == 'SUBMITTED',
     reviewReason: returnedReason ?? '',
   );
   @override
@@ -198,7 +215,7 @@ class _Repo implements BursarTermClosureRepository {
   }
 
   @override
-  Future<BursarTermClosure> reopen(
+  Future<BursarTermClosure> returnApproved(
     String s, {
     required int? actorUserId,
     required String reason,

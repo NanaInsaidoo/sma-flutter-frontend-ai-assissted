@@ -6,6 +6,18 @@ import 'dart:html' as html;
 import 'auth_api_client.dart';
 
 class SessionStore {
+  static bool claimTermWelcome(String key) {
+    final storageKey = 'sma.termWelcome.$key';
+    try {
+      final storage = html.window.localStorage;
+      if (storage[storageKey] != null) return false;
+      storage[storageKey] = 'seen';
+    } catch (_) {
+      // A browser that blocks storage can still show the welcome this session.
+    }
+    return true;
+  }
+
   static const _sessionKey = 'sma.auth.session';
 
   AuthSession? load() {

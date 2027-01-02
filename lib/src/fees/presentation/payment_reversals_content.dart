@@ -104,6 +104,7 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
       if (query.isEmpty) return true;
       return row.studentName.toLowerCase().contains(query) ||
           publicIdMatches(row.customStudentId, query) ||
+          publicIdMatches(row.receiptNumber, query) ||
           publicIdMatches(row.paymentReference, query) ||
           publicIdMatches(row.reversalReference, query);
     }).toList();
@@ -434,7 +435,7 @@ class _PaymentReversalsContentState extends State<PaymentReversalsContent> {
             ],
           ),
         ),
-        DataCell(FeeTableText(displayPublicId(_receiptReference(row)))),
+        DataCell(FeeTableText(_receiptReference(row))),
         DataCell(
           FeeTableText(
             _money(row.amount),
@@ -514,8 +515,9 @@ String _studentName(PaymentReversal row) => row.studentName.isEmpty
           : row.customStudentId)
     : row.studentName;
 
-String _receiptReference(PaymentReversal row) =>
-    row.paymentReference.isEmpty ? 'Receipt unavailable' : row.paymentReference;
+String _receiptReference(PaymentReversal row) => row.receiptNumber.isEmpty
+    ? 'Receipt unavailable'
+    : displayPublicId(row.receiptNumber);
 
 String _approverName(PaymentReversal row) =>
     row.approverName.isEmpty ? 'Not assigned' : row.approverName;
@@ -609,7 +611,7 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
         customSchoolId: widget.customSchoolId,
         paymentIds: [widget.reversal.paymentId],
       ),
-      '${widget.reversal.paymentReference}.pdf',
+      '${_receiptReference(widget.reversal)}.pdf',
     );
   }
 
@@ -674,6 +676,8 @@ class _ReversalQueueDialogState extends State<_ReversalQueueDialog> {
               const SizedBox(height: 14),
               _Line('Student', _studentName(r)),
               _Line('Original receipt', _receiptReference(r)),
+              if (r.paymentReference.isNotEmpty)
+                _Line('Payment reference', r.paymentReference),
               _Line(
                 'Requested by',
                 r.requesterName.isEmpty ? 'Former user' : r.requesterName,

@@ -527,7 +527,8 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
           item.approverName.toLowerCase().contains(q) ||
           item.academicPeriod.toLowerCase().contains(q) ||
           item.category.toLowerCase().contains(q) ||
-          item.customStudentId.toLowerCase().contains(q) ||
+          item.studentName.toLowerCase().contains(q) ||
+          publicIdMatches(item.customStudentId, q) ||
           item.customGuardianId.toLowerCase().contains(q) ||
           item.entityId.toString() == q;
       return categoryMatches && statusMatches && queryMatches;
@@ -2414,7 +2415,11 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                 ),
                               if (item.approverName.isNotEmpty)
                                 _PanelField(
-                                  label: 'Decided by',
+                                  label:
+                                      _isReportCorrection(item) &&
+                                          item.status == 'REPUBLISHED'
+                                      ? 'Approved and applied by'
+                                      : 'Decided by',
                                   value: item.approverName,
                                 ),
                               if (item.decidedAt != null)
@@ -2422,6 +2427,20 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                                   label: 'Decided on',
                                   value: _dateText(item.decidedAt),
                                 ),
+                              if (_isReportCorrection(item) &&
+                                  item.republishedAt != null) ...[
+                                if (item.republishedBy.isNotEmpty)
+                                  _PanelField(
+                                    label: 'Republished by',
+                                    value: item.republishedBy,
+                                  ),
+                                _PanelField(
+                                  label: item.status == 'REPUBLISHED'
+                                      ? 'Republished on'
+                                      : 'Published on',
+                                  value: _dateText(item.republishedAt),
+                                ),
+                              ],
                               if (!isRequisition &&
                                   item.requesterName.isNotEmpty)
                                 _PanelField(
@@ -4358,7 +4377,15 @@ class _ReportCorrectionRequest extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            displayPublicIds('Student ${value('Student ID', item.subtitle)}'),
+            displayPublicIds(
+              [
+                if (item.studentName.isNotEmpty)
+                  item.studentName
+                else
+                  'Student',
+                value('Student ID', item.subtitle),
+              ].join(' · '),
+            ),
             style: const TextStyle(color: AppColors.muted),
           ),
           if (item.className.isNotEmpty) ...[
@@ -4377,7 +4404,9 @@ class _ReportCorrectionRequest extends StatelessWidget {
             children: [
               Expanded(
                 child: RecordChangeValue(
-                  label: 'Current score',
+                  label: item.status == 'REPUBLISHED'
+                      ? 'Original score'
+                      : 'Current score',
                   value: current,
                 ),
               ),
@@ -4390,7 +4419,9 @@ class _ReportCorrectionRequest extends StatelessWidget {
               ),
               Expanded(
                 child: RecordChangeValue(
-                  label: 'Proposed score',
+                  label: item.status == 'REPUBLISHED'
+                      ? 'Corrected score'
+                      : 'Proposed score',
                   value: proposed,
                   proposed: true,
                 ),

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/material.dart' show DateTimeRange;
 import 'package:http/http.dart' as http;
+import '../../common/transaction_history.dart';
 import '../../config/api_config.dart';
 import '../../expenses/data/finance_api_client.dart';
 
@@ -379,6 +381,25 @@ class ShopApiClient {
   Future<List<ShopJson>> audit() async => (await _send('GET', '/audit') as List)
       .map((e) => Map<String, dynamic>.from(e as Map))
       .toList();
+
+  Future<HistoryPage> auditHistory({
+    required int page,
+    required int? actorId,
+    required DateTimeRange? dates,
+  }) async {
+    final query = Uri(queryParameters: {
+      'page': '$page',
+      if (actorId != null) 'actorId': '$actorId',
+      if (dates != null) 'from': dates.start.toIso8601String().split('T').first,
+      if (dates != null) 'to': dates.end.toIso8601String().split('T').first,
+    }).query;
+    final data = await _send('GET', '/audit/history?$query') as Map;
+    return (
+      rows: (data['content'] as List).cast<ShopJson>(),
+      total: data['totalElements'] as int,
+      pages: data['totalPages'] as int,
+    );
+  }
 
   Future<List<ShopJson>> periods() async =>
       (await _send('GET', '/period-reconciliations') as List)

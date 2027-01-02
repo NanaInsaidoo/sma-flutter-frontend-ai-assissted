@@ -362,11 +362,11 @@ class _TermCard extends StatelessWidget {
                         value: term.operationalStart,
                       ),
                       _DateSummary(
-                        label: 'Teaching starts',
+                        label: 'Academic work starts',
                         value: term.teachingStart,
                       ),
                       _DateSummary(
-                        label: 'Teaching ends',
+                        label: 'Academic work ends',
                         value: term.teachingEnd,
                       ),
                       _DateSummary(
@@ -739,8 +739,8 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
         _closingDate!.isBefore(_teachingEnd!)) {
       setState(() {
         _error = widget.followsClosedTerm == null
-            ? 'Choose the office opening, teaching dates and closing date in order.'
-            : 'Teaching must start after the previous term and end on or before the closing date.';
+            ? 'Choose the office opening, academic work dates and closing date in order.'
+            : 'Academic work must start after the previous term and end on or before the closing date.';
       });
       return;
     }
@@ -830,48 +830,52 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
         children: [
           Icon(Icons.help_outline_rounded, color: AppColors.green),
           SizedBox(width: 10),
-          Text('Understanding the term dates'),
+          Expanded(child: Text('Understanding the term dates')),
         ],
       ),
-      content: const SizedBox(
+      content: SizedBox(
         width: 560,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Use the dates in this order. They describe when the school begins operating, when lessons run and when closing work is complete.',
+              const Text(
+                'Choose the academic year and the term within it. For example, after Second Term, choose Third Term in the same academic year.',
                 style: TextStyle(color: AppColors.muted),
               ),
-              SizedBox(height: 18),
+              const SizedBox(height: 18),
               _TermDateExplanation(
                 number: '1',
-                title: 'Office opens / vacation begins',
-                description:
-                    'The school may be on vacation, but the office can reopen and admissions for the next term can begin from this date. Fee collection and payments may also start before teaching begins.',
+                title: 'Office opens',
+                description: widget.followsClosedTerm == null
+                    ? 'The first day the school can enrol students and collect fees for the new term once it has begun.'
+                    : 'The office opens on ${_friendlyDate(_operationalStart!)}. Admissions and fee collection can start once you begin the new term and this date arrives.',
               ),
-              _TermDateExplanation(
+              const _TermDateExplanation(
                 number: '2',
-                title: 'Teaching starts',
+                title: 'Academic work starts',
                 description:
-                    'The first instructional day for students. Normal attendance, lessons and academic records begin from this date.',
+                    'The first day of lessons and regular student attendance. The office can open earlier.',
               ),
-              _TermDateExplanation(
+              const _TermDateExplanation(
                 number: '3',
-                title: 'Teaching ends',
+                title: 'Academic work ends',
                 description:
-                    'The final day of normal lessons. Assessments, reports, reviews and other closing work may continue afterward.',
+                    'The last day of lessons. Staff can finish grading, reports and reviews afterward.',
               ),
-              _TermDateExplanation(
+              const _TermDateExplanation(
                 number: '4',
-                title: 'Term closes',
+                title: 'Earliest closing date',
                 description:
-                    'The earliest date the term can be formally closed. All readiness blockers must also be resolved before closure.',
+                    'The first day the headmaster can select Close term. The term stays open until the headmaster confirms closure and all required checks are complete.',
                 last: true,
               ),
-              SizedBox(height: 14),
-              _TermDateOrderNotice(),
+              const SizedBox(height: 14),
+              _TermDateOrderNotice(
+                teachingEnd: _teachingEnd,
+                closingDate: _closingDate,
+              ),
             ],
           ),
         ),
@@ -899,12 +903,11 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                   : 'Modify the next term',
             ),
           ),
-          if (widget.followsClosedTerm == null)
-            TextButton.icon(
-              onPressed: _showDateHelp,
-              icon: const Icon(Icons.help_outline_rounded),
-              label: const Text('Date help'),
-            ),
+          TextButton.icon(
+            onPressed: _showDateHelp,
+            icon: const Icon(Icons.help_outline_rounded),
+            label: const Text('Date help'),
+          ),
         ],
       ),
       content: SizedBox(
@@ -926,8 +929,8 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                 children: [
                   Text(
                     widget.followsClosedTerm == null
-                        ? 'Choose the next academic period and set when the office reopens, teaching runs and the term may close.'
-                        : 'Confirm the academic period, teaching dates and earliest closing date.',
+                        ? 'Choose the next academic period. Set the office opening date, academic work dates and earliest closing date.'
+                        : 'Confirm the academic period, academic work dates and earliest closing date.',
                     style: const TextStyle(color: AppColors.muted),
                   ),
                   const SizedBox(height: 16),
@@ -936,6 +939,7 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                       Expanded(
                         child: DropdownButtonFormField<int>(
                           value: _academicYearId,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             labelText: 'Academic year',
                           ),
@@ -959,6 +963,7 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                       Expanded(
                         child: DropdownButtonFormField<int>(
                           value: _termTypeId,
+                          isExpanded: true,
                           decoration: const InputDecoration(labelText: 'Term'),
                           items: types
                               .map(
@@ -994,7 +999,7 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                     children: [
                       Expanded(
                         child: _DialogDate(
-                          label: 'Teaching starts',
+                          label: 'Academic work starts',
                           value: _teachingStart,
                           onTap: () => _pick('teachingStart', years),
                         ),
@@ -1002,7 +1007,7 @@ class _CreatePreparedTermDialogState extends State<_CreatePreparedTermDialog> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: _DialogDate(
-                          label: 'Teaching ends',
+                          label: 'Academic work ends',
                           value: _teachingEnd,
                           onTap: () => _pick('teachingEnd', years),
                         ),
@@ -1145,7 +1150,13 @@ class _TermDateExplanation extends StatelessWidget {
 }
 
 class _TermDateOrderNotice extends StatelessWidget {
-  const _TermDateOrderNotice();
+  const _TermDateOrderNotice({
+    required this.teachingEnd,
+    required this.closingDate,
+  });
+
+  final DateTime? teachingEnd;
+  final DateTime? closingDate;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1156,15 +1167,19 @@ class _TermDateOrderNotice extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: AppColors.blue.withValues(alpha: .2)),
     ),
-    child: const Row(
+    child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.info_outline_rounded, color: AppColors.blue),
-        SizedBox(width: 10),
+        const Icon(Icons.info_outline_rounded, color: AppColors.blue),
+        const SizedBox(width: 10),
         Expanded(
           child: Text(
-            'Required order: Office opens → Teaching starts → Teaching ends → Term closes. Dates may be the same day, but they cannot move backward.',
-            style: TextStyle(fontWeight: FontWeight.w700),
+            teachingEnd != null &&
+                    closingDate != null &&
+                    !closingDate!.isBefore(teachingEnd!)
+                ? 'Academic work ends on ${_friendlyDate(teachingEnd!)}. The headmaster can close the term from ${_friendlyDate(closingDate!)}.'
+                : 'Choose the dates in order. The earliest closing date can be the last day of academic work or any later day in the academic year.',
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
       ],

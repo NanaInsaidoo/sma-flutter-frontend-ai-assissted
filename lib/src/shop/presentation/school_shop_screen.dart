@@ -1,3 +1,5 @@
+import '../../term_review/data/headmaster_term_closure_api_client.dart';
+import '../../term_review/presentation/term_sign_off_action.dart';
 import '../../common/public_id.dart';
 import 'dart:async';
 
@@ -6,6 +8,8 @@ import 'package:printing/printing.dart';
 
 import '../../common/active_view_refresh.dart';
 import '../../common/approver_picker.dart';
+import '../../common/history_date_range.dart';
+import '../../common/transaction_history.dart';
 import '../../expenses/presentation/shop_refund_register.dart';
 import '../data/shop_api_client.dart';
 import '../domain/shop_refund_status.dart';
@@ -96,8 +100,9 @@ List<String> _shopPermissionLabels(ShopJson person) {
 }
 
 class SchoolShopScreen extends StatefulWidget {
-  const SchoolShopScreen({super.key, required this.api, this.role});
+  const SchoolShopScreen({super.key, required this.api, this.role, this.signOffClient});
   final ShopApiClient api;
+  final HeadmasterTermClosureApiClient? signOffClient;
   final String? role;
   @override
   State<SchoolShopScreen> createState() => _SchoolShopScreenState();
@@ -133,6 +138,10 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   int _pageVisit = 0;
   int? _salesDays = 30;
   int? _performanceDays = 30;
+  DateTimeRange? _salesDates;
+  DateTimeRange? _performanceDates;
+  final _saleItemSearch = TextEditingController();
+  String get _saleItemQuery => _saleItemSearch.text.trim().toLowerCase();
   _SalesSection _salesSection = _SalesSection.history;
   _ReturnSection _returnSection = _ReturnSection.customer;
   _ReconciliationSection _reconciliationSection = _ReconciliationSection.staff;
@@ -384,18 +393,6 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
             (_context?['roles'] as List? ?? []).contains('GOODS_STAFF'));
   }
 
-  List<ShopJson> get _scopedAuditEvents {
-    if (_sellerScopeId == null) return _auditEvents;
-    final sellerName = '${_scopedSeller?['name'] ?? ''}';
-    return _auditEvents
-        .where(
-          (row) =>
-              row['actorId'] == _sellerScopeId ||
-              (sellerName.isNotEmpty && row['actorName'] == sellerName),
-        )
-        .toList();
-  }
-
   List<ShopJson> get _activeItems =>
       _items.where((item) => item['active'] != false).toList();
 
@@ -481,6 +478,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   void dispose() {
     _pageScroll.dispose();
     _shopStaffSearch.dispose();
+    _saleItemSearch.dispose();
     super.dispose();
   }
 
@@ -523,8 +521,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     final revision = _dataRevision;
     final refreshSales = _page == _ShopPage.sales;
     final refreshReleased = _page == _ShopPage.release;
-    final salesFrom = _salesFromDate;
-    final performanceFrom = _performanceFromDate;
+    final salesPeriod = _salesPeriod;
+    final performancePeriod = _performancePeriod;
     final isCounting = _page == _ShopPage.accounts;
     final isRemitting = {
       _ShopPage.remittances,
@@ -544,7 +542,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         _readPendingRecords(widget.api.staffReturns),
         if (refreshSales)
           _readPendingRecords(
-            () => widget.api.sales(from: salesFrom, to: _ymd(DateTime.now())),
+            () => _salesFor(salesPeriod),
           )
         else
           Future<List<ShopJson>?>.value(),
@@ -556,12 +554,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           _readPendingRecords(widget.api.releasedReceipts)
         else
           Future<List<ShopJson>?>.value(),
-        if (refreshSales && performanceFrom != salesFrom)
+        if (refreshSales && performancePeriod != salesPeriod)
           _readPendingRecords(
-            () => widget.api.sales(
-              from: performanceFrom,
-              to: _ymd(DateTime.now()),
-            ),
+            () => _salesFor(performancePeriod),
           )
         else
           Future<List<ShopJson>?>.value(),
@@ -595,16 +590,16 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         _staffReturns = records[3] ?? _staffReturns;
         if (refreshSales &&
             _page == _ShopPage.sales &&
-            _salesFromDate == salesFrom) {
+            _salesPeriod == salesPeriod) {
           _sales = records[4] ?? _sales;
           _receipts = records[5] ?? _receipts;
           _dashboard = refreshedDashboard ?? _dashboard;
         }
         if (refreshSales &&
             _page == _ShopPage.sales &&
-            _performanceFromDate == performanceFrom) {
+            _performancePeriod == performancePeriod) {
           _performanceSales =
-              (performanceFrom == salesFrom ? records[4] : records[7]) ??
+              (performancePeriod == salesPeriod ? records[4] : records[7]) ??
               _performanceSales;
         }
         if (refreshReleased && _page == _ShopPage.release) {
@@ -641,9 +636,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
           context['canReceiveStaffReturns'] == true ||
           context['canIssueRefunds'] == true;
       final empty = Future<List<ShopJson>>.value(const []);
-      final salesFrom = _salesFromDate;
-      final performanceFrom = _performanceFromDate;
-      final today = _ymd(DateTime.now());
+      final salesPeriod = _salesPeriod;
+      final performancePeriod = _performancePeriod;
       final (dashboard, records, accountRecords) = await (
         operational
             ? widget.api.dashboard()
@@ -680,9 +674,9 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                   context['hasReleaseHistory'] == true
               ? widget.api.releasedReceipts()
               : empty,
-          operational ? widget.api.sales(from: salesFrom, to: today) : empty,
-          operational && performanceFrom != salesFrom
-              ? widget.api.sales(from: performanceFrom, to: today)
+          operational ? _salesFor(salesPeriod) : empty,
+          operational && performancePeriod != salesPeriod
+              ? _salesFor(performancePeriod)
               : empty,
           operational ? widget.api.customerReturns() : empty,
           operational ? widget.api.staffReturns() : empty,
@@ -713,7 +707,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         roles,
         audit,
       ] = records;
-      final performanceSales = performanceFrom == salesFrom
+      final performanceSales = performancePeriod == salesPeriod
           ? sales
           : separatePerformanceSales;
       setState(() {
@@ -3749,6 +3743,13 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (!personal && _shopManagement && widget.signOffClient != null)
+          TermSignOffAction(
+            key: ValueKey(_reconciliationRecords.map((row) => row['status']).join(',')),
+            client: widget.signOffClient!,
+            schoolId: widget.api.schoolId,
+            area: SignOffArea.shop,
+          ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: SegmentedButton<_ReconciliationSection>(
@@ -3817,37 +3818,45 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         : ShopReconciliationPerspective.manager,
   );
 
-  String _fromDate(int? days) => days == null
-      ? '2020-01-01'
-      : _ymd(DateTime.now().subtract(Duration(days: days == 0 ? 0 : days - 1)));
+  ({String from, String to}) _period(int? days, DateTimeRange? dates) {
+    final now = DateTime.now();
+    final from = dates != null
+        ? _ymd(dates.start)
+        : days == null
+        ? '1000-01-01'
+        : _ymd(now.subtract(Duration(days: days == 0 ? 0 : days - 1)));
+    return (from: from, to: _ymd(dates?.end ?? now));
+  }
 
-  String get _salesFromDate => _fromDate(_salesDays);
-  String get _performanceFromDate => _fromDate(_performanceDays);
-  int? get _selectedSalesDays => _salesSection == _SalesSection.performance
-      ? _performanceDays
-      : _salesDays;
+  ({String from, String to}) get _salesPeriod => _period(_salesDays, _salesDates);
+  ({String from, String to}) get _performancePeriod => _period(_performanceDays, _performanceDates);
+  Future<List<ShopJson>> _salesFor(({String from, String to}) period) =>
+      widget.api.sales(from: period.from, to: period.to);
 
-  Future<void> _changeSalesRange(int? days) async {
-    final performance = _salesSection == _SalesSection.performance;
+  bool get _performance => _salesSection == _SalesSection.performance;
+  int? get _selectedSalesDays => _performance ? _performanceDays : _salesDays;
+  DateTimeRange? get _selectedDates => _performance ? _performanceDates : _salesDates;
+
+  Future<void> _chooseSaleDates() async {
+    final dates = await showHistoryDateRange(context, initialRange: _selectedDates);
+    if (mounted && dates != null) await _changeSalesRange(null, dates: dates);
+  }
+
+  Future<void> _changeSalesRange(int? days, {DateTimeRange? dates}) async {
+    final performance = _performance;
     final revision = ++_dataRevision;
-    setState(() {
-      if (performance) {
-        _performanceDays = days;
-      } else {
-        _salesDays = days;
-      }
-      _loading = true;
-    });
+    setState(() => _loading = true);
     try {
-      final rows = await widget.api.sales(
-        from: _fromDate(days),
-        to: _ymd(DateTime.now()),
-      );
+      final rows = await _salesFor(_period(days, dates));
       if (!mounted || revision != _dataRevision) return;
       setState(() {
         if (performance) {
+          _performanceDays = days;
+          _performanceDates = dates;
           _performanceSales = rows;
         } else {
+          _salesDays = days;
+          _salesDates = dates;
           _sales = rows;
         }
       });
@@ -3859,6 +3868,18 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
       }
     }
   }
+
+  List<ShopJson> _matchingItems(ShopJson sale) => _maps(sale['lines'])
+      .where((line) => '${line['itemName']}'.toLowerCase().contains(_saleItemQuery))
+      .toList();
+
+  Widget _matchingItemDetails(ShopJson sale) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final line in _matchingItems(sale))
+        Text('${line['itemName']} · ${line['quantity']} × ${_money(line['unitPrice'])} · ${_money(line['lineTotal'])}'),
+    ],
+  );
 
   List<ShopJson> get _itemPerformance {
     final rows = <int, ShopJson>{};
@@ -3916,7 +3937,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         }
       }
     }
-    final result = rows.values.toList();
+    final result = rows.values.where((row) =>
+        '${row['name']}'.toLowerCase().contains(_saleItemQuery)).toList();
     result.sort(
       (a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int),
     );
@@ -3924,6 +3946,8 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
   }
 
   Widget _salesPage() {
+    final matches = _saleItemQuery.isEmpty ? _scopedSales :
+        _scopedSales.where((sale) => _matchingItems(sale).isNotEmpty).toList();
     num scopedTotal(String method) => _scopedSales
         .where(
           (sale) =>
@@ -3939,7 +3963,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
         );
     Object? cashSalesTotal;
     Object? momoSalesTotal;
-    if (!_personalWorkspace && _activityScopeId == null) {
+    if (!_personalWorkspace && _activityScopeId == null && _salesDays == 30) {
       cashSalesTotal = _dashboard?['cashSales'];
       momoSalesTotal = _dashboard?['momoSales'];
     } else {
@@ -4070,27 +4094,44 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
               ),
               ChoiceChip(
                 label: const Text('All time'),
-                selected: _selectedSalesDays == null,
+                selected: _selectedSalesDays == null && _selectedDates == null,
                 onSelected: (_) => _changeSalesRange(null),
               ),
+              ChoiceChip(
+                label: Text(_selectedDates == null ? 'Date range' :
+                    '${_dateLabel(_selectedDates!.start)} to ${_dateLabel(_selectedDates!.end)}'),
+                selected: _selectedDates != null,
+                onSelected: (_) => _chooseSaleDates(),
+              ),
             ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: 380,
+          child: TextField(
+            key: const ValueKey('shop-sales-item-search'),
+            controller: _saleItemSearch,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              hintText: 'Search by item name',
+              isDense: true,
+            ),
           ),
         ),
         const SizedBox(height: 12),
         if (_salesSection == _SalesSection.history) ...[
           _Panel(
             title: 'Sales history',
-            subtitle:
-                'Immediate handovers and store collections share one financial record.',
-            child: _scopedSales.isEmpty
-                ? _Empty(
-                    _sellerScopeId == null
-                        ? 'No sales recorded yet.'
-                        : 'No sales were found for this seller in this period.',
-                  )
+            subtitle: _saleItemQuery.isEmpty
+                ? 'Immediate handovers and store collections share one financial record.'
+                : '${matches.length} matching sales · Item amounts are shown before refunds.',
+            child: matches.isEmpty
+                ? const _Empty('No matching sales for this period.')
                 : _ModernShopTable<ShopJson>(
                     tableKey: 'shop-sales-table',
-                    rows: _scopedSales,
+                    rows: matches,
                     initialSortColumn: 0,
                     initialSortAscending: false,
                     rowKey: (row) => 'shop-sale-${row['id']}',
@@ -4131,6 +4172,11 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                           ),
                         ),
                       ),
+                      if (_saleItemQuery.isNotEmpty)
+                        _ShopTableColumn(
+                          label: 'Matching items',
+                          cell: _matchingItemDetails,
+                        ),
                       _ShopTableColumn(
                         label: 'Buyer',
                         sortValue: (row) =>
@@ -4195,7 +4241,7 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
                     ],
                   ),
           ),
-          if (pendingOutsidePeriod.isNotEmpty) ...[
+          if (_saleItemQuery.isEmpty && pendingOutsidePeriod.isNotEmpty) ...[
             const SizedBox(height: 14),
             _Panel(
               title: 'Pending collections outside this period',
@@ -6364,43 +6410,36 @@ class _SchoolShopScreenState extends State<SchoolShopScreen> {
     title: 'Shop audit trail',
     subtitle:
         'Who changed stock, received payment, released goods or reviewed an account.',
-    child: _scopedAuditEvents.isEmpty
-        ? _Empty(
-            _sellerScopeId == null
-                ? 'No shop activity has been recorded yet.'
-                : 'No audit activity was found for this seller.',
-          )
-        : Column(
-            children: _scopedAuditEvents
-                .map(
-                  (e) => ListTile(
-                    dense: true,
-                    leading: const Icon(Icons.history_outlined),
-                    title: Text(
-                      '${_status(e['action'])} · ${_status(e['entityType'])}',
-                    ),
-                    subtitle: Text('${e['actorName']} · ${e['details'] ?? ''}'),
-                    trailing: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          _dateLabel(e['occurredAt']),
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          _timeLabel(e['occurredAt']),
-                          style: const TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
+    child: TransactionHistory(
+      key: ValueKey((widget.api.schoolId, _sellerScopeId, _dataRevision)),
+      load: (page, _, _, dates, _) => widget.api.auditHistory(
+        page: page,
+        actorId: _sellerScopeId,
+        dates: dates,
+      ),
+      buildRow: (event) => ListTile(
+        dense: true,
+        leading: const Icon(Icons.history_outlined),
+        title: Text(
+          '${_status(event['action'])} · ${_status(event['entityType'])}',
+        ),
+        subtitle: Text('${event['actorName']} · ${event['details'] ?? ''}'),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              _dateLabel(event['occurredAt']),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            Text(
+              _timeLabel(event['occurredAt']),
+              style: const TextStyle(color: AppColors.muted, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    ),
   );
 
   Widget _issuedReceiptsTable({

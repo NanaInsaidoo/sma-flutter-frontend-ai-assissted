@@ -1,18 +1,98 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:school_management_app/src/assessments/data/assessment_api_client.dart';
 import 'package:school_management_app/src/assessments/presentation/assessment_workflow_screen.dart';
+import 'package:school_management_app/src/assessments/presentation/make_up_assessment.dart';
 
 class _KgDashboardApi extends AssessmentApiClient {
-  _KgDashboardApi() : super(accessToken: 'test');
+  _KgDashboardApi({this.termSequence = 2}) : super(accessToken: 'test');
+  final int termSequence;
+  bool allGenerated = false;
+  final published = <String>[];
+
+  @override
+  Future<Map<String, dynamic>> publishStudentReportCard({
+    required String customSchoolId,
+    required String customStudentId,
+    required int termId,
+    required int term,
+    required int academicYearId,
+    required String publishedBy,
+  }) async {
+    published.add(customStudentId);
+    return {};
+  }
+
+  String get termName => switch (termSequence) {
+    1 => 'First Term',
+    3 => 'Third Term',
+    _ => 'Second Term',
+  };
+  final progressionSaves = <String>[];
+  final headComments = <String, String>{};
+  final regenerated = <String>[];
+  bool teacherReady = true;
+
+  @override
+  Future<Map<String, dynamic>> saveHeadTeacherComment({
+    required String customSchoolId,
+    required String studentId,
+    required int termId,
+    required String comment,
+    required String expectedComment,
+    required bool regenerate,
+  }) async {
+    expect(customSchoolId, 'SCH');
+    expect(termId, 2);
+    expect(expectedComment, headComments[studentId] ?? '');
+    expect(regenerate, studentId == 'S0');
+    headComments[studentId] = comment;
+    return {
+      'customStudentId': studentId,
+      'headTeacherRemarks': comment,
+      if (studentId == 'S0') 'promotedTo': 'Grade 1',
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> generateStreamReports({
+    required String customSchoolId,
+    required int streamId,
+    required int term,
+    required int academicYearId,
+    required String generatedBy,
+    List<String> customStudentIds = const [],
+    String? vacationOverrideReason,
+  }) async {
+    regenerated.addAll(customStudentIds);
+    return {
+      'generationResults': {'reportsGenerated': customStudentIds.length},
+      'failedStudents': [],
+    };
+  }
+
   Future<void>? readinessDelay;
 
   @override
+  Future<Map<String, dynamic>> saveReportProgression({
+    required String customSchoolId,
+    required String studentId,
+    required int termId,
+    required String decision,
+  }) async {
+    progressionSaves.add(studentId);
+    return {};
+  }
+
+  @override
   Future<AssessmentFormSetup> getFormSetup(String customSchoolId) async =>
-      const AssessmentFormSetup(
-        streams: [
+      AssessmentFormSetup(
+        streams: const [
           AssessmentStreamOption(
             id: 41,
             gradeLevelId: 1,
@@ -28,8 +108,12 @@ class _KgDashboardApi extends AssessmentApiClient {
             studentCount: 3,
           ),
         ],
-        gradeLevels: [],
-        subjects: [
+        gradeLevels: const [
+          AssessmentGradeLevelOption(id: 1, name: 'KG1', status: 'ACTIVE'),
+          AssessmentGradeLevelOption(id: 2, name: 'KG2', status: 'ACTIVE'),
+          AssessmentGradeLevelOption(id: 3, name: 'Basic 1', status: 'ACTIVE'),
+        ],
+        subjects: const [
           AssessmentSubjectOption(
             id: 101,
             gradeLevelId: 1,
@@ -58,8 +142,8 @@ class _KgDashboardApi extends AssessmentApiClient {
         academicYearId: 1,
         academicYearName: '2026-2027',
         termId: 2,
-        termName: 'Second Term',
-        termSequence: 2,
+        termName: termName,
+        termSequence: termSequence,
         termClosed: false,
       );
 
@@ -102,16 +186,19 @@ class _KgDashboardApi extends AssessmentApiClient {
           {
             'customStudentId': 'S$i',
             'studentName': 'Student $i',
-            'reportStatus': i == 0 ? 'GENERATED' : 'NOT_GENERATED',
+            'reportStatus': allGenerated || i == 0
+                ? 'GENERATED'
+                : 'NOT_GENERATED',
             'assessmentDataReady': true,
-            'evaluationReady': true,
-            'classTeacherCommentReady': true,
-            'canGenerateReport': true,
+            'evaluationReady': teacherReady,
+            'classTeacherCommentReady': teacherReady,
+            'canGenerateReport': teacherReady,
           },
       ],
       'subjectBreakdown': [
         for (int i = 0; i < 6; i++)
           {
+            'subjectId': 101 + i,
             'subjectName': 'Subject $i',
             'assessmentBreakdown': {
               'KG_OBSERVATION': {
@@ -136,7 +223,14 @@ class _KgDashboardApi extends AssessmentApiClient {
     required String customSchoolId,
     required int termId,
   }) async => [
-    {'customStudentId': 'S0', 'promotedTo': 'Grade 1'},
+    {
+      'customStudentId': 'S0',
+      'promotedTo': 'Grade 1',
+      'headTeacherRemarks': headComments['S0'],
+    },
+    for (final entry in headComments.entries)
+      if (entry.key != 'S0')
+        {'customStudentId': entry.key, 'headTeacherRemarks': entry.value},
   ];
 
   @override
@@ -155,16 +249,113 @@ class _KgDashboardApi extends AssessmentApiClient {
   }) async => [];
 
   @override
+  Future<Map<String, dynamic>> getStudentReportCard({
+    required String customSchoolId,
+    required String customStudentId,
+    required int termId,
+    required int academicYearId,
+  }) async => {
+    'conductItems': [
+      {'criterion': 'Homework Habits', 'rating': 'Excellent'},
+      {'criterion': 'Attentiveness', 'rating': 'Good'},
+      {'criterion': 'Teamwork', 'rating': 'Not observed'},
+      {'criterion': 'Class Participation', 'rating': 'Good'},
+      {'criterion': 'Respect & Discipline', 'rating': 'Needs improvement'},
+      {'criterion': 'Neatness', 'rating': 'Needs improvement'},
+    ],
+  };
+
+  @override
   Future<List<Map<String, dynamic>>> getStudentEvaluations({
     required String customStudentId,
     required int termId,
   }) async => [];
 }
 
+class _JhsDashboardApi extends _KgDashboardApi {
+  _JhsDashboardApi({required super.termSequence});
+
+  @override
+  Future<List<Map<String, dynamic>>> getReportCardRemarks({
+    required String customSchoolId,
+    required int termId,
+  }) async => [];
+
+  @override
+  Future<AssessmentFormSetup> getFormSetup(String customSchoolId) async =>
+      AssessmentFormSetup(
+        streams: const [
+          AssessmentStreamOption(
+            id: 52, gradeLevelId: 2, gradeName: 'JHS 3',
+            streamName: 'Section 1', studentCount: 3,
+          ),
+        ],
+        gradeLevels: const [
+          AssessmentGradeLevelOption(id: 2, name: 'JHS 3', status: 'ACTIVE', finalGrade: true),
+        ],
+        subjects: const [],
+        academicYearId: 1,
+        academicYearName: '2026-2027',
+        termId: 2,
+        termName: termName,
+        termSequence: termSequence,
+        termClosed: false,
+      );
+}
+
 void main() {
-  testWidgets('bulk progression includes ready pupils before generation', (
-    tester,
-  ) async {
+  testWidgets('make-up only offers missing students and saves a linked score', (tester) async {
+    final api = AssessmentApiClient(
+      accessToken: 'test',
+      client: MockClient((request) async {
+        if (request.method == 'GET') {
+          return http.Response(jsonEncode({
+            'assessment': {},
+            'scores': [
+              {'studentId': 'S1', 'firstName': 'Sam'},
+              {'studentId': 'S2', 'firstName': 'Ama', 'score': 10},
+              {'studentId': 'S3', 'firstName': 'Yaw', 'makeUpId': 2},
+            ],
+          }), 200);
+        }
+        final body = jsonDecode(request.body);
+        if (request.method == 'POST') {
+          expect(body['studentIds'], ['S1']);
+          return http.Response(jsonEncode({'id': 7, 'date': [2026, 12, 31], 'studentIds': ['S1']}), 201);
+        }
+        expect(request.url.path, endsWith('/make-ups/7/scores'));
+        expect(body['scores'].single['score'], 18);
+        expect(body['scores'].single['studentId'], 'S1');
+        return http.Response('{}', 200);
+      }),
+    );
+    var refreshed = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: MakeUpPanel(
+      api: api, school: 'SCH', assessment: 'ASM-1', title: 'CAT 1', subject: 'Mathematics',
+      originalDate: DateTime(2026, 12, 31), teachingStart: null,
+      maxScore: 25, makeUps: const [], closed: false,
+      onChanged: () async { refreshed = true; },
+    ))));
+    await tester.tap(find.byTooltip('How make-ups work'));
+    await tester.pumpAndSettle();
+    expect(find.text('How make-ups work'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create make-up'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ama'), findsNothing);
+    expect(find.text('Yaw'), findsNothing);
+    await tester.tap(find.text('Sam'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Create make-up'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '18');
+    await tester.tap(find.text('Save results'));
+    await tester.pumpAndSettle();
+    expect(refreshed, isTrue);
+  });
+
+  Future<void> openReportClass(WidgetTester tester, _KgDashboardApi api) async {
     tester.view.physicalSize = const Size(1440, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -173,9 +364,9 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: CompleteAssessmentWorkflow(
-            api: _KgDashboardApi(),
+            api: api,
             schoolName: 'SMA School',
-            term: 'Second Term',
+            term: api.termName,
             academicYear: '2026-2027',
             customSchoolId: 'SCH',
             accessToken: 'test',
@@ -189,6 +380,220 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open class').last);
     await tester.pumpAndSettle();
+  }
+
+  Future<void> chooseProgression(
+    WidgetTester tester, [
+    String decision = 'Basic 1',
+  ]) async {
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(DropdownButtonFormField<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(decision).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Apply decision'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('JHS 3 section graduation requires Third Term and confirmation', (tester) async {
+    for (final sequence in [2, 3]) {
+      final api = _JhsDashboardApi(termSequence: sequence);
+      await openReportClass(tester, api);
+      await tester.tap(find.text('Set Progression'));
+      await tester.pumpAndSettle();
+      await chooseProgression(tester, 'Graduate');
+      expect(api.progressionSaves, isEmpty);
+      if (sequence == 2) {
+        expect(find.text('Graduation unavailable'), findsOneWidget);
+        await tester.tap(find.text('OK'));
+      } else {
+        expect(find.text('Graduate from school?'), findsOneWidget);
+        await tester.tap(find.text('Confirm graduation'));
+      }
+      await tester.pumpAndSettle();
+      expect(api.progressionSaves.length, sequence == 3 ? 3 : 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets(
+    'headmaster comments can be added, read and edited before generation',
+    (tester) async {
+      final api = _KgDashboardApi();
+      await openReportClass(tester, api);
+      final strip = find.byKey(const ValueKey('head-comment-S1'));
+      final field = find.byType(TextFormField);
+      expect(
+        find.text('0 of 3 students have headmaster comments'),
+        findsOneWidget,
+      );
+      expect(find.text('Add comment'), findsNWidgets(3));
+      await tester.ensureVisible(strip);
+      await tester.tap(strip);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Student 1'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('0/140'), findsOneWidget);
+      await tester.enterText(field, 'A good term. Keep it up.');
+      await tester.pump();
+      expect(find.text('24/140'), findsOneWidget);
+      await tester.tap(find.text('Save comment'));
+      await tester.pumpAndSettle();
+      expect(find.text('“A good term. Keep it up.”'), findsOneWidget);
+      expect(
+        find.text('1 of 3 students have headmaster comments'),
+        findsOneWidget,
+      );
+      expect(find.text('Generate Results (2)'), findsOneWidget);
+      await tester.tap(find.byTooltip('Edit comment'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextFormField>(field).initialValue,
+        'A good term. Keep it up.',
+      );
+      await tester.enterText(field, 'Cancelled change');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(api.headComments['S1'], 'A good term. Keep it up.');
+      await tester.tap(strip);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'A good term.\n' * 12);
+      await tester.pump();
+      expect(find.text('140/140'), findsOneWidget);
+      await tester.tap(find.text('Save comment'));
+      await tester.pumpAndSettle();
+      expect(api.headComments['S1']!.length, 140);
+      expect(find.text('Show more'), findsOneWidget);
+      await tester.tap(find.text('Show more'));
+      await tester.pumpAndSettle();
+      expect(find.text('Show less'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('Show less'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Refresh'));
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('1 of 3 students have headmaster comments'),
+        findsOneWidget,
+      );
+      tester.view.physicalSize = const Size(620, 1000);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(strip);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: strip, matching: find.text('HEADMASTER’S COMMENT')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '');
+      await tester.tap(find.text('Save comment'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('0 of 3 students have headmaster comments'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'student report shows readable locked remarks and stacked evaluation ratings',
+    (tester) async {
+      final api = _KgDashboardApi()..headComments['S0'] = 'Keep it up.';
+      await openReportClass(tester, api);
+      await tester.ensureVisible(find.text('View report'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View report'));
+      await tester.pumpAndSettle();
+      final head = find.byKey(const ValueKey('S0-head-report-remark'));
+      final teacher = find.byKey(const ValueKey('S0-class-report-remark'));
+      await tester.ensureVisible(head);
+      await tester.pumpAndSettle();
+      for (final field in [head, teacher]) {
+        final editor = tester.widget<TextField>(
+          find.descendant(of: field, matching: find.byType(TextField)),
+        );
+        expect(editor.enabled, isNot(false));
+        expect(editor.readOnly, isTrue);
+        expect(editor.decoration!.suffixIcon, isA<Icon>());
+      }
+      expect(tester.widget<TextFormField>(head).initialValue, 'Keep it up.');
+      for (final width in [1440.0, 620.0]) {
+        tester.view.physicalSize = Size(width, 1000);
+        await tester.pumpAndSettle();
+        final label = find.text('Respect & Discipline');
+        await tester.ensureVisible(label);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getBottomLeft(label).dy,
+          lessThan(tester.getTopLeft(find.text('Needs improvement').first).dy),
+        );
+        expect(tester.getSize(label).width, greaterThan(100));
+      }
+    },
+  );
+
+  testWidgets('a headmaster comment can be saved before a teacher comment', (
+    tester,
+  ) async {
+    final api = _KgDashboardApi()..teacherReady = false;
+    await openReportClass(tester, api);
+    final strip = find.byKey(const ValueKey('head-comment-S1'));
+    await tester.ensureVisible(strip);
+    await tester.pumpAndSettle();
+    await tester.tap(strip);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'Keep it up.');
+    await tester.tap(find.text('Save comment'));
+    await tester.pumpAndSettle();
+    expect(api.headComments['S1'], 'Keep it up.');
+    expect(api.regenerated, isEmpty);
+    expect(find.text('Generate Results (0)'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a generated draft prompts before saving and regenerating only that report',
+    (tester) async {
+      final api = _KgDashboardApi();
+      await openReportClass(tester, api);
+      final strip = find.byKey(const ValueKey('head-comment-S0'));
+      await tester.ensureVisible(strip);
+      await tester.pumpAndSettle();
+      for (final action in ['Cancel', 'Regenerate report']) {
+        await tester.tap(strip);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('This report has already been generated'),
+          findsOneWidget,
+        );
+        await tester.enterText(find.byType(TextFormField), 'A good term.');
+        expect(api.headComments, isEmpty);
+        expect(api.regenerated, isEmpty);
+        await tester.tap(find.text(action));
+        await tester.pumpAndSettle();
+      }
+      expect(api.headComments, {'S0': 'A good term.'});
+      expect(api.regenerated, ['S0']);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.text('“A good term.”'), findsOneWidget);
+      expect(find.text('Grade 1'), findsOneWidget);
+    },
+  );
+
+  testWidgets('bulk progression includes ready pupils before generation', (
+    tester,
+  ) async {
+    final api = _KgDashboardApi();
+    await openReportClass(tester, api);
     await tester.tap(
       find.byKey(const ValueKey('select-all-visible-report-students')),
     );
@@ -222,14 +627,103 @@ void main() {
     await tester.tap(find.text('Set Progression (3)'));
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('2 of 3 students need a decision'),
+      find.textContaining('2 of 3 students have no decision'),
       findsOneWidget,
     );
     expect(
       tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
       isFalse,
     );
+    await chooseProgression(tester);
+    expect(find.text('Progression outside Third Term'), findsOneWidget);
+    expect(find.textContaining('Basic 1 for 2 students'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(api.progressionSaves, isEmpty);
+    expect(find.text('3 selected'), findsOneWidget);
+    await tester.tap(find.text('Set Progression (3)'));
+    await tester.pumpAndSettle();
+    await chooseProgression(tester);
+    await tester.tap(find.text('Confirm progression'));
+    await tester.pumpAndSettle();
+    expect(api.progressionSaves, unorderedEquals(['S1', 'S2']));
   });
+
+  testWidgets('publishing without promotion warns only in Third Term', (
+    tester,
+  ) async {
+    for (final term in [1, 2, 3]) {
+      final api = _KgDashboardApi(termSequence: term)..allGenerated = true;
+      await openReportClass(tester, api);
+      await tester.tap(
+        find.byKey(const ValueKey('select-all-visible-report-students')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Publish (3)'));
+      await tester.pumpAndSettle();
+      final warning = find.textContaining('without promoting 2 students');
+      expect(warning, term == 3 ? findsOneWidget : findsNothing);
+      if (term == 3) {
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(api.published, isEmpty);
+        await tester.tap(find.text('Publish (3)'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const ValueKey('confirm-bulk-publish')));
+      await tester.pumpAndSettle();
+      expect(api.published, unorderedEquals(['S0', 'S1', 'S2']));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets(
+    'Third Term asks before keeping students in their current grade',
+    (tester) async {
+      final api = _KgDashboardApi(termSequence: 3);
+      await openReportClass(tester, api);
+      await tester.tap(
+        find.byKey(const ValueKey('select-all-visible-report-students')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Set Progression (3)'));
+      await tester.pumpAndSettle();
+      await chooseProgression(tester, 'No progression');
+      expect(find.text('Third Term · No progression'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(api.progressionSaves, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'single promotion asks for confirmation only outside Third Term',
+    (tester) async {
+      for (final term in [1, 2, 3]) {
+        final api = _KgDashboardApi(termSequence: term);
+        await openReportClass(tester, api);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('report-card-row-S1')),
+            matching: find.byType(Checkbox),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Set Progression (1)'));
+        await tester.pumpAndSettle();
+        await chooseProgression(tester);
+        if (term != 3) {
+          expect(find.textContaining('Basic 1 for 1 student'), findsOneWidget);
+          expect(api.progressionSaves, isEmpty);
+          await tester.tap(find.text('Confirm progression'));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text('Confirm progression'), findsNothing);
+        expect(api.progressionSaves, ['S1']);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
 
   testWidgets(
     'admin dashboard shows school totals and one latest assessment per section',
@@ -427,13 +921,64 @@ void main() {
     );
   });
 
+  testWidgets('subject teacher sees only assigned ratings in the compact row', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final workspace = MockClient((request) async {
+      expect(request.url.path, endsWith('/teacher-workspace'));
+      return http.Response(
+        jsonEncode({
+          'role': 'SUBJECT_TEACHER',
+          'classes': [],
+          'subjects': [
+            {'streamId': 41, 'subjectId': 101, 'active': true},
+          ],
+        }),
+        200,
+      );
+    });
+    await http.runWithClient(
+      () => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CompleteAssessmentWorkflow(
+              api: _KgDashboardApi(),
+              initialStreamId: 41,
+              schoolName: 'SMA School',
+              term: 'Second Term',
+              academicYear: '2026-2027',
+              customSchoolId: 'SCH',
+              accessToken: 'test',
+              viewerName: 'Subject teacher',
+              viewerRole: 'SUBJECT_TEACHER',
+            ),
+          ),
+        ),
+      ),
+      () => workspace,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 of 3  ratings entered'), findsOneWidget);
+    expect(find.text('View breakdown'), findsOneWidget);
+    expect(find.text('Completed assignments by type'), findsNothing);
+    await tester.tap(find.text('View breakdown'));
+    await tester.pumpAndSettle();
+    expect(find.text('Completed assignments by type'), findsOneWidget);
+  });
+
   testWidgets('teacher dashboard contains the full assessment register', (
     tester,
   ) async {
     await pumpTeacherWorkflow(tester);
 
     expect(find.text('My Assessments'), findsOneWidget);
-    expect(find.text('Assessment register'), findsOneWidget);
+    expect(find.text('MY ASSESSMENTS'), findsNothing);
+    expect(find.text('AVG SCORE'), findsNothing);
+    expect(find.text('All Types'), findsOneWidget);
     expect(find.text('New Assessment'), findsOneWidget);
     expect(find.text('Check grading requirements'), findsOneWidget);
     expect(find.text('Quick Actions'), findsNothing);

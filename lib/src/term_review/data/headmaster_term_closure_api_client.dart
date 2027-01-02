@@ -3,6 +3,28 @@ import 'package:http/http.dart' as http;
 import '../../config/api_config.dart';
 import '../domain/headmaster_term_closure_models.dart';
 
+enum SignOffArea {
+  shop('SHOP', 'School Shop'),
+  pettyCash('PETTY_CASH', 'Petty Cash'),
+  finance('FINANCE', 'Finance');
+
+  const SignOffArea(this.key, this.label);
+  final String key, label;
+}
+
+class SignOffStatus {
+  SignOffStatus(Map<String, dynamic> data)
+    : termId = data['termId'] as int,
+      applicable = data['applicable'] == true,
+      signed = data['signed'] == true,
+      canSign = data['canSign'] == true,
+      detail = data['detail'] as String;
+
+  final int termId;
+  final bool applicable, signed, canSign;
+  final String detail;
+}
+
 class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
   HeadmasterTermClosureApiClient({
     required this.accessToken,
@@ -13,13 +35,26 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
 
+  Future<SignOffStatus> signOffStatus(String school, SignOffArea area) async =>
+      SignOffStatus(
+        await _request('GET', school, action: 'sign-offs/${area.key}'),
+      );
+
+  Future<SignOffStatus> signOff(
+    String school,
+    SignOffArea area,
+    int termId,
+  ) async => SignOffStatus(
+    await _request(
+      'POST',
+      school,
+      action: 'sign-offs/${area.key}',
+      queryParameters: {'termId': '$termId'},
+    ),
+  );
+
   @override
   Future<HeadmasterTermClosure> get(String s) => _call('GET', s);
-  Future<HeadmasterTermClosure> confirmNoFinanceActivity(
-    String schoolId,
-    int termId,
-  ) => _call('POST', schoolId, action: 'terms/$termId/no-finance-activity');
-
   @override
   Future<HeadmasterTermClosure> saveDraft(
     String s,
@@ -93,6 +128,19 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
     return response['draftVersion'] as int;
   }
 
+  Future<Map<String, dynamic>> staffAssignments(
+    String school,
+    int closedTermId,
+    int nextTermId, {
+    Map<String, dynamic>? draft,
+  }) => _request(
+    draft == null ? 'GET' : 'PUT',
+    school,
+    action: 'terms/$closedTermId/staff-assignments',
+    queryParameters: {'nextTermId': '$nextTermId'},
+    body: draft,
+  );
+
   @override
   Future<Map<String, dynamic>> beginNextTerm(
     String schoolId,
@@ -100,6 +148,7 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
     int nextTermId, {
     Map<String, int>? sections,
     int? draftVersion,
+    int? staffVersion,
   }) => _request(
     'POST',
     schoolId,
@@ -108,6 +157,7 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
     queryParameters: {
       'nextTermId': '$nextTermId',
       if (draftVersion != null) 'draftVersion': '$draftVersion',
+      if (staffVersion != null) 'staffVersion': '$staffVersion',
     },
   );
 
@@ -165,22 +215,24 @@ class HeadmasterTermClosureApiClient implements NextTermPlacementRepository {
       status: '${j['closureStatus']}',
       termClosed: j['termClosed'] == true,
       readyToClose: j['readyToClose'] == true,
-      items: (j['items'] as List? ?? []).whereType<Map>().map((e) {
-        final x = Map<String, dynamic>.from(e);
-        return TermClosureItem(
-          key: '${x['key']}',
-          label: '${x['label']}',
-          status: '${x['status']}',
-          severity: '${x['severity']}',
-          detail: '${x['detail']}',
-          resolution: x['resolution']?.toString(),
-          canConfirmNoFinanceActivity:
-              x['canConfirmNoFinanceActivity'] != false,
-        );
-      }).toList(),
+      // Historical snapshots may still include the former finance sign-off.
+      items: (j['items'] as List? ?? [])
+          .whereType<Map>()
+          .where((item) => item['key'] != 'FINANCE')
+          .map((e) {
+            final x = Map<String, dynamic>.from(e);
+            return TermClosureItem(
+              key: '${x['key']}',
+              label: '${x['label']}',
+              status: '${x['status']}',
+              severity: '${x['severity']}',
+              detail: '${x['detail']}',
+            );
+          })
+          .toList(),
       acknowledgements: m(
         'warningAcknowledgements',
-      ).map((k, v) => MapEntry(k, '$v')),
+      ).map((k, v) => MapEntry(k, '$v'))..remove('FINANCE'),
       facilities: m('facilities'),
       summary: m('summary'),
       transitionPreview: transitionPreview,

@@ -9,6 +9,66 @@ import 'package:school_management_app/src/incidents/domain/incident_models.dart'
 import 'package:school_management_app/src/incidents/presentation/incidents_screen.dart';
 
 void main() {
+  testWidgets(
+    'student history shows only actions assigned to the selected participant',
+    (tester) async {
+      final api = IncidentApiClient(
+        customSchoolId: 'SCHOOL',
+        accessToken: 'token',
+        client: MockClient((request) async {
+          expect(request.url.queryParameters['studentId'], 'STU-2');
+          return http.Response(
+            jsonEncode({
+              'content': [
+                {
+                  'incidentId': 'INC-101',
+                  'title': 'Playground incident',
+                  'incidentDate': '2024-01-10',
+                  'incidentStatus': 'CLOSED_RESOLVED',
+                  'peopleInvolved': [
+                    {
+                      'personType': 'STUDENT',
+                      'personId': 'STU-1',
+                      'roleName': 'Participant',
+                    },
+                    {
+                      'personType': 'STUDENT',
+                      'personId': 'STU-2',
+                      'roleName': 'Witness',
+                    },
+                  ],
+                  'actionRecords': [
+                    {'studentId': 'STU-1', 'actionTypeName': 'Detention'},
+                    {
+                      'studentId': 'STU-2',
+                      'actionTypeName': 'Parent contacted',
+                    },
+                    {'actionTypeName': 'Case review'},
+                  ],
+                },
+              ],
+              'totalElements': 1,
+              'totalPages': 1,
+            }),
+            200,
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StudentIncidentHistory(api: api, studentId: 'STU-2'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Witness'), findsOneWidget);
+      expect(find.text('Parent contacted'), findsOneWidget);
+      expect(find.text('Detention'), findsNothing);
+      expect(find.text('Case review'), findsNothing);
+    },
+  );
+
   testWidgets('closed incident is visibly read-only and offers reopen', (
     tester,
   ) async {

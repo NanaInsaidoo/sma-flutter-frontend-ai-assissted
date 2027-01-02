@@ -1,3 +1,5 @@
+import '../data/headmaster_term_closure_api_client.dart';
+import 'term_sign_off_action.dart';
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../domain/bursar_term_closure_models.dart';
@@ -6,19 +8,20 @@ class BursarTermClosingScreen extends StatefulWidget {
   const BursarTermClosingScreen({
     super.key,
     required this.schoolId,
+    this.signOffClient,
     required this.repository,
     this.actorUserId,
     this.management = false,
     this.onOpenFees,
-    this.onOpenExpenses,
     this.embedded = false,
     this.onChanged,
   });
   final String schoolId;
+  final HeadmasterTermClosureApiClient? signOffClient;
   final BursarTermClosureRepository repository;
   final int? actorUserId;
   final bool management;
-  final VoidCallback? onOpenFees, onOpenExpenses;
+  final VoidCallback? onOpenFees;
   final bool embedded;
   final VoidCallback? onChanged;
   @override
@@ -29,11 +32,11 @@ class _State extends State<BursarTermClosingScreen> {
   late Future<BursarTermClosure> future;
   BursarTermClosure? data;
   List<Map<String, dynamic>> consolidated = [];
-  bool saving = false,
-      fees = false,
-      payments = false,
-      petty = false,
-      recommendations = false;
+  final _checklistKey = GlobalKey();
+  final _reconciliationKey = GlobalKey();
+  final _unresolvedKey = GlobalKey();
+  bool _showErrors = false;
+  bool saving = false, fees = false, payments = false, recommendations = false;
   final cash = TextEditingController(),
       bank = TextEditingController(),
       mobile = TextEditingController(),
@@ -61,7 +64,6 @@ class _State extends State<BursarTermClosingScreen> {
         .toList();
     fees = x.feesReviewed;
     payments = x.paymentsReconciled;
-    petty = x.pettyCashClosed;
     recommendations = x.recommendationsReviewed;
     cash.text = _plain(x.cashTotal);
     bank.text = _plain(x.bankTotal);
@@ -88,6 +90,19 @@ class _State extends State<BursarTermClosingScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _heading(x),
+          if (widget.signOffClient != null && !x.noFinanceActivity) ...[
+            const SizedBox(height: 16),
+            TermSignOffAction(
+              key: ValueKey((x.termId, x.status)),
+              client: widget.signOffClient!,
+              schoolId: widget.schoolId,
+              area: SignOffArea.finance,
+              onSigned: () => run(
+                () => widget.repository.get(widget.schoolId),
+                'Finance signed off.',
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           if (x.noFinanceActivity) ...[
             _approvalStatus(x),
@@ -130,7 +145,7 @@ class _State extends State<BursarTermClosingScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Finance term closure',
+            'Finance reconciliation',
             style: TextStyle(
               fontSize: 28,
               fontWeight: FontWeight.w800,
@@ -140,7 +155,7 @@ class _State extends State<BursarTermClosingScreen> {
           const SizedBox(height: 5),
           Text(
             closure.noFinanceActivity
-                ? 'Finance closure is not required for this term.'
+                ? 'No reconciliation is required for this term.'
                 : widget.management
                 ? 'Review the bursar’s reconciliation and sign off for term closure.'
                 : 'Reconcile the term’s finances and submit them for headmaster approval.',
@@ -227,9 +242,13 @@ class _State extends State<BursarTermClosingScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Closure checklist',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                key: _checklistKey,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               _check(
                 'I reviewed expected fees, collections, balances, waivers and adjustments.',
@@ -245,21 +264,6 @@ class _State extends State<BursarTermClosingScreen> {
                 locked,
                 null,
               ),
-              _check(
-                'I verified the final petty-cash reconciliation.',
-                petty,
-                (v) => petty = v,
-                locked || x.pettyCashBlocker != null,
-                widget.onOpenExpenses,
-              ),
-              if (x.pettyCashBlocker case final reason?)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    reason,
-                    style: const TextStyle(color: AppColors.red),
-                  ),
-                ),
               _check(
                 'Teacher recommendations were reviewed and consolidated.',
                 recommendations,
@@ -277,9 +281,13 @@ class _State extends State<BursarTermClosingScreen> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Payment reconciliation',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                key: _reconciliationKey,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -312,7 +320,11 @@ class _State extends State<BursarTermClosingScreen> {
                 controller: discrepancy,
                 enabled: !locked,
                 maxLines: 3,
-                decoration: const InputDecoration(
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  errorText: _showErrors && _needsExplanation
+                      ? 'Explain the difference in at least 5 characters.'
+                      : null,
                   labelText:
                       'Discrepancy explanation (required when totals differ)',
                 ),
@@ -332,9 +344,14 @@ class _State extends State<BursarTermClosingScreen> {
               const SizedBox(height: 10),
               TextField(
                 controller: unresolved,
+                key: _unresolvedKey,
                 enabled: !locked,
                 maxLines: 4,
-                decoration: const InputDecoration(
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  errorText: _showErrors && unresolved.text.trim().isEmpty
+                      ? 'List unresolved items or enter “None”.'
+                      : null,
                   hintText:
                       'Record unresolved balances, missing documents, disputed payments or write “None”.',
                 ),
@@ -360,9 +377,7 @@ class _State extends State<BursarTermClosingScreen> {
                 child: const Text('Save draft'),
               ),
               FilledButton(
-                onPressed: saving || hasPending || x.pettyCashBlocker != null
-                    ? null
-                    : () => save(true),
+                onPressed: saving || hasPending ? null : () => save(true),
                 child: const Text('Submit for approval'),
               ),
             ],
@@ -668,17 +683,15 @@ class _State extends State<BursarTermClosingScreen> {
                 label: const Text('Return to bursar'),
               ),
               FilledButton.icon(
-                onPressed: saving || closure.pettyCashBlocker != null
-                    ? null
-                    : approve,
+                onPressed: saving || closure.figuresChanged ? null : approve,
                 icon: const Icon(Icons.check),
-                label: const Text('Approve finance closure'),
+                label: const Text('Approve reconciliation'),
               ),
-            ] else
+            ] else if (!closure.signedOff)
               OutlinedButton.icon(
-                onPressed: saving ? null : reopen,
-                icon: const Icon(Icons.lock_open),
-                label: const Text('Reopen approved closure'),
+                onPressed: saving ? null : returnApproved,
+                icon: const Icon(Icons.undo),
+                label: const Text('Return for revision'),
               ),
           ],
         ),
@@ -707,6 +720,13 @@ class _State extends State<BursarTermClosingScreen> {
 
   Widget _approvalStatus(BursarTermClosure closure) {
     final (title, detail, icon, color, background) = switch (closure.status) {
+      _ when closure.figuresChanged => (
+        'Finance review needed',
+        'The figures changed after submission. Return the reconciliation to the bursar for review.',
+        Icons.warning_amber_rounded,
+        AppColors.red,
+        const Color(0xFFFFF2F2),
+      ),
       'NO_FINANCE_ACTIVITY' => (
         'Not applicable',
         'No finance activity was confirmed for this term.',
@@ -721,15 +741,22 @@ class _State extends State<BursarTermClosingScreen> {
         const Color(0xFF174A91),
         const Color(0xFFEDF3FF),
       ),
+      'APPROVED' when closure.signedOff => (
+        'Finance signed off',
+        'The headmaster’s checklist has been updated.',
+        Icons.verified_outlined,
+        const Color(0xFF17685C),
+        AppColors.greenSoft,
+      ),
       'APPROVED' => (
-        'Finance closure approved',
-        'Finance is signed off on the term closure checklist.',
+        'Finance reconciliation approved',
+        'Select Close term to sign off the approved figures.',
         Icons.verified_outlined,
         const Color(0xFF17685C),
         AppColors.greenSoft,
       ),
       'DRAFT' => (
-        'Bursar preparing the closure',
+        'Bursar preparing the reconciliation',
         'Approval becomes available when the bursar submits the reconciliation.',
         Icons.edit_note_outlined,
         const Color(0xFF854B0A),
@@ -737,7 +764,7 @@ class _State extends State<BursarTermClosingScreen> {
       ),
       _ => (
         'Waiting for the bursar',
-        'The bursar needs to reconcile the term’s payments and petty cash and submit the closure.',
+        'The bursar needs to reconcile the term’s payments and submit the reconciliation.',
         Icons.schedule_outlined,
         const Color(0xFF475467),
         AppColors.background,
@@ -796,31 +823,58 @@ class _State extends State<BursarTermClosingScreen> {
             const SizedBox(height: 4),
             Text(closure.reviewReason),
           ],
-          if (closure.pettyCashBlocker case final blocker?) ...[
-            const SizedBox(height: 14),
-            _blockingNotice(blocker),
-          ],
         ],
       ),
     );
   }
 
+  bool get _needsExplanation {
+    final total = _num(cash) + _num(bank) + _num(mobile);
+    return (total - (data?.collectedFees ?? 0)).abs() > .009 &&
+        discrepancy.text.trim().length < 5;
+  }
+
+  String? _amountError(TextEditingController controller) {
+    final text = controller.text.trim().replaceAll(',', '');
+    if (text.isEmpty) return null;
+    final amount = double.tryParse(text);
+    if (amount == null || !amount.isFinite || amount < 0) {
+      return 'Enter a valid amount of 0 or more.';
+    }
+    return null;
+  }
+
+  GlobalKey? get _firstIncomplete {
+    if (!fees || !payments || !recommendations) return _checklistKey;
+    if ([cash, bank, mobile].any((c) => _amountError(c) != null) ||
+        _needsExplanation) {
+      return _reconciliationKey;
+    }
+    if (unresolved.text.trim().isEmpty) return _unresolvedKey;
+    return null;
+  }
+
   Future<void> save(bool submit) async {
-    final total = _num(cash) + _num(bank) + _num(mobile),
-        diff = total - (data?.collectedFees ?? 0);
-    if (submit && diff.abs() > .009 && discrepancy.text.trim().isEmpty) {
-      notice('Explain the reconciliation difference before submitting.');
+    final target = submit ? _firstIncomplete : null;
+    if (target != null) {
+      setState(() => _showErrors = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final field = target.currentContext;
+        if (field != null) {
+          Scrollable.ensureVisible(
+            field,
+            alignment: .12,
+            duration: const Duration(milliseconds: 250),
+          );
+        }
+      });
       return;
     }
-    if (submit && unresolved.text.trim().isEmpty) {
-      notice('State unresolved items or enter “None”.');
-      return;
-    }
+    setState(() => _showErrors = false);
     final i = BursarTermClosureInput(
       actorUserId: widget.actorUserId,
       feesReviewed: fees,
       paymentsReconciled: payments,
-      pettyCashClosed: petty,
       recommendationsReviewed: recommendations,
       cashTotal: _num(cash),
       bankTotal: _num(bank),
@@ -833,7 +887,7 @@ class _State extends State<BursarTermClosingScreen> {
       () => submit
           ? widget.repository.submit(widget.schoolId, i)
           : widget.repository.saveDraft(widget.schoolId, i),
-      submit ? 'Finance closure submitted.' : 'Draft saved.',
+      submit ? 'Finance reconciliation submitted.' : 'Draft saved.',
     );
   }
 
@@ -842,10 +896,10 @@ class _State extends State<BursarTermClosingScreen> {
       widget.schoolId,
       actorUserId: widget.actorUserId,
     ),
-    'Finance closure approved.',
+    'Finance reconciliation approved.',
   );
   Future<void> returnToBursar() async {
-    final reason = await _reason('Return finance closure', 'Return to bursar');
+    final reason = await _reason('Return reconciliation', 'Return to bursar');
     if (!mounted || reason == null) return;
     await run(
       () => widget.repository.returnToBursar(
@@ -853,20 +907,20 @@ class _State extends State<BursarTermClosingScreen> {
         actorUserId: widget.actorUserId,
         reason: reason,
       ),
-      'Finance closure returned to the bursar.',
+      'Finance reconciliation returned to the bursar.',
     );
   }
 
-  Future<void> reopen() async {
-    final reason = await _reason('Reopen approved closure', 'Reopen');
+  Future<void> returnApproved() async {
+    final reason = await _reason('Return for revision', 'Return to bursar');
     if (mounted && reason != null) {
       await run(
-        () => widget.repository.reopen(
+        () => widget.repository.returnApproved(
           widget.schoolId,
           actorUserId: widget.actorUserId,
           reason: reason,
         ),
-        'Finance closure reopened.',
+        'Finance reconciliation returned to the bursar.',
       );
     }
   }
@@ -1081,6 +1135,13 @@ class _State extends State<BursarTermClosingScreen> {
       Expanded(
         child: CheckboxListTile(
           contentPadding: EdgeInsets.zero,
+          isError: _showErrors && !v && !locked,
+          subtitle: _showErrors && !v && !locked
+              ? const Text(
+                  'Confirmation required',
+                  style: TextStyle(color: AppColors.red),
+                )
+              : null,
           value: v,
           onChanged: locked ? null : (x) => setState(() => set(x ?? false)),
           title: Text(t),
@@ -1097,7 +1158,12 @@ class _State extends State<BursarTermClosingScreen> {
       enabled: !locked,
       keyboardType: TextInputType.number,
       onChanged: (_) => setState(() {}),
-      decoration: InputDecoration(labelText: l, prefixText: 'GH₵ '),
+      decoration: InputDecoration(
+        labelText: l,
+        prefixText: 'GH₵ ',
+        errorText: _showErrors ? _amountError(c) : null,
+        errorMaxLines: 2,
+      ),
     ),
   );
   Widget _metrics(List<Widget> metrics) => LayoutBuilder(

@@ -46,14 +46,21 @@ String? reportProgressionDecision(String? value) {
       : decision;
 }
 
-String? classPublicationBlocker({
-  required int missingProgression,
-  required int missingResults,
-}) {
-  if (missingProgression > 0) {
-    return 'Set progression for $missingProgression '
-        'student${missingProgression == 1 ? '' : 's'} before publishing.';
+bool isPromotionDecision(String? value, String? currentGrade) {
+  final decision = reportProgressionDecision(value)?.toLowerCase();
+  if (decision == null || decision == currentGrade?.trim().toLowerCase()) {
+    return false;
   }
+  return !const {
+    'no progression',
+    'repeat',
+    'retained',
+    'repeat current grade',
+    'retain current grade',
+  }.contains(decision);
+}
+
+String? classPublicationBlocker({required int missingResults}) {
   if (missingResults > 0) {
     return 'Generate results for $missingResults '
         'student${missingResults == 1 ? '' : 's'} before publishing.';

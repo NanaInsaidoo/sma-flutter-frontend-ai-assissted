@@ -581,6 +581,10 @@ class _RecommendationDialog extends StatefulWidget {
 }
 
 class _RecommendationDialogState extends State<_RecommendationDialog> {
+  final _formKey = GlobalKey<FormState>();
+  String? _required(String? value) =>
+      (value ?? '').trim().isEmpty ? 'Required' : null;
+
   final n = TextEditingController(),
       d = TextEditingController(),
       q = TextEditingController(text: '1'),
@@ -588,61 +592,85 @@ class _RecommendationDialogState extends State<_RecommendationDialog> {
       r = TextEditingController();
   String c = 'Classroom';
   @override
+  void dispose() {
+    for (final controller in [n, d, q, p, r]) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Add recommendation'),
     content: SizedBox(
       width: 520,
       child: SingleChildScrollView(
-        child: Column(
-          children: [
-            TextField(
-              controller: n,
-              decoration: const InputDecoration(labelText: 'Item name *'),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField(
-              value: c,
-              decoration: const InputDecoration(labelText: 'Category *'),
-              items: [
-                'Student item',
-                'Classroom',
-                'Teacher/teaching',
-              ].map((x) => DropdownMenuItem(value: x, child: Text(x))).toList(),
-              onChanged: (v) => c = v!,
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: d,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Description *'),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: q,
-                    decoration: const InputDecoration(labelText: 'Quantity *'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    controller: p,
-                    decoration: const InputDecoration(
-                      labelText: 'Estimated unit price *',
+        child: Form(
+          key: _formKey,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          child: Column(
+            children: [
+              TextFormField(
+                controller: n,
+                validator: _required,
+                decoration: const InputDecoration(labelText: 'Item name *'),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField(
+                value: c,
+                decoration: const InputDecoration(labelText: 'Category *'),
+                items: ['Student item', 'Classroom', 'Teacher/teaching']
+                    .map((x) => DropdownMenuItem(value: x, child: Text(x)))
+                    .toList(),
+                onChanged: (v) => c = v!,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: d,
+                validator: _required,
+                maxLines: 2,
+                decoration: const InputDecoration(labelText: 'Description *'),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: q,
+                      validator: (value) => (int.tryParse(value ?? '') ?? 0) < 1
+                          ? 'Enter a whole number above 0.'
+                          : null,
+                      decoration: const InputDecoration(
+                        labelText: 'Quantity *',
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: r,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Reason needed *'),
-            ),
-          ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: p,
+                      validator: (value) {
+                        final price = double.tryParse(value ?? '');
+                        return price == null || !price.isFinite || price < 0
+                            ? 'Enter a price of 0 or more.'
+                            : null;
+                      },
+                      decoration: const InputDecoration(
+                        labelText: 'Estimated unit price *',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: r,
+                validator: _required,
+                maxLines: 2,
+                decoration: const InputDecoration(labelText: 'Reason needed *'),
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -653,9 +681,7 @@ class _RecommendationDialogState extends State<_RecommendationDialog> {
       ),
       FilledButton(
         onPressed: () {
-          if (n.text.trim().isEmpty ||
-              d.text.trim().isEmpty ||
-              r.text.trim().isEmpty) {
+          if (!_formKey.currentState!.validate()) {
             return;
           }
           Navigator.pop(
@@ -664,8 +690,8 @@ class _RecommendationDialogState extends State<_RecommendationDialog> {
               name: n.text.trim(),
               category: c,
               description: d.text.trim(),
-              quantity: int.tryParse(q.text) ?? 1,
-              unitPrice: double.tryParse(p.text) ?? 0,
+              quantity: int.parse(q.text),
+              unitPrice: double.parse(p.text),
               reason: r.text.trim(),
             ),
           );

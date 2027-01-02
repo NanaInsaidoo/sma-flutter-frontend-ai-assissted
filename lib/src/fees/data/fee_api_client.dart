@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show DateTimeRange;
 import 'dart:async';
 import 'dart:convert';
 
@@ -1371,6 +1372,33 @@ class FeeApiClient {
       },
     );
     return HouseholdPaymentResult.fromJson(_decodeMap(response));
+  }
+
+  Future<({List<Map<String, dynamic>> rows, int total, int pages})>
+  paymentHistory({
+    required String school,
+    required int page,
+    required String search,
+    int? term,
+    DateTimeRange? range,
+  }) async {
+    final response = await _send(
+      'GET',
+      _withQuery('/api/payments/school/$school/history', {
+        'page': '$page',
+        if (search.trim().isNotEmpty) 'query': search.trim(),
+        if (term != null) 'termId': '$term',
+        if (range != null)
+          'from': range.start.toIso8601String().split('T').first,
+        if (range != null) 'to': range.end.toIso8601String().split('T').first,
+      }),
+    );
+    final data = _decodeMap(response);
+    return (
+      rows: (data['content'] as List).cast<Map<String, dynamic>>(),
+      total: data['totalElements'] as int,
+      pages: data['totalPages'] as int,
+    );
   }
 
   Future<List<int>> downloadPaymentReceipts({

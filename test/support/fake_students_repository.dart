@@ -3,6 +3,12 @@ import 'package:school_management_app/src/fees/domain/fee_models.dart';
 import 'package:school_management_app/src/fees/domain/class_requirement_models.dart';
 
 class FakeStudentsRepository implements StudentsRepository {
+  @override
+  Future<List<FormerStudent>> getFormerStudents() async => const [];
+
+  @override
+  Future<List<int>> getFinalReport(String studentId) async => const [];
+
   const FakeStudentsRepository();
 
   static final _soapAdjustmentHistory = [

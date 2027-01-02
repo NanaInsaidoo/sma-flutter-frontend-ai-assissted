@@ -42,6 +42,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(repo.drafts, 1);
     expect(find.text('Draft saved.'), findsOneWidget);
+    final add = find.text('Add recommendation');
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add item'));
+    await tester.pumpAndSettle();
+    expect(find.text('Required'), findsNWidgets(3));
+    expect(find.text('Enter a price of 0 or more.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -111,6 +122,70 @@ void main() {
       expect(find.text('5 required answers pending'), findsOneWidget);
     },
   );
+
+  testWidgets('A reviewer can open only their own unfinished review', (
+    tester,
+  ) async {
+    final repo = _FakeTeacherReviewRepository()..reopenedTeacherId = 10;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              TeacherReviewManagementPanel(
+                schoolId: 'S1',
+                actorUserId: 10,
+                repository: repo,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Complete my review'), findsOneWidget);
+    await tester.tap(find.text('Complete my review'));
+    await tester.pumpAndSettle();
+    expect(find.text('Submit term review'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(repo.submissions, 0);
+    expect(find.text('Complete my review'), findsOneWidget);
+  });
+
+  testWidgets('Assistant head can reopen their review and return to the form', (
+    tester,
+  ) async {
+    final repo = _FakeTeacherReviewRepository()
+      ..role = 'ASSISTANT_HEAD_TEACHER';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              TeacherReviewManagementPanel(
+                schoolId: 'S1',
+                actorUserId: 10,
+                repository: repo,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final reopen = find.text('Reopen my review');
+    await tester.ensureVisible(reopen);
+    await tester.tap(reopen);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Correct the reflection');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Reopen review'));
+    await tester.pumpAndSettle();
+    expect(repo.reopenedTeacherId, 10);
+    expect(find.text('Submit term review'), findsOneWidget);
+    expect(repo.submissions, 0);
+  });
 
   testWidgets('staff review rows reflow and preserve the reopen action', (
     tester,
@@ -196,6 +271,7 @@ class _FakeTeacherReviewRepository implements TeacherTermReviewRepository {
         evaluationIncompleteCount: reflectionComplete ? 0 : 1,
       );
 
+  String role = 'CLASS TEACHER';
   int drafts = 0;
   int submissions = 0;
   int? reopenedTeacherId;
@@ -253,7 +329,7 @@ class _FakeTeacherReviewRepository implements TeacherTermReviewRepository {
         TeacherReviewRow(
           teacherUserId: 10,
           name: teacherName,
-          role: 'CLASS TEACHER',
+          role: role,
           status: reopened ? 'DRAFT' : 'SUBMITTED',
         ),
         const TeacherReviewRow(

@@ -17,6 +17,7 @@ import 'report_pdf_download.dart';
 import 'report_dashboard_rules.dart';
 import 'report_print_package_dialog.dart';
 import 'kg_observation_screen.dart';
+import 'make_up_assessment.dart';
 import 'term_evaluation_workflow_screen.dart';
 
 enum _Route {
@@ -40,6 +41,7 @@ enum _Route {
 
 const _reportBasedAssessmentCategory = 'Report-Based Assessment';
 const _practiceBasedAssessmentCategory = 'Practice-Based Assessment';
+const _headCommentLimit = 140;
 
 const _assessmentCategories = <String>[
   _reportBasedAssessmentCategory,
@@ -143,6 +145,7 @@ class _CompleteAssessmentWorkflowState
   int _requirementsRequest = 0;
   String? _assessmentLoadError;
   _GradingRequirementsSnapshot? _gradingRequirements;
+  bool _showAssessmentBreakdown = false;
   bool _checkingGradingRequirements = false;
   String? _gradingRequirementsError;
   _Route _route = _Route.dashboard;
@@ -189,6 +192,8 @@ class _CompleteAssessmentWorkflowState
   final Set<int> _assignedReportCorrections = {};
   bool _regeneratingReportBatch = false;
   bool _savingProgression = false;
+  bool _savingHeadComment = false;
+  final _progressionField = GlobalKey<FormFieldState<String>>();
   final Set<String> _reportPdfActions = {};
   final Set<String> _reopenedReportStudents = {};
   List<_StudentRecord>? _liveReportStudents;
@@ -228,6 +233,10 @@ class _CompleteAssessmentWorkflowState
         role == 'ASSISTANT_HEAD_TEACHER';
   }
 
+  bool get _schoolwideAssessmentViewer =>
+      _evaluationManager ||
+      widget.viewerRole.trim().toUpperCase() == 'SECRETARY';
+
   bool get _teacherViewer {
     final role = widget.viewerRole.trim().toUpperCase();
     return role == 'CLASS_TEACHER' ||
@@ -240,7 +249,7 @@ class _CompleteAssessmentWorkflowState
     super.initState();
     if (widget.openFinalReportsOnLoad && _evaluationManager) {
       _route = _Route.finalReports;
-    } else if (_evaluationManager && widget.initialStreamId != null) {
+    } else if (_schoolwideAssessmentViewer && widget.initialStreamId != null) {
       _route = _Route.assessments;
     }
     _assessmentApi =
@@ -291,13 +300,16 @@ class _CompleteAssessmentWorkflowState
   Future<void> _loadLiveAssessments({AssessmentStreamOption? selected}) async {
     if (!mounted) return;
     final schoolwide =
-        _evaluationManager && _route == _Route.dashboard && selected == null;
+        _schoolwideAssessmentViewer &&
+        _route == _Route.dashboard &&
+        selected == null;
     final request = ++_assessmentRequest;
     _requirementsRequest++;
     setState(() {
       _loadingAssessments = true;
       _assessmentLoadError = null;
       _gradingRequirements = null;
+      _showAssessmentBreakdown = false;
       _checkingGradingRequirements = false;
       _gradingRequirementsError = null;
       _assessments.clear();
@@ -363,13 +375,14 @@ class _CompleteAssessmentWorkflowState
             (assessment) => assessment.id == selectedId,
           );
           if (refreshed.isNotEmpty &&
-              _selectedAssessment?.editDeleteBlockedReason == null) {
+              _selectedAssessment?.editDeleteBlockedReason == null &&
+              _selectedAssessment!.makeUps.isEmpty) {
             _selectedAssessment = refreshed.first;
           }
         }
         _loadingAssessments = false;
       });
-      if (!schoolwide && (_teacherViewer || _selectedIsKg)) {
+      if (!schoolwide) {
         unawaited(_refreshGradingRequirements());
       }
     } on AssessmentApiException catch (error) {
@@ -393,7 +406,7 @@ class _CompleteAssessmentWorkflowState
         setup.streams
             .where((s) => s.id == (widget.initialStreamId ?? remembered))
             .firstOrNull;
-    if (stream == null && _evaluationManager) {
+    if (stream == null && _schoolwideAssessmentViewer) {
       throw const AssessmentApiException(
         'This section is no longer available. Return to the dashboard to choose a class.',
       );
@@ -483,6 +496,8 @@ class _CompleteAssessmentWorkflowState
           : academicYearId,
       termSequence: term == 0 ? setup.termSequence : term,
       editDeleteBlockedReason: item['editDeleteBlockedReason']?.toString(),
+      makeUps: (item['makeUps'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>().map(AssessmentMakeUp.fromJson).toList(),
       createdBy: item['createdBy']?.toString() ?? '',
       updatedBy: item['updatedBy']?.toString() ?? '',
       createdAt: _displayApiDateTime(item['createdAt']),
@@ -584,7 +599,7 @@ class _CompleteAssessmentWorkflowState
         ? _Route.dashboard
         : _history.removeLast();
     setState(() => _route = destination);
-    if (destination == _Route.dashboard && _evaluationManager) {
+    if (destination == _Route.dashboard && _schoolwideAssessmentViewer) {
       _loadLiveAssessments();
     }
     if (destination == _Route.finalReports) {
@@ -721,6 +736,9 @@ class _CompleteAssessmentWorkflowState
         _selectedAssessment = null;
       });
       _back();
+      if (_route != _Route.dashboard || !_schoolwideAssessmentViewer) {
+        unawaited(_refreshGradingRequirements());
+      }
       _notice('Assessment deleted.');
     } on AssessmentApiException catch (error) {
       if (mounted) _notice(error.message);
@@ -781,8 +799,19 @@ class _CompleteAssessmentWorkflowState
       academicYearId: setup.academicYearId,
       academicTermId: setup.termId,
     );
+    // The readiness endpoint returns the whole section. A subject teacher's
+    // register and grading summary must use the same assigned subjects.
+    final assignedSubjectIds = setup.subjects
+        .where((subject) => subject.isAvailableIn(streams.first.id))
+        .map((subject) => subject.id)
+        .toSet();
     final subjects = (response['subjectBreakdown'] as List? ?? const [])
         .whereType<Map>()
+        .where(
+          (subject) =>
+              !_teacherViewer ||
+              assignedSubjectIds.contains(_jsonInt(subject['subjectId'])),
+        )
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
     final kg = const {1, 2}.contains(streams.first.gradeLevelId);
@@ -796,6 +825,11 @@ class _CompleteAssessmentWorkflowState
     var enteredScores = 0;
     var completeSubjects = 0;
     final classStudentCount = _jsonInt(response['totalStudents']);
+    final completedByType = <String, int>{};
+    final students = response['studentReadinessDetails'] as List? ?? const [];
+    final subjectIds = subjects
+        .map((subject) => _jsonInt(subject['subjectId']))
+        .toSet();
 
     for (final subject in subjects) {
       final subjectName =
@@ -823,6 +857,10 @@ class _CompleteAssessmentWorkflowState
           if (component['exists'] == true) {
             presentAssessments++;
             missingScores += (required - entered).clamp(0, required);
+            if (required > 0 && entered == required) {
+              completedByType[componentLabel] =
+                  (completedByType[componentLabel] ?? 0) + 1;
+            }
           } else {
             missingComponents.add(componentLabel);
           }
@@ -854,6 +892,14 @@ class _CompleteAssessmentWorkflowState
 
     return _GradingRequirementsSnapshot(
       totalSubjects: subjects.length,
+      completedByType: completedByType,
+      totalStudents: classStudentCount,
+      fullyRatedStudents: students.whereType<Map>().where((student) {
+        if (!kg || subjectIds.isEmpty) return false;
+        final complete = student['completeSubjectIds'] as List?;
+        if (complete == null) return student['assessmentDataReady'] == true;
+        return complete.map(_jsonInt).toSet().containsAll(subjectIds);
+      }).length,
       completeSubjects: completeSubjects,
       requiredAssessments: requiredAssessments,
       presentAssessments: presentAssessments,
@@ -873,6 +919,7 @@ class _CompleteAssessmentWorkflowState
         .where((subject) => subject.isNotEmpty)
         .toSet();
     final duplicates = _duplicateReportComponentsBySubject();
+    final completedByType = <String, int>{};
     final issues = <_GradingSubjectIssue>[];
     var completeSubjects = 0;
     var presentAssessments = 0;
@@ -890,6 +937,11 @@ class _CompleteAssessmentWorkflowState
           .toList();
       var missingScores = 0;
       for (final assessment in subjectAssessments) {
+        final type = _canonicalAssessmentTypeLabel(assessment.type);
+        if (assessment.totalStudents > 0 &&
+            assessment.entered >= assessment.totalStudents) {
+          completedByType[type] = (completedByType[type] ?? 0) + 1;
+        }
         presentAssessments++;
         requiredScores += assessment.totalStudents;
         enteredScores += assessment.entered.clamp(0, assessment.totalStudents);
@@ -913,6 +965,7 @@ class _CompleteAssessmentWorkflowState
     }
     return _GradingRequirementsSnapshot(
       totalSubjects: subjectNames.length,
+      completedByType: completedByType,
       completeSubjects: completeSubjects,
       requiredAssessments:
           subjectNames.length * _reportBasedAssessmentTypes.length,
@@ -1488,6 +1541,7 @@ class _CompleteAssessmentWorkflowState
             var evaluationsNotSubmitted = 0;
             var evaluationsRejected = 0;
             var progressionSelected = 0;
+            var withoutPromotion = 0;
             for (final detail in details) {
               final studentId =
                   detail['customStudentId']?.toString().trim() ?? '';
@@ -1519,6 +1573,11 @@ class _CompleteAssessmentWorkflowState
               if (reportProgressionDecision(progression) != null) {
                 progressionSelected++;
               }
+              if (normalizeReportStatus(detail['reportStatus']?.toString()) ==
+                      'Generated' &&
+                  !isPromotionDecision(progression, stream.gradeName)) {
+                withoutPromotion++;
+              }
             }
             return _FinalReportStream(
               id: stream.id,
@@ -1534,6 +1593,7 @@ class _CompleteAssessmentWorkflowState
               evaluationsNotSubmitted: evaluationsNotSubmitted,
               evaluationsRejected: evaluationsRejected,
               progressionSelected: progressionSelected,
+              withoutPromotion: withoutPromotion,
               readinessAvailable: true,
               progressionAvailable: !progressionUnavailable,
             );
@@ -2038,7 +2098,7 @@ class _CompleteAssessmentWorkflowState
                       ],
                       Expanded(child: titleBlock),
                       const SizedBox(width: 16),
-                      actionWrap,
+                      Flexible(flex: 3, child: actionWrap),
                     ],
                   );
                 },
@@ -2285,7 +2345,8 @@ class _CompleteAssessmentWorkflowState
   }
 
   Widget _dashboard() {
-    if (_evaluationManager) return _adminDashboard();
+    if (_schoolwideAssessmentViewer) return _adminDashboard();
+    if (_teacherViewer) return _teacherAssessmentRegister();
     final completed = _assessments
         .where(
           (assessment) =>
@@ -2312,14 +2373,8 @@ class _CompleteAssessmentWorkflowState
               ) /
               scored.length;
     final assignedClassCount = _loadedSetup?.streams.length ?? 0;
-    final selectedStream = _selectedStream;
-    final assignedSubjectCount =
-        _loadedSetup?.subjects
-            .where((subject) => subject.isAvailableIn(selectedStream?.id))
-            .length ??
-        0;
     return _page(
-      title: _teacherViewer ? 'My Assessments' : 'Assessment Dashboard',
+      title: 'Assessment Dashboard',
       subtitle: _selectedClass.isNotEmpty
           ? '$_selectedClass • $_displayTerm • $_displayAcademicYear'
           : '$_displayTerm - $_displayAcademicYear',
@@ -2342,49 +2397,8 @@ class _CompleteAssessmentWorkflowState
           icon: const Icon(Icons.help_outline_rounded, size: 17),
           label: const Text('How term reports work'),
         ),
-        if (_teacherViewer)
-          FilledButton.icon(
-            onPressed: () {
-              _editingAssessment = false;
-              _open(_Route.assessmentForm);
-            },
-            icon: const Icon(Icons.add, size: 17),
-            label: const Text('New Assessment'),
-          ),
       ],
       children: [
-        if (_teacherViewer) ...[
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            decoration: BoxDecoration(
-              color: AppColors.greenSoft,
-              border: Border.all(color: AppColors.green.withValues(alpha: .25)),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.verified_user_outlined,
-                  color: AppColors.green,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    assignedClassCount == 0
-                        ? 'No active teaching assignment is connected to your account.'
-                        : 'Showing only your assigned class${assignedClassCount == 1 ? '' : 'es'} and $assignedSubjectCount available subject${assignedSubjectCount == 1 ? '' : 's'} for this class.',
-                    style: const TextStyle(
-                      color: AppColors.text,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-        ],
         if (_loadingAssessments && widget.customSchoolId.isNotEmpty)
           const LinearProgressIndicator()
         else if (_assessmentLoadError != null &&
@@ -2398,7 +2412,7 @@ class _CompleteAssessmentWorkflowState
           LayoutBuilder(
             builder: (_, constraints) => _statGrid(constraints.maxWidth, [
               (
-                _teacherViewer ? 'MY ASSESSMENTS' : 'ACTIVE ASSESSMENTS',
+                'ACTIVE ASSESSMENTS',
                 '${_assessments.length}',
                 _selectedClass.isNotEmpty
                     ? 'For $_selectedClass'
@@ -2439,262 +2453,197 @@ class _CompleteAssessmentWorkflowState
                 ),
             ]),
           ),
-        if (_teacherViewer) ...[
-          if (_gradingRequirements?.met == true) ...[
-            const SizedBox(height: 18),
-            _gradingRequirementsBanner(),
-          ],
-          const SizedBox(height: 18),
-          _teacherAssessmentRegisterPanel(),
-        ] else ...[
-          const SizedBox(height: 18),
-          _section(
-            title: 'Quick Actions',
-            child: LayoutBuilder(
-              builder: (_, c) {
-                final width = c.maxWidth >= 1000
-                    ? (c.maxWidth - 36) / 4
-                    : c.maxWidth >= 620
-                    ? (c.maxWidth - 12) / 2
-                    : c.maxWidth;
-                return Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    _actionCard(
-                      width,
-                      'Enter Assessment',
-                      'Create and enter student scores',
-                      Icons.edit_note_outlined,
-                      AppColors.green,
-                      () => _selectClass('Enter Assessment'),
-                    ),
-                    _actionCard(
-                      width,
-                      'Manage Assessments',
-                      'View, edit and grade assessments',
-                      Icons.assignment_outlined,
-                      AppColors.blue,
-                      () => _selectClass('Manage Assessments'),
-                    ),
-                    if (!_evaluationManager)
-                      _actionCard(
-                        width,
-                        'Evaluations & Comments',
-                        'Complete ratings and class-teacher comments',
-                        Icons.fact_check_outlined,
-                        AppColors.amber,
-                        _openTermEvaluations,
-                      ),
-                    if (_evaluationManager) ...[
-                      _actionCard(
-                        width,
-                        'Generate Report Cards',
-                        'Review readiness and generate reports',
-                        Icons.description_outlined,
-                        AppColors.purple,
-                        () => _selectClass('Generate Report Cards'),
-                      ),
-                      _actionCard(
-                        width,
-                        'Final Reports',
-                        'Manage reports across grades and streams',
-                        Icons.inventory_2_outlined,
-                        AppColors.green,
-                        _openFinalReportManagement,
-                      ),
-                    ],
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 18),
-          LayoutBuilder(
+        const SizedBox(height: 18),
+        _section(
+          title: 'Quick Actions',
+          child: LayoutBuilder(
             builder: (_, c) {
-              final stacked = c.maxWidth < 920;
-              final recent = _section(
-                title: _teacherViewer
-                    ? 'My Recent Assessments'
-                    : 'Recent Assessments',
-                action: TextButton(
-                  onPressed: () => _open(_Route.assessments),
-                  child: const Text('View all'),
-                ),
-                child: Column(
-                  children: _assessments
-                      .take(4)
-                      .map(
-                        (a) => _listTile(
-                          title: a.title,
-                          subtitle:
-                              '${a.subject} - ${a.entered}/${a.totalStudents} ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
-                          badge: a.status,
-                          onTap: () => _openAssessment(a),
-                        ),
-                      )
-                      .toList(),
-                ),
-              );
-              final completion = _section(
-                title: 'Assessment Completion',
-                child: Column(
-                  children: [
-                    _ProgressRow(
-                      'Completed',
-                      completed,
-                      _assessments.length,
-                      AppColors.green,
-                    ),
-                    _ProgressRow(
-                      'In progress',
-                      _assessments
-                          .where(
-                            (assessment) =>
-                                assessment.entered > 0 &&
-                                assessment.entered < assessment.totalStudents,
-                          )
-                          .length,
-                      _assessments.length,
+              final width = c.maxWidth >= 1000
+                  ? (c.maxWidth - 36) / 4
+                  : c.maxWidth >= 620
+                  ? (c.maxWidth - 12) / 2
+                  : c.maxWidth;
+              return Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  _actionCard(
+                    width,
+                    'Enter Assessment',
+                    'Create and enter student scores',
+                    Icons.edit_note_outlined,
+                    AppColors.green,
+                    () => _selectClass('Enter Assessment'),
+                  ),
+                  _actionCard(
+                    width,
+                    'Manage Assessments',
+                    'View, edit and grade assessments',
+                    Icons.assignment_outlined,
+                    AppColors.blue,
+                    () => _selectClass('Manage Assessments'),
+                  ),
+                  if (!_evaluationManager)
+                    _actionCard(
+                      width,
+                      'Evaluations & Comments',
+                      'Complete ratings and class-teacher comments',
+                      Icons.fact_check_outlined,
                       AppColors.amber,
+                      _openTermEvaluations,
                     ),
-                    _ProgressRow(
-                      'Not started',
-                      _assessments
-                          .where((assessment) => assessment.entered == 0)
-                          .length,
-                      _assessments.length,
-                      AppColors.red,
+                  if (_evaluationManager) ...[
+                    _actionCard(
+                      width,
+                      'Generate Report Cards',
+                      'Review readiness and generate reports',
+                      Icons.description_outlined,
+                      AppColors.purple,
+                      () => _selectClass('Generate Report Cards'),
+                    ),
+                    _actionCard(
+                      width,
+                      'Final Reports',
+                      'Manage reports across grades and streams',
+                      Icons.inventory_2_outlined,
+                      AppColors.green,
+                      _openFinalReportManagement,
                     ),
                   ],
-                ),
+                ],
               );
-              return stacked
-                  ? Column(
-                      children: [
-                        recent,
-                        const SizedBox(height: 16),
-                        completion,
-                      ],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(flex: 3, child: recent),
-                        const SizedBox(width: 16),
-                        Expanded(flex: 2, child: completion),
-                      ],
-                    );
             },
           ),
-        ],
+        ),
+        const SizedBox(height: 18),
+        LayoutBuilder(
+          builder: (_, c) {
+            final stacked = c.maxWidth < 920;
+            final recent = _section(
+              title: 'Recent Assessments',
+              action: TextButton(
+                onPressed: () => _open(_Route.assessments),
+                child: const Text('View all'),
+              ),
+              child: Column(
+                children: _assessments
+                    .take(4)
+                    .map(
+                      (a) => _listTile(
+                        title: a.title,
+                        subtitle:
+                            '${a.subject} - ${a.entered}/${a.totalStudents} ${_selectedIsKg ? 'entries recorded' : 'scores entered'}',
+                        badge: a.status,
+                        onTap: () => _openAssessment(a),
+                      ),
+                    )
+                    .toList(),
+              ),
+            );
+            final completion = _section(
+              title: 'Assessment Completion',
+              child: Column(
+                children: [
+                  _ProgressRow(
+                    'Completed',
+                    completed,
+                    _assessments.length,
+                    AppColors.green,
+                  ),
+                  _ProgressRow(
+                    'In progress',
+                    _assessments
+                        .where(
+                          (assessment) =>
+                              assessment.entered > 0 &&
+                              assessment.entered < assessment.totalStudents,
+                        )
+                        .length,
+                    _assessments.length,
+                    AppColors.amber,
+                  ),
+                  _ProgressRow(
+                    'Not started',
+                    _assessments
+                        .where((assessment) => assessment.entered == 0)
+                        .length,
+                    _assessments.length,
+                    AppColors.red,
+                  ),
+                ],
+              ),
+            );
+            return stacked
+                ? Column(
+                    children: [recent, const SizedBox(height: 16), completion],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 3, child: recent),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 2, child: completion),
+                    ],
+                  );
+          },
+        ),
       ],
     );
   }
 
-  Widget _teacherAssessmentRegisterPanel() {
-    final visibleAssessments = _visibleAssessments();
-    return _section(
-      title: 'Assessment register',
-      action: OutlinedButton.icon(
-        onPressed: _checkingGradingRequirements
-            ? null
-            : _showGradingRequirements,
-        icon: const Icon(Icons.fact_check_outlined, size: 16),
-        label: const Text('Check grading requirements'),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _assessmentFilterBar(),
-          const SizedBox(height: 16),
-          _assessmentTable(visibleAssessments),
-        ],
-      ),
+  Widget _teacherAssessmentRegister() {
+    return _page(
+      title: 'My Assessments',
+      subtitle: _selectedClass.isNotEmpty
+          ? '$_selectedClass • $_displayTerm • $_displayAcademicYear'
+          : '$_displayTerm • $_displayAcademicYear',
+      showBack: false,
+      actions: [
+        if (_selectedIsKg)
+          OutlinedButton.icon(
+            icon: const Icon(Icons.insights_outlined),
+            label: const Text('Review term progress'),
+            onPressed: () => _reviewKgProgress(),
+          ),
+        if ((_loadedSetup?.streams.length ?? 0) > 1)
+          _outlineButton(
+            'Change class',
+            Icons.swap_horiz_rounded,
+            _changeDashboardClass,
+          ),
+        TextButton.icon(
+          onPressed: _showTermReportGuide,
+          icon: const Icon(Icons.help_outline_rounded, size: 17),
+          label: const Text('How term reports work'),
+        ),
+        ..._assessmentActions(),
+      ],
+      children: _assessmentRegisterContent(),
     );
   }
 
-  Widget _gradingRequirementsBanner() {
-    const color = Color(0xFF087A5B);
-    const background = Color(0xFFECFDF5);
-    const border = Color(0xFFA7F3D0);
-    return Container(
-      key: const ValueKey('grading-requirements-banner'),
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      decoration: BoxDecoration(
-        color: background,
-        border: Border.all(color: border),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: LayoutBuilder(
-        builder: (_, constraints) {
-          final content = Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.celebration_outlined, color: color, size: 25),
-              const SizedBox(width: 13),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Grading requirements met',
-                      style: TextStyle(
-                        color: color,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _selectedIsKg
-                          ? 'All final subject ratings are recorded.'
-                          : 'Great work! All required assessments and student scores are complete.',
-                      style: const TextStyle(color: AppColors.text),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      _selectedIsKg
-                          ? 'Learning observations are complete for all students.'
-                          : 'Required CAT 1–4 and Examination complete · All assessments fully graded',
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-          final action = OutlinedButton(
-            onPressed: _checkingGradingRequirements
-                ? null
-                : _showGradingRequirements,
-            child: const Text('View grading summary'),
-          );
-          if (constraints.maxWidth < 760) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                content,
-                const SizedBox(height: 12),
-                Align(alignment: Alignment.centerRight, child: action),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: content),
-              const SizedBox(width: 18),
-              action,
-            ],
-          );
-        },
-      ),
-    );
-  }
+  List<Widget> _assessmentActions() => [
+    OutlinedButton.icon(
+      onPressed: _checkingGradingRequirements ? null : _showGradingRequirements,
+      icon: const Icon(Icons.fact_check_outlined, size: 15),
+      label: const Text('Check grading requirements'),
+    ),
+    FilledButton.icon(
+      onPressed: () {
+        _editingAssessment = false;
+        _open(_Route.assessmentForm);
+      },
+      icon: const Icon(Icons.add, size: 15),
+      label: const Text('New Assessment'),
+    ),
+  ];
+
+  List<Widget> _assessmentRegisterContent() => [
+    _assessmentSummary(),
+    _assessmentFilterBar(),
+    const SizedBox(height: 16),
+    _assessmentTable(_visibleAssessments()),
+  ];
 
   Future<void> _showTermReportGuide() async {
     Widget step({
@@ -2895,7 +2844,7 @@ class _CompleteAssessmentWorkflowState
                         number: '5',
                         title: 'Review results and set progression',
                         detail:
-                            'Review the generated results and save a progression decision for every student in the class before publishing.',
+                            'Review the generated results. You can set progression before publishing or keep students in their current grade.',
                         color: const Color(0xFF2563EB),
                       ),
                       const Text(
@@ -2941,7 +2890,7 @@ class _CompleteAssessmentWorkflowState
   }
 
   Widget _assessmentRegister() {
-    final visibleAssessments = _visibleAssessments();
+    if (_teacherViewer) return _teacherAssessmentRegister();
     return SingleChildScrollView(
       padding: const EdgeInsets.all(10),
       child: Column(
@@ -3032,21 +2981,7 @@ class _CompleteAssessmentWorkflowState
                       icon: const Icon(Icons.insights_outlined, size: 16),
                       label: const Text('Review term progress'),
                     ),
-                  OutlinedButton.icon(
-                    onPressed: _checkingGradingRequirements
-                        ? null
-                        : _showGradingRequirements,
-                    icon: const Icon(Icons.fact_check_outlined, size: 15),
-                    label: const Text('Check grading requirements'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () {
-                      _editingAssessment = false;
-                      _open(_Route.assessmentForm);
-                    },
-                    icon: const Icon(Icons.add, size: 15),
-                    label: const Text('New Assessment'),
-                  ),
+                  ..._assessmentActions(),
                 ],
               );
               return compact
@@ -3064,11 +2999,211 @@ class _CompleteAssessmentWorkflowState
             },
           ),
           const SizedBox(height: 15),
-          _assessmentFilterBar(),
-          const SizedBox(height: 16),
-          _assessmentTable(visibleAssessments),
+          ..._assessmentRegisterContent(),
         ],
       ),
+    );
+  }
+
+  Widget _assessmentSummary() {
+    final snapshot = _gradingRequirements;
+    if (_loadingAssessments ||
+        _assessmentLoadError != null ||
+        _selectedStream == null) {
+      return const SizedBox.shrink();
+    }
+    if (_gradingRequirementsError != null) {
+      return ListTile(
+        title: Text(_gradingRequirementsError!),
+        trailing: TextButton(
+          onPressed: _refreshGradingRequirements,
+          child: const Text('Retry'),
+        ),
+      );
+    }
+    if (snapshot == null) {
+      return const Padding(
+        padding: EdgeInsets.only(bottom: 14),
+        child: Text('Checking grading readiness…'),
+      );
+    }
+    final kg = _selectedIsKg;
+    final breakdown = <String, (int, int)>{};
+    var completed = 0;
+    if (kg) {
+      for (final assessment in _assessments) {
+        final type = assessment.type;
+        final (count, total) = breakdown[type] ?? (0, 0);
+        final done =
+            assessment.totalStudents > 0 &&
+                assessment.entered >= assessment.totalStudents
+            ? 1
+            : 0;
+        completed += done;
+        breakdown[type] = (count + done, total + 1);
+      }
+    } else {
+      for (final type in _reportBasedAssessmentTypes) {
+        breakdown[type] = (
+          snapshot.completedByType[type] ?? 0,
+          snapshot.totalSubjects,
+        );
+      }
+    }
+    final metrics = <(String, String)>[
+      if (kg)
+        ('$completed of ${_assessments.length}', 'assignments completed')
+      else
+        (
+          '${snapshot.presentAssessments} of ${snapshot.requiredAssessments}',
+          'required assessments',
+        ),
+      (
+        '${snapshot.enteredScores} of ${snapshot.requiredScores}',
+        kg ? 'ratings entered' : 'scores entered',
+      ),
+      if (kg)
+        (
+          '${snapshot.fullyRatedStudents} of ${snapshot.totalStudents}',
+          'pupils fully rated',
+        )
+      else
+        (
+          '${snapshot.completeSubjects} of ${snapshot.totalSubjects}',
+          'subjects ready',
+        ),
+    ];
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 18,
+              runSpacing: 8,
+              children: [
+                for (final (value, label) in metrics)
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: value,
+                          style: const TextStyle(
+                            color: AppColors.text,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        TextSpan(text: '  $label'),
+                      ],
+                    ),
+                    style: const TextStyle(
+                      color: Color(0xFF526174),
+                      fontSize: 13,
+                    ),
+                  ),
+                if (breakdown.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () => setState(
+                      () =>
+                          _showAssessmentBreakdown = !_showAssessmentBreakdown,
+                    ),
+                    icon: Icon(
+                      _showAssessmentBreakdown
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                    ),
+                    label: Text(
+                      _showAssessmentBreakdown
+                          ? 'Hide breakdown'
+                          : 'View breakdown',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_showAssessmentBreakdown && breakdown.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              decoration: const BoxDecoration(
+                color: AppColors.inputFill,
+                border: Border(top: BorderSide(color: AppColors.border)),
+                borderRadius: BorderRadius.vertical(
+                  bottom: Radius.circular(12),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    kg
+                        ? 'Completed assignments by type'
+                        : 'Subjects with scores entered for all ${snapshot.totalStudents} pupil${snapshot.totalStudents == 1 ? '' : 's'}',
+                    style: const TextStyle(
+                      color: Color(0xFF526174),
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 30,
+                    runSpacing: 14,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      for (final entry in breakdown.entries)
+                        _assessmentTypeCount(
+                          entry.key,
+                          entry.value.$1,
+                          entry.value.$2,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _assessmentTypeCount(String type, int count, int total) {
+    final complete = total > 0 && count == total;
+    final color = complete ? const Color(0xFF087A5B) : const Color(0xFF995200);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(switch (type) {
+            'CAT 4' => 'CAT 4 · Project',
+            'End-of-Term Examination' => 'End-of-term exam',
+            _ => type,
+          }, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+        ),
+        const SizedBox(width: 14),
+        if (complete) ...[
+          Icon(Icons.check, size: 16, color: color),
+          const SizedBox(width: 6),
+        ],
+        Text(
+          '$count of $total',
+          style: TextStyle(
+            color: color,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
     );
   }
 
@@ -3643,6 +3778,27 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
+  Future<void> _refreshMakeUps(_AssessmentRecord source) async {
+    try {
+      final detail = await _assessmentApi.getAssessment(
+        customSchoolId: widget.customSchoolId,
+        assessmentId: source.id,
+      );
+      final setup = await _assessmentFormSetup;
+      if (!mounted || _selectedAssessment?.id != source.id) return;
+      final record = _assessmentFromApi(detail, setup);
+      setState(() {
+        _selectedAssessment = record;
+        final index = _assessments.indexWhere((a) => a.id == source.id);
+        if (index >= 0) _assessments[index] = record;
+        _assessmentScores.remove(source.id);
+      });
+      if (_selectedStream != null) unawaited(_refreshGradingRequirements());
+    } on AssessmentApiException catch (error) {
+      if (mounted) _notice(error.message);
+    }
+  }
+
   Widget _assessmentDetail() {
     final a = _selectedAssessment ?? _assessments.first;
     final savedScores =
@@ -3761,6 +3917,23 @@ class _CompleteAssessmentWorkflowState
                         );
                 },
               ),
+              if (widget.customSchoolId.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                MakeUpPanel(
+                  api: _assessmentApi,
+                  school: widget.customSchoolId,
+                  assessment: a.id,
+                  title: a.title,
+                  subject: a.subject,
+                  className: a.className,
+                  originalDate: DateTime.parse(_apiDate(a.date)),
+                  teachingStart: _loadedSetup?.teachingStartDate,
+                  maxScore: a.maxScore,
+                  makeUps: a.makeUps,
+                  closed: _loadedSetup?.termClosed == true,
+                  onChanged: () => _refreshMakeUps(a),
+                ),
+              ],
               if (!canChange) ...[
                 const SizedBox(height: 12),
                 Text(a.editDeleteBlockedReason!),
@@ -4378,7 +4551,7 @@ class _CompleteAssessmentWorkflowState
                   : 'Assessment created.',
             );
             _back();
-            if (_route != _Route.dashboard || !_evaluationManager) {
+            if (_route != _Route.dashboard || !_schoolwideAssessmentViewer) {
               _loadLiveAssessments();
             }
           },
@@ -4409,6 +4582,7 @@ class _CompleteAssessmentWorkflowState
         );
       },
       onReview: () => _reviewKgProgress(subjectId: a.schoolSubjectId),
+      onMakeUpSaved: () => _refreshMakeUps(a),
       onSaved: () {
         _loadLiveAssessments();
         _notice(
@@ -5686,12 +5860,9 @@ class _CompleteAssessmentWorkflowState
       reportProgressionDecision(_reportRemarks[student.id]?.savedProgression);
 
   String _progressionStatusFor(_StudentRecord student) =>
-      _savedProgressionFor(student) ?? 'Pending';
+      _savedProgressionFor(student) ?? 'Not set';
 
   String? get _classPublicationBlocker => classPublicationBlocker(
-    missingProgression: _reportCardStudents
-        .where((student) => _savedProgressionFor(student) == null)
-        .length,
     missingResults: _reportCardStudents
         .where(
           (student) => !reportHasGeneratedVersion(
@@ -5723,8 +5894,9 @@ class _CompleteAssessmentWorkflowState
       return _assignedCorrectionFor(student) != null &&
           reportCorrectionCanRegenerate(_activeCorrectionStatus(student));
     }
-    return student.reportRegenerationRequired &&
-        reportNeedsUpdate(_reportStatusFor(student));
+    final status = _reportStatusFor(student);
+    return status == 'Update required' ||
+        (student.reportRegenerationRequired && reportNeedsUpdate(status));
   }
 
   bool _canGenerateOrRegenerate(_StudentRecord student) =>
@@ -6041,6 +6213,31 @@ class _CompleteAssessmentWorkflowState
     }
   }
 
+  Widget _publicationMessage(String message, int withoutPromotion) {
+    if (_loadedSetup?.termSequence != 3 || withoutPromotion == 0) {
+      return Text(message);
+    }
+    final students = withoutPromotion == 1
+        ? '1 student'
+        : '$withoutPromotion students';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(message),
+        const SizedBox(height: 16),
+        Text(
+          'This is Third Term. Are you sure you want to publish without promoting $students? '
+          'They will stay in their current grade.',
+          style: const TextStyle(
+            color: Color(0xFF92400E),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _confirmAndPublishStudentReports(
     Iterable<_StudentRecord> students, {
     bool republish = false,
@@ -6060,14 +6257,23 @@ class _CompleteAssessmentWorkflowState
     }
     final count = publishable.length;
     final action = republish ? 'Republish' : 'Publish';
+    final withoutPromotion = publishable
+        .where(
+          (student) => !isPromotionDecision(
+            _savedProgressionFor(student),
+            _selectedStream?.gradeName,
+          ),
+        )
+        .length;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         key: const ValueKey('bulk-publish-confirmation'),
         title: Text('$action $count report${count == 1 ? '' : 's'}?'),
-        content: Text(
+        content: _publicationMessage(
           'The $count eligible report${count == 1 ? '' : 's'} will become '
           'the official published version for $_selectedClass.',
+          withoutPromotion,
         ),
         actions: [
           TextButton(
@@ -6645,6 +6851,9 @@ class _CompleteAssessmentWorkflowState
   }
 
   Widget _reportCardStudentRegister(List<_StudentRecord> students) {
+    final commentCount = _reportCardStudents
+        .where((student) => _headCommentFor(student).isNotEmpty)
+        .length;
     final selectedStudents = _reportCardStudents
         .where((student) => _selectedReportStudents.contains(student.id))
         .toList();
@@ -6680,7 +6889,8 @@ class _CompleteAssessmentWorkflowState
         _isGeneratingReports ||
         _regeneratingReportBatch ||
         _publishingReportStudents.isNotEmpty ||
-        _savingProgression;
+        _savingProgression ||
+        _savingHeadComment;
     final allVisibleSelected =
         students.isNotEmpty &&
         students.every(
@@ -6916,14 +7126,26 @@ class _CompleteAssessmentWorkflowState
               ],
             ),
           ),
-          if (publicationHint != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(publicationHint),
-              ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                if (publicationHint != null) Text(publicationHint),
+                Text(
+                  '$commentCount of ${_reportCardStudents.length} students have headmaster comments',
+                  style: const TextStyle(
+                    color: Color(0xFF20675F),
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ],
             ),
+          ),
           const Divider(height: 1),
           if (students.isEmpty)
             const Padding(
@@ -7005,6 +7227,139 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
+  String _headCommentFor(_StudentRecord student) {
+    final remarks = _reportRemarks[student.id];
+    if (remarks == null || remarks.ignoreHeadTeacherRemark) return '';
+    return remarks.headTeacherRemarks.trim();
+  }
+
+  Widget _headCommentStrip(_StudentRecord student) {
+    final published = reportHasPublishedVersion(_reportStatusFor(student));
+    final correction = _activeCorrectionFor(student);
+    final canEdit =
+        !_savingHeadComment &&
+        !_refreshingReportCards &&
+        _loadedSetup?.termClosed == false &&
+        !_processingReportStudents.contains(student.id) &&
+        !_publishingReportStudents.contains(student.id);
+    final comment = _headCommentFor(student);
+    return _HeadmasterCommentStrip(
+      key: ValueKey('head-comment-${student.id}'),
+      comment: comment,
+      action: correction != null
+          ? 'View correction'
+          : published
+          ? 'Request correction'
+          : comment.isEmpty
+          ? 'Add comment'
+          : 'Edit comment',
+      onTap: !canEdit
+          ? null
+          : correction != null
+          ? () => _openStudentCorrectionWorkflow(student)
+          : published
+          ? () => _requestTextSourceCorrection(
+              student: student,
+              type: 'HEAD_TEACHER_COMMENT',
+              label: 'Headmaster comment',
+              currentValue: comment,
+              allowEmpty: true,
+              multiline: true,
+            )
+          : () => _editHeadComment(student),
+    );
+  }
+
+  Future<void> _editHeadComment(_StudentRecord student) async {
+    final setup = _loadedSetup;
+    if (setup == null || _savingHeadComment) return;
+    final previous = _reportRemarks[student.id]?.headTeacherRemarks ?? '';
+    final regenerate = reportHasGeneratedVersion(_reportStatusFor(student));
+    var text = _headCommentFor(student);
+    final comment = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(student.name),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('$_selectedClass · ${setup.termName}'),
+                const SizedBox(height: 18),
+                TextFormField(
+                  initialValue: text,
+                  autofocus: true,
+                  maxLength: _headCommentLimit,
+                  maxLengthEnforcement: MaxLengthEnforcement.enforced,
+                  minLines: 4,
+                  maxLines: 7,
+                  decoration: const InputDecoration(
+                    labelText: 'Headmaster comment (optional)',
+                    alignLabelWithHint: true,
+                    hintText: 'Write a comment for the terminal report',
+                  ),
+                  onChanged: (value) => text = value,
+                ),
+                if (regenerate) ...[
+                  const SizedBox(height: 16),
+                  const Text(
+                    'This report has already been generated. Regenerate it to save the new comment. Cancel to keep the current report.',
+                    style: TextStyle(color: Color(0xFF92400E)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, text.trim()),
+            child: Text(regenerate ? 'Regenerate report' : 'Save comment'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || comment == null || comment == _headCommentFor(student)) {
+      return;
+    }
+    setState(() => _savingHeadComment = true);
+    try {
+      final saved = await _assessmentApi.saveHeadTeacherComment(
+        customSchoolId: widget.customSchoolId,
+        studentId: student.id,
+        termId: setup.termId,
+        comment: comment,
+        expectedComment: previous,
+        regenerate: regenerate,
+      );
+      if (!mounted || _loadedSetup?.termId != setup.termId) return;
+      setState(() {
+        final current =
+            _reportRemarks[student.id] ?? _ReportRemarksDraft.empty();
+        _reportRemarks[student.id] = current.copyWith(
+          headTeacherRemarks: saved['headTeacherRemarks']?.toString() ?? '',
+          ignoreHeadTeacherRemark: false,
+          promotedTo: saved['promotedTo']?.toString() ?? '',
+          savedProgression: saved['promotedTo']?.toString() ?? '',
+        );
+        _touchReportAudit(student);
+        if (regenerate) _reportStatuses[student.id] = 'Update required';
+      });
+      if (regenerate) await _generateReports([student]);
+    } on AssessmentApiException catch (error) {
+      if (mounted) _notice(error.message);
+    } finally {
+      if (mounted) setState(() => _savingHeadComment = false);
+    }
+  }
+
   Widget _reportCardStudentRow(_StudentRecord student, int index) {
     final selected = _selectedReportStudents.contains(student.id);
     final status = _reportCardDisplayStatus(student);
@@ -7023,122 +7378,136 @@ class _CompleteAssessmentWorkflowState
           bottom: const BorderSide(color: Color(0xFFF3F4F6)),
         ),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            width: 46,
-            child: Checkbox(
-              value: selected,
-              onChanged: (checked) => setState(() {
-                if (checked ?? false) {
-                  _selectedReportStudents.add(student.id);
-                } else {
-                  _selectedReportStudents.remove(student.id);
-                }
-              }),
-            ),
-          ),
-          SizedBox(
-            width: 30,
-            child: Text(
-              '$index',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          Row(
+            children: [
+              SizedBox(
+                width: 46,
+                child: Checkbox(
+                  value: selected,
+                  onChanged: (checked) => setState(() {
+                    if (checked ?? false) {
+                      _selectedReportStudents.add(student.id);
+                    } else {
+                      _selectedReportStudents.remove(student.id);
+                    }
+                  }),
+                ),
+              ),
+              SizedBox(
+                width: 30,
+                child: Text(
+                  '$index',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Color(0xFF64748B),
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CircleAvatar(
-                      radius: 15,
-                      backgroundColor: const Color(0xFF009688),
-                      child: Text(
-                        student.name
-                            .split(' ')
-                            .map((part) => part[0])
-                            .take(2)
-                            .join(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 9),
-                    Flexible(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            student.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            displayPublicIds(student.id),
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 15,
+                          backgroundColor: const Color(0xFF009688),
+                          child: Text(
+                            student.name
+                                .split(' ')
+                                .map((part) => part[0])
+                                .take(2)
+                                .join(),
                             style: const TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 10,
+                              color: Colors.white,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 9),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                student.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                displayPublicIds(student.id),
+                                style: const TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: _studentRequirementBadge(
-                _gradesComplete(student) ? 'Complete' : 'Incomplete',
               ),
-            ),
-          ),
-          Expanded(
-            flex: 3,
-            child: Center(
-              child: _studentRequirementBadge(
-                _evaluationAndCommentsStatusFor(student),
+              Expanded(
+                flex: 2,
+                child: Center(
+                  child: _studentRequirementBadge(
+                    _gradesComplete(student) ? 'Complete' : 'Incomplete',
+                  ),
+                ),
               ),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: _studentRequirementBadge(
-                _progressionStatusFor(student),
-                complete: _savedProgressionFor(student) != null,
-                maxLines: 2,
+              Expanded(
+                flex: 3,
+                child: Center(
+                  child: _studentRequirementBadge(
+                    _evaluationAndCommentsStatusFor(student),
+                  ),
+                ),
               ),
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Center(
-              child: _reportStateBadge(
-                status,
-                onTap: _activeCorrectionFor(student) != null
-                    ? () => _openStudentCorrectionWorkflow(student)
-                    : reportNeedsUpdate(status)
-                    ? () => _showReportUpdateDetails(student)
-                    : null,
+              Expanded(
+                flex: 2,
+                child: Center(
+                  child: _studentRequirementBadge(
+                    _progressionStatusFor(student),
+                    complete: _savedProgressionFor(student) != null,
+                    maxLines: 2,
+                  ),
+                ),
               ),
-            ),
+              Expanded(
+                flex: 2,
+                child: Center(
+                  child: _reportStateBadge(
+                    status,
+                    onTap: _activeCorrectionFor(student) != null
+                        ? () => _openStudentCorrectionWorkflow(student)
+                        : reportNeedsUpdate(status)
+                        ? () => _showReportUpdateDetails(student)
+                        : null,
+                  ),
+                ),
+              ),
+              Expanded(
+                flex: 4,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: _reportCardRowActions(student),
+                ),
+              ),
+            ],
           ),
-          Expanded(
-            flex: 4,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: _reportCardRowActions(student),
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+            child: _headCommentStrip(student),
           ),
         ],
       ),
@@ -7468,7 +7837,8 @@ class _CompleteAssessmentWorkflowState
         ),
       );
     }
-    if (reportNeedsUpdate(status) && student.reportRegenerationRequired) {
+    if (status == 'Update required' ||
+        (reportNeedsUpdate(status) && student.reportRegenerationRequired)) {
       return Center(
         child: FilledButton.icon(
           onPressed: _generationReady(student)
@@ -7540,15 +7910,19 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
+  bool get _inFinalGrade {
+    final grade = _selectedStream?.gradeName.trim().toLowerCase();
+    final finalGrade = _loadedSetup?.gradeLevels.where((g) => g.finalGrade).firstOrNull;
+    return grade != null && grade == finalGrade?.name.trim().toLowerCase();
+  }
+
   List<String> _promotionGradeOptions([String? currentValue]) {
     final values = <String>{
+      'No progression',
       'Repeat current grade',
       'Pending review',
       ..._configuredGradeLevels,
-      if (_configuredGradeLevels.isNotEmpty &&
-          _selectedClass.trim().toLowerCase() ==
-              _configuredGradeLevels.last.trim().toLowerCase())
-        'Graduate',
+      'Graduate',
       if (currentValue != null && currentValue.trim().isNotEmpty)
         currentValue.trim(),
     }.toList();
@@ -7592,7 +7966,7 @@ class _CompleteAssessmentWorkflowState
     List<_StudentRecord> changedTargets() => targets
         .where(
           (student) =>
-              _savedProgressionFor(student) != grade &&
+              _reportRemarks[student.id]?.savedProgression != grade &&
               (replaceExisting || _savedProgressionFor(student) == null),
         )
         .toList();
@@ -7620,7 +7994,7 @@ class _CompleteAssessmentWorkflowState
                       targets.length == 1
                           ? 'Progression for ${targets.single.name}'
                           : !edit && existing.isNotEmpty
-                          ? '$pending of ${targets.length} students need a decision. '
+                          ? '$pending of ${targets.length} students have no decision. '
                                 'Existing decisions are kept unless you replace them.'
                           : 'Apply a progression decision to ${targets.length} students.',
                       style: const TextStyle(color: Color(0xFF64748B)),
@@ -7722,6 +8096,71 @@ class _CompleteAssessmentWorkflowState
     );
   }
 
+  Future<bool> _confirmProgression(String decision, int count) async {
+    final setup = _loadedSetup;
+    final isThirdTerm = setup?.termSequence == 3;
+    final students = count == 1 ? '1 student' : '$count students';
+    if (decision == 'Graduate') {
+      final eligible = isThirdTerm && _inFinalGrade;
+      return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(eligible ? 'Graduate from school?' : 'Graduation unavailable'),
+          content: Text(eligible
+              ? 'Mark $students as graduating? They will move to Alumni when the next term begins.'
+              : 'Only students in the school’s final grade can graduate in Third Term.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(eligible ? 'Cancel' : 'OK'),
+            ),
+            if (eligible)
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Confirm graduation'),
+              ),
+          ],
+        ),
+      ) ?? false;
+    }
+    final promoting = isPromotionDecision(decision, _selectedStream?.gradeName);
+    if (isThirdTerm == promoting) return true;
+    final term = setup?.termName.trim() ?? '';
+    final question = !promoting
+        ? 'Are you sure you want to keep $students in their current grade?'
+        : 'Are you sure you want to set progression to $decision for $students?';
+    return await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            icon: const Icon(
+              Icons.warning_amber_rounded,
+              color: Color(0xFFB45309),
+            ),
+            title: Text(
+              isThirdTerm
+                  ? 'Third Term · No progression'
+                  : 'Progression outside Third Term',
+            ),
+            content: Text(
+              '${term.isEmpty ? 'Check the current term.' : 'The current term is $term.'} $question',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: Text(
+                  isThirdTerm ? 'Keep current grade' : 'Confirm progression',
+                ),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   Future<void> _saveProgression(
     List<_StudentRecord> students,
     String decision, {
@@ -7730,6 +8169,11 @@ class _CompleteAssessmentWorkflowState
     String reason = '',
   }) async {
     if (_savingProgression || students.isEmpty) return;
+    if (!await _confirmProgression(decision, students.length)) {
+      _progressionField.currentState?.reset();
+      return;
+    }
+    if (!mounted) return;
     final className = _selectedClass;
     var saved = 0;
     var requested = 0;
@@ -7917,10 +8361,18 @@ class _CompleteAssessmentWorkflowState
                               const SizedBox(height: 10),
                               TextField(
                                 controller: headController,
-                                enabled: canEditHead,
+                                readOnly: !canEditHead,
+                                maxLength: canEditHead
+                                    ? _headCommentLimit
+                                    : null,
+                                maxLengthEnforcement:
+                                    MaxLengthEnforcement.enforced,
                                 maxLines: 5,
-                                decoration: const InputDecoration(
+                                decoration: InputDecoration(
                                   labelText: 'Head Teacher Remarks (optional)',
+                                  suffixIcon: canEditHead
+                                      ? null
+                                      : const Icon(Icons.lock_outline),
                                   hintText:
                                       'Add a head teacher remark if needed',
                                   alignLabelWithHint: true,
@@ -8073,6 +8525,11 @@ class _CompleteAssessmentWorkflowState
     bool draft = false,
     bool correction = false,
   }) async {
+    if (promotedTo != (_reportRemarks[student.id]?.savedProgression ?? '') &&
+        !await _confirmProgression(promotedTo, 1)) {
+      return;
+    }
+    if (!mounted) return;
     final correctionReason = correction
         ? await _promptReportCorrectionReason(student)
         : null;
@@ -8402,7 +8859,10 @@ class _CompleteAssessmentWorkflowState
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${student.name} · The official value remains unchanged until approval.',
+                    type == 'HEAD_TEACHER_COMMENT' ||
+                            type == 'CLASS_TEACHER_COMMENT'
+                        ? '${student.name} · After approval, the approver must regenerate the report and publish the updated version.'
+                        : '${student.name} · The official value remains unchanged until approval.',
                   ),
                   const SizedBox(height: 14),
                   Container(
@@ -8435,6 +8895,13 @@ class _CompleteAssessmentWorkflowState
                   else
                     TextField(
                       controller: valueController,
+                      autofocus: multiline,
+                      maxLength: type == 'HEAD_TEACHER_COMMENT'
+                          ? _headCommentLimit
+                          : null,
+                      maxLengthEnforcement: type == 'HEAD_TEACHER_COMMENT'
+                          ? MaxLengthEnforcement.enforced
+                          : null,
                       minLines: multiline ? 4 : 1,
                       maxLines: multiline ? 7 : 1,
                       decoration: InputDecoration(
@@ -8543,6 +9010,10 @@ class _CompleteAssessmentWorkflowState
     required String reason,
     required String approver,
   }) async {
+    if (type == 'PROGRESSION' && !await _confirmProgression(proposedValue, 1)) {
+      return;
+    }
+    if (!mounted) return;
     try {
       final setup = await _assessmentFormSetup;
       await _assessmentApi.requestReportSourceCorrection(
@@ -8675,6 +9146,8 @@ class _CompleteAssessmentWorkflowState
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                _headCommentStrip(student),
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
@@ -9272,39 +9745,43 @@ class _CompleteAssessmentWorkflowState
             ),
       child: Column(
         children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: items.map((item) {
-              return Container(
-                width: 160,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.$1,
-                        style: const TextStyle(
-                          color: Color(0xFF64748B),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      item.$2,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 12,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final columns = width >= 1100
+                  ? 6
+                  : width >= 550
+                  ? 3
+                  : width >= 350
+                  ? 2
+                  : 1;
+              return Column(
+                children: [
+                  for (
+                    var first = 0;
+                    first < items.length;
+                    first += columns
+                  ) ...[
+                    if (first > 0) const SizedBox(height: 10),
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var column = 0; column < columns; column++) ...[
+                            if (column > 0) const SizedBox(width: 10),
+                            Expanded(
+                              child: first + column < items.length
+                                  ? _evaluationTile(items[first + column])
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
-                ),
+                ],
               );
-            }).toList(),
+            },
           ),
           if (!hasConsolidated) ...[
             const SizedBox(height: 12),
@@ -9326,6 +9803,41 @@ class _CompleteAssessmentWorkflowState
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _evaluationTile((String, String) item) {
+    final ratingColor = switch (item.$2.toLowerCase()) {
+      'needs improvement' => const Color(0xFF92400E),
+      'not observed' || 'not entered' => const Color(0xFF475569),
+      _ => const Color(0xFF17685F),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F8F7),
+        border: Border.all(color: const Color(0xFFDFE8E5)),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            item.$1,
+            style: const TextStyle(color: Color(0xFF475569), fontSize: 13),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            item.$2,
+            style: TextStyle(
+              color: ratingColor,
+              fontWeight: FontWeight.w700,
+              fontSize: 14,
+            ),
+          ),
         ],
       ),
     );
@@ -9407,17 +9919,22 @@ class _CompleteAssessmentWorkflowState
           TextFormField(
             key: ValueKey('${student.id}-head-report-remark'),
             initialValue: remarks.headTeacherRemarks,
-            enabled: canEditHead,
+            readOnly: !canEditHead,
+            maxLength: canEditHead ? _headCommentLimit : null,
+            maxLengthEnforcement: MaxLengthEnforcement.enforced,
             maxLines: 4,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Head Teacher Remarks (optional)',
+              suffixIcon: canEditHead ? null : const Icon(Icons.lock_outline),
               alignLabelWithHint: true,
             ),
-            onChanged: (value) => _updateReportRemarks(
-              student,
-              headTeacherRemarks: value,
-              ignoreHeadTeacherRemark: false,
-            ),
+            onChanged: !canEditHead
+                ? null
+                : (value) => _updateReportRemarks(
+                    student,
+                    headTeacherRemarks: value,
+                    ignoreHeadTeacherRemark: false,
+                  ),
           ),
         ],
       ),
@@ -9451,6 +9968,7 @@ class _CompleteAssessmentWorkflowState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           DropdownButtonFormField<String>(
+            key: _progressionField,
             value: remarks.promotedTo.isEmpty ? null : remarks.promotedTo,
             isExpanded: true,
             hint: const Text('Promote, repeat, review or graduate'),
@@ -9939,10 +10457,11 @@ class _CompleteAssessmentWorkflowState
                 ? 'Publish all generated reports?'
                 : 'Publish reports for selected classes?',
           ),
-          content: Text(
+          content: _publicationMessage(
             '$reportCount generated report${reportCount == 1 ? '' : 's'} '
             'across ${publishable.length} class${publishable.length == 1 ? '' : 'es'} '
             'will be published and visible to parents.',
+            publishable.fold(0, (sum, stream) => sum + stream.withoutPromotion),
           ),
           actions: [
             TextButton(
@@ -10873,10 +11392,10 @@ class _CompleteAssessmentWorkflowState
       return _finalReportCheckStatus('Unavailable', const Color(0xFF64748B));
     }
     return _finalReportCheckStatus(
-      stream.progressionReady ? 'Selected' : 'Pending',
+      stream.progressionReady ? 'Selected' : 'Optional',
       stream.progressionReady
           ? const Color(0xFF047857)
-          : const Color(0xFFD97706),
+          : const Color(0xFF64748B),
       detail: '${stream.progressionSelected} of ${stream.students} selected',
     );
   }
@@ -13711,6 +14230,7 @@ class _AssessmentFormPageState extends State<_AssessmentFormPage> {
 class _ScoreSheetPage extends StatefulWidget {
   const _ScoreSheetPage({
     required this.onReview,
+    required this.onMakeUpSaved,
     required this.assessment,
     required this.gradingGradeLevelId,
     required this.api,
@@ -13724,6 +14244,7 @@ class _ScoreSheetPage extends StatefulWidget {
   final _AssessmentRecord assessment;
   final int gradingGradeLevelId;
   final VoidCallback onReview;
+  final Future<void> Function() onMakeUpSaved;
   final AssessmentApiClient api;
   final String customSchoolId;
   final String submittedBy;
@@ -14282,14 +14803,14 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
 
   bool get _hasChanges => _students.any(
     (student) =>
-        !student.reportGenerated &&
+        !student.reportGenerated && student.makeUpId == null &&
         (_scoreFor(student) != student.score ||
-            _observations[student.studentId]?.text.trim() !=
-                student.remarks.trim()),
+            (_kg && _observations[student.studentId]?.text.trim() !=
+                student.remarks.trim())),
   );
 
   Widget _kgEntry(AssessmentStudentScore student) {
-    final locked = student.reportGenerated || _saving;
+    final locked = student.reportGenerated || student.makeUpId != null || _saving;
     final name = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -14347,6 +14868,8 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
                   alignment: Alignment.centerRight,
                   child: _resetScoreAction(student),
                 ),
+              if (student.makeUpId != null)
+                _resetScoreAction(student),
               if (student.reportGenerated)
                 const Text('Locked because a report has been generated.'),
             ],
@@ -14395,7 +14918,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
       width: 92,
       child: TextField(
         controller: _controllers[student.studentId],
-        readOnly: student.reportGenerated || _saving,
+        readOnly: student.reportGenerated || student.makeUpId != null || _saving,
         onChanged: (_) => setState(() {}),
         textAlign: TextAlign.center,
         keyboardType: const TextInputType.numberWithOptions(
@@ -14573,7 +15096,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
               _scoreGrade(student, score),
             ],
           ),
-          if (student.score != null) ...[
+          if (student.score != null || student.makeUpId != null) ...[
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
@@ -14658,6 +15181,28 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
   }
 
   Widget _resetScoreAction(AssessmentStudentScore student) {
+    if (student.makeUpId != null && !student.reportGenerated) {
+      return TextButton(
+        onPressed: _saving || _hasChanges ? null : () async {
+          final changed = await showMakeUpAssessment(
+            context: context,
+            api: widget.api,
+            school: widget.customSchoolId,
+            assessment: widget.assessment.id,
+            title: widget.assessment.title,
+            subject: widget.assessment.subject,
+            className: widget.assessment.className,
+            maxScore: widget.assessment.maxScore,
+            makeUpId: student.makeUpId,
+          );
+          if (changed && mounted) {
+            await widget.onMakeUpSaved();
+            if (mounted) await _load();
+          }
+        },
+        child: Text(student.score == null && student.remarks.isEmpty ? 'Make-up pending' : 'Make-up'),
+      );
+    }
     if (student.score == null && (!_kg || student.remarks.isEmpty))
       return const SizedBox.shrink();
     if (student.reportGenerated) {
@@ -14992,7 +15537,7 @@ class _ScoreSheetPageState extends State<_ScoreSheetPage> {
     }
     final scores = <Map<String, dynamic>>[];
     for (final student in _students) {
-      if (student.reportGenerated) continue;
+      if (student.reportGenerated || student.makeUpId != null) continue;
       final score = _validScoreForDisplay(student);
       final scoreChanged =
           score != null &&
@@ -15853,6 +16398,7 @@ class _FinalReportStream {
     required this.evaluationsNotSubmitted,
     required this.evaluationsRejected,
     required this.progressionSelected,
+    this.withoutPromotion = 0,
     required this.readinessAvailable,
     required this.progressionAvailable,
   });
@@ -15870,6 +16416,7 @@ class _FinalReportStream {
   final int evaluationsNotSubmitted;
   final int evaluationsRejected;
   final int progressionSelected;
+  final int withoutPromotion;
   final bool readinessAvailable;
   final bool progressionAvailable;
   bool publishing = false;
@@ -15906,12 +16453,7 @@ class _FinalReportStream {
   }
 
   int get publishableCount =>
-      readinessAvailable &&
-          progressionAvailable &&
-          progressionReady &&
-          pendingGeneration == 0
-      ? pendingPublication
-      : 0;
+      readinessAvailable && pendingGeneration == 0 ? pendingPublication : 0;
 
   int get pendingGeneration {
     final value = students - generated;
@@ -15987,6 +16529,159 @@ class _ReportAudit {
   String updatedAt;
 }
 
+class _HeadmasterCommentStrip extends StatefulWidget {
+  const _HeadmasterCommentStrip({
+    super.key,
+    required this.comment,
+    required this.action,
+    required this.onTap,
+  });
+
+  final String comment;
+  final String action;
+  final VoidCallback? onTap;
+
+  @override
+  State<_HeadmasterCommentStrip> createState() =>
+      _HeadmasterCommentStripState();
+}
+
+class _HeadmasterCommentStripState extends State<_HeadmasterCommentStrip> {
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(_HeadmasterCommentStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.comment != widget.comment) _expanded = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const accent = Color(0xFF205F57);
+    const label = Text(
+      'HEADMASTER’S COMMENT',
+      style: TextStyle(
+        color: accent,
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+    final hasComment = widget.comment.isNotEmpty;
+    final content = hasComment
+        ? _commentText()
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.onTap != null && widget.action == 'Add comment')
+                const Icon(Icons.add, color: accent, size: 16),
+              Flexible(
+                child: Text(
+                  widget.onTap == null ? 'No comment' : widget.action,
+                  style: const TextStyle(
+                    color: accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          );
+    return Material(
+      color: const Color(0xFFF1F6F5),
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: widget.onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: LayoutBuilder(
+              builder: (context, constraints) => constraints.maxWidth < 480
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [label, const SizedBox(height: 6), content],
+                    )
+                  : Row(
+                      children: [
+                        label,
+                        const SizedBox(width: 14),
+                        Expanded(child: content),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _commentText() {
+    const style = TextStyle(
+      fontSize: 14,
+      color: Color(0xFF1D2939),
+      height: 1.4,
+    );
+    final text = '“${widget.comment}”';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showIcon = widget.onTap != null;
+        final painter =
+            TextPainter(
+              text: TextSpan(
+                text: text,
+                style: DefaultTextStyle.of(context).style.merge(style),
+              ),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+              maxLines: 2,
+            )..layout(
+              maxWidth: (constraints.maxWidth - (showIcon ? 32 : 0)).clamp(
+                0.0,
+                double.infinity,
+              ),
+            );
+        final truncated = painter.didExceedMaxLines;
+        painter.dispose();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    text,
+                    style: style,
+                    maxLines: _expanded ? null : 2,
+                    overflow: _expanded ? null : TextOverflow.ellipsis,
+                  ),
+                ),
+                if (showIcon) ...[
+                  const SizedBox(width: 14),
+                  Tooltip(
+                    message: widget.action,
+                    child: Icon(
+                      widget.action == 'Edit comment'
+                          ? Icons.edit_outlined
+                          : Icons.rate_review_outlined,
+                      size: 18,
+                      color: const Color(0xFF20675F),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (truncated)
+              TextButton(
+                onPressed: () => setState(() => _expanded = !_expanded),
+                child: Text(_expanded ? 'Show less' : 'Show more'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _FinalReportHeader extends StatelessWidget {
   const _FinalReportHeader(
     this.label, {
@@ -16019,6 +16714,9 @@ class _FinalReportHeader extends StatelessWidget {
 
 class _GradingRequirementsSnapshot {
   const _GradingRequirementsSnapshot({
+    required this.completedByType,
+    this.totalStudents = 0,
+    this.fullyRatedStudents = 0,
     required this.totalSubjects,
     required this.completeSubjects,
     required this.requiredAssessments,
@@ -16029,6 +16727,9 @@ class _GradingRequirementsSnapshot {
   });
 
   final int totalSubjects;
+  final Map<String, int> completedByType;
+  final int totalStudents;
+  final int fullyRatedStudents;
   final int completeSubjects;
   final int requiredAssessments;
   final int presentAssessments;
@@ -16136,6 +16837,7 @@ class _AssessmentRecord {
     this.createdOn,
     this.updatedAt = '',
     this.editDeleteBlockedReason,
+    this.makeUps = const [],
   });
 
   final String id;
@@ -16171,6 +16873,7 @@ class _AssessmentRecord {
   final DateTime? createdOn;
   final String updatedAt;
   final String? editDeleteBlockedReason;
+  final List<AssessmentMakeUp> makeUps;
 }
 
 class _AssessmentSetupError extends StatelessWidget {

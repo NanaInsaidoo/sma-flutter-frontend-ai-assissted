@@ -65,6 +65,8 @@ class _FacilityInspectionPrototypeState
   final _scrollController = ScrollController();
   final Set<String> _openDetails = {};
   final _checklistTargetKey = GlobalKey();
+  final _firstFlagError = GlobalKey();
+  bool _showErrors = false;
   String? _checklistTarget;
   final Map<String, _Condition> _ratings = {};
   final Map<String, String> _notApplicableReasons = {};
@@ -123,6 +125,7 @@ class _FacilityInspectionPrototypeState
     _savedAt = DateTime.tryParse('${facilities['savedAt'] ?? ''}');
     _openDetails.clear();
     _checklistTarget = null;
+    _showErrors = false;
     _ratings.clear();
     _notApplicableReasons.clear();
     _comments.clear();
@@ -202,13 +205,14 @@ class _FacilityInspectionPrototypeState
   int get _totalItems => _sections.fold(0, (sum, s) => sum + s.items.length);
   int get _completed => _ratings.length;
   int get _flags => _flagDetails.length;
+  List<String> _missingFollowUp(String id, _FlagDetail flag) => [
+    if (_comments[id]?.trim().isEmpty ?? true) 'comment',
+    if (flag.assignedTo.trim().isEmpty) 'assigned person',
+    if (flag.due.trim().isEmpty) 'fix-by date',
+  ];
+
   int get _incompleteFollowUpCount => _flagDetails.entries
-      .where(
-        (entry) =>
-            (_comments[entry.key]?.trim().isEmpty ?? true) ||
-            entry.value.assignedTo.trim().isEmpty ||
-            entry.value.due.trim().isEmpty,
-      )
+      .where((entry) => _missingFollowUp(entry.key, entry.value).isNotEmpty)
       .length;
   int get _toInspect => _totalItems - _completed;
   int? get _score {
@@ -592,6 +596,7 @@ class _FacilityInspectionPrototypeState
   );
 
   Widget _section(_InspectionSection section) {
+    final targeted = section.items.any((item) => item.id == _checklistTarget);
     final done = section.items
         .where((item) => _ratings.containsKey(item.id))
         .length;
@@ -601,9 +606,8 @@ class _FacilityInspectionPrototypeState
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
-        initiallyExpanded:
-            section.id == 'classrooms' ||
-            section.items.any((item) => item.id == _checklistTarget),
+        key: ValueKey((section.id, targeted)),
+        initiallyExpanded: section.id == 'classrooms' || targeted,
         tilePadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 9),
         childrenPadding: EdgeInsets.zero,
         leading: Container(
@@ -782,6 +786,7 @@ class _FacilityInspectionPrototypeState
 
   Widget _inspectionItem(_InspectionItem item) {
     final condition = _ratings[item.id];
+    final missing = _showErrors && condition == null;
     final flagged = _flagDetails.containsKey(item.id);
     final evidenceCount = _evidencePhotos[item.id]?.length ?? 0;
     final detailOpen = _openDetails.contains(item.id);
@@ -790,7 +795,11 @@ class _FacilityInspectionPrototypeState
     return Container(
       key: ValueKey(item.id),
       decoration: BoxDecoration(
-        color: flagged ? const Color(0xFFFFFAF1) : Colors.white,
+        color: missing
+            ? AppColors.red.withValues(alpha: .06)
+            : flagged
+            ? const Color(0xFFFFFAF1)
+            : Colors.white,
         border: const Border(bottom: BorderSide(color: AppColors.border)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
@@ -912,6 +921,11 @@ class _FacilityInspectionPrototypeState
               );
             },
           ),
+          if (missing)
+            const Text(
+              'Select a condition.',
+              style: TextStyle(color: AppColors.red),
+            ),
           if (detailOpen) ...[const SizedBox(height: 12), _findingDetail(item)],
         ],
       ),
@@ -1039,15 +1053,23 @@ class _FacilityInspectionPrototypeState
             TextFormField(
               initialValue: _comments[item.id] ?? '',
               onChanged: (value) {
-                if (value.trim().isEmpty) {
-                  _comments.remove(item.id);
-                } else {
-                  _comments[item.id] = value;
-                }
+                setState(() {
+                  if (value.trim().isEmpty) {
+                    _comments.remove(item.id);
+                  } else {
+                    _comments[item.id] = value;
+                  }
+                });
               },
               maxLines: 2,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Comment',
+                errorText:
+                    _showErrors &&
+                        _flagDetails.containsKey(item.id) &&
+                        !_comments.containsKey(item.id)
+                    ? 'Describe the problem.'
+                    : null,
                 alignLabelWithHint: true,
               ),
             ),
@@ -1097,6 +1119,11 @@ class _FacilityInspectionPrototypeState
                   initialValue: flag.assignedTo,
                   onChanged: (value) =>
                       updated = updated.copyWith(assignedTo: value.trim()),
+                  autovalidateMode: _showErrors
+                      ? AutovalidateMode.always
+                      : AutovalidateMode.disabled,
+                  validator: (value) =>
+                      (value ?? '').trim().isEmpty ? 'Assign a person.' : null,
                   decoration: const InputDecoration(labelText: 'Assigned to'),
                 ),
                 const SizedBox(height: 12),
@@ -1104,6 +1131,12 @@ class _FacilityInspectionPrototypeState
                   initialValue: flag.due,
                   onChanged: (value) =>
                       updated = updated.copyWith(due: value.trim()),
+                  autovalidateMode: _showErrors
+                      ? AutovalidateMode.always
+                      : AutovalidateMode.disabled,
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Enter a fix-by date.'
+                      : null,
                   decoration: const InputDecoration(labelText: 'Fix by'),
                 ),
                 const SizedBox(height: 12),
@@ -1148,14 +1181,18 @@ class _FacilityInspectionPrototypeState
     });
   }
 
-  void _openChecklistItem(_InspectionItem item) {
+  void _openChecklistItem(_InspectionItem item, {bool showDetails = true}) {
     setState(() {
       _tab = _InspectionTab.checklist;
       _checklistTarget = item.id;
-      _openDetails.add(item.id);
+      if (showDetails) _openDetails.add(item.id);
     });
+    _reveal(_checklistTargetKey);
+  }
+
+  void _reveal(GlobalKey key) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final target = _checklistTargetKey.currentContext;
+      final target = key.currentContext;
       if (target != null) {
         Scrollable.ensureVisible(
           target,
@@ -1168,6 +1205,9 @@ class _FacilityInspectionPrototypeState
 
   Widget _managementFlags() {
     final flags = _flagDetails.entries.toList();
+    final firstMissing = flags.indexWhere(
+      (e) => _missingFollowUp(e.key, e.value).isNotEmpty,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1184,9 +1224,16 @@ class _FacilityInspectionPrototypeState
         ...flags.map((entry) {
           final item = _itemById(entry.key);
           final flag = entry.value;
+          final missing = _showErrors
+              ? _missingFollowUp(entry.key, flag)
+              : <String>[];
           return Padding(
+            key: _showErrors && flags.indexOf(entry) == firstMissing
+                ? _firstFlagError
+                : null,
             padding: const EdgeInsets.only(bottom: 12),
             child: Card(
+              color: missing.isEmpty ? null : const Color(0xFFFFF2F2),
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(
@@ -1216,6 +1263,14 @@ class _FacilityInspectionPrototypeState
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    if (missing.isNotEmpty)
+                      Text(
+                        'Missing: ${missing.join(', ')}.',
+                        style: const TextStyle(
+                          color: AppColors.red,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     if (_comments[item.id] case final String comment) ...[
                       const SizedBox(height: 5),
                       Text(
@@ -1902,24 +1957,22 @@ class _FacilityInspectionPrototypeState
   Future<void> _save({required bool submit}) async {
     if (_readOnly || _saving || (_editing && !submit)) return;
     if (submit) {
+      _showErrors = true;
       if (_toInspect > 0) {
-        _showMessage(
-          'Inspect all $_totalItems items before submitting. $_toInspect remain.',
-          error: true,
-        );
-        setState(() => _tab = _InspectionTab.checklist);
+        final missing = _sections
+            .expand((s) => s.items)
+            .firstWhere((item) => !_ratings.containsKey(item.id));
+        _openChecklistItem(missing, showDetails: false);
         return;
       }
       if (_incompleteFollowUpCount > 0) {
-        _showMessage(
-          'Add a comment for each poor condition. Set its owner and fix-by date in Management flags.',
-          error: true,
-        );
         setState(() => _tab = _InspectionTab.flags);
+        _reveal(_firstFlagError);
         return;
       }
     }
 
+    _showErrors = false;
     setState(() => _saving = true);
     final now = DateTime.now();
     final facilities = <String, dynamic>{

@@ -5,13 +5,9 @@ class TermClosureItem {
     required this.status,
     required this.severity,
     required this.detail,
-    this.resolution,
-    this.canConfirmNoFinanceActivity = true,
   });
   final String key, label, status, severity, detail;
-  final String? resolution;
-  final bool canConfirmNoFinanceActivity;
-  bool get noFinanceActivity => ready && resolution == 'NO_FINANCE_ACTIVITY';
+  bool get reconciliation => key == 'SHOP' || key == 'PETTY_CASH';
   bool get ready => status == 'READY';
   bool get warning => severity == 'WARNING' && !ready;
 }

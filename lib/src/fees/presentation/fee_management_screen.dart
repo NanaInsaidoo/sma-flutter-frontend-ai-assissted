@@ -5,13 +5,13 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-
-import '../../common/impersonation_bar.dart';
 import 'package:printing/printing.dart';
 
 import '../../common/active_view_refresh.dart';
+import '../../common/impersonation_bar.dart';
 import '../../common/approver_picker.dart';
 import '../../common/responsive_section_navigation.dart';
+import '../../assessments/presentation/report_pdf_download.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
 import '../../students/data/api_students_repository.dart';
@@ -28,16 +28,20 @@ import 'fee_adjustments_content.dart';
 import 'fee_structure_workflow_content.dart';
 import 'payment_reversals_content.dart';
 import 'payment_reversal_dialog.dart';
+import 'payment_history_content.dart';
 
 enum _FeeTab {
   overview,
   studentFees,
+  paymentHistory,
   feeStructure,
   feeCatalogue,
   adjustments,
   reversals,
   classRequirements,
-  waivers,
+  waivers;
+
+  bool get requiresPayments => this == paymentHistory || this == reversals;
 }
 
 enum _FeeOverviewPage { main, collectionByClass, outstandingArrears }
@@ -167,7 +171,7 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   @override
   void didUpdateWidget(covariant FeeManagementScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_canAccessPayments && _selectedTab == _FeeTab.reversals) {
+    if (!_canAccessPayments && _selectedTab.requiresPayments) {
       _selectedTab = _FeeTab.overview;
     }
     if (oldWidget.accessToken != widget.accessToken) {
@@ -375,6 +379,12 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
         },
       ),
       _FeeTab.studentFees => _buildStudentFeesContent(),
+      _FeeTab.paymentHistory => PaymentHistoryContent(
+        api: _api,
+        school: widget.customSchoolId,
+        terms: _feeTerms,
+        money: _money,
+      ),
       _FeeTab.feeStructure => _buildFeeStructureContent(),
       _FeeTab.feeCatalogue => FeeStructureWorkflowContent(
         api: _api,
@@ -1465,6 +1475,7 @@ class _FeeTabs extends StatelessWidget {
   static const _items = [
     (_FeeTab.overview, 'Overview'),
     (_FeeTab.studentFees, 'Student Fees'),
+    (_FeeTab.paymentHistory, 'Payment History'),
     (_FeeTab.feeStructure, 'Fee Structure'),
     (_FeeTab.feeCatalogue, 'Fee Catalogue'),
     (_FeeTab.adjustments, 'Adjustments'),
@@ -1483,7 +1494,7 @@ class _FeeTabs extends StatelessWidget {
         selected == _FeeTab.adjustments || selected == _FeeTab.waivers;
     final section = inAdjustments ? _FeeTab.adjustments : selected;
     final visibleItems = _items.where(
-      (item) => canAccessPayments || item.$1 != _FeeTab.reversals,
+      (item) => canAccessPayments || !item.$1.requiresPayments,
     );
 
     Widget tabLabel(String label, bool active, {bool dropdown = false}) {
@@ -1695,7 +1706,7 @@ class _FeeOverviewContent extends StatelessWidget {
                 width: width,
                 title: 'Total expected',
                 value: money(totalExpected),
-                subtitle: '${overview.totalStudents} students · $termName',
+                subtitle: 'Includes ${money(overview.broughtForward)} brought forward',
                 icon: Icons.receipt_long_rounded,
                 color: AppColors.purple,
               ),
@@ -1713,13 +1724,13 @@ class _FeeOverviewContent extends StatelessWidget {
                 title: 'Outstanding',
                 value: money(outstanding),
                 subtitle:
-                    '${overview.unpaidOrPartialStudents} students unpaid/partial',
+                    'Active ${money(outstanding - overview.formerOutstanding)} · Former ${money(overview.formerOutstanding)}',
                 icon: Icons.warning_amber_rounded,
                 color: AppColors.amber,
               ),
               _OverviewMetricCard(
                 width: width,
-                title: 'Arrears (prior terms)',
+                title: 'Unpaid prior balances',
                 value: money(priorArrears),
                 subtitle: 'From ${overview.arrearsStudentCount} students',
                 icon: Icons.calendar_month_rounded,
@@ -4048,7 +4059,9 @@ Future<bool?> showHouseholdFeeCollection({
     );
     if (!context.mounted) return false;
     final students = options.students
-        .where((student) => student.items.any((item) => item.outstandingAmount > 0))
+        .where(
+          (student) => student.items.any((item) => item.outstandingAmount > 0),
+        )
         .where(
           (student) =>
               studentId == null || student.customStudentId == studentId,
@@ -5238,14 +5251,16 @@ class _PaymentSuccessViewState extends State<_PaymentSuccessView> {
       _receiptError = null;
     });
     try {
-      if (kIsWeb) {
+      if (kIsWeb && !share) {
         // Reserve the PDF preview during the click, before the receipt request.
         await loadAndOpenDocument(_loadReceiptPdf, 'application/pdf', fileName);
         return;
       }
       final bytes = await _loadReceiptPdf();
       if (!mounted) return;
-      if (share) {
+      if (kIsWeb) {
+        await downloadReportPdf(fileName, bytes);
+      } else if (share) {
         await Printing.sharePdf(
           bytes: bytes,
           filename: fileName,
@@ -5262,10 +5277,12 @@ class _PaymentSuccessViewState extends State<_PaymentSuccessView> {
       if (!mounted) return;
       final detail = error is FeeApiException
           ? error.message
-          : kIsWeb
+          : kIsWeb && !share
           ? 'Check that your browser allows pop-ups and try again.'
           : 'Please try again.';
-      final action = kIsWeb ? 'open' : (share ? 'share' : 'print');
+      final action = kIsWeb
+          ? (share ? 'download' : 'open')
+          : (share ? 'share' : 'print');
       setState(() => _receiptError = 'Could not $action the receipt. $detail');
     } finally {
       if (mounted) setState(() => _preparingReceipt = false);
@@ -5416,8 +5433,11 @@ class _PaymentSuccessViewState extends State<_PaymentSuccessView> {
                     onPressed: _preparingReceipt
                         ? null
                         : () => _openReceipt(share: true),
-                    icon: const Icon(Icons.ios_share_rounded, size: 18),
-                    label: const Text('Share'),
+                    icon: const Icon(
+                      kIsWeb ? Icons.download_rounded : Icons.ios_share_rounded,
+                      size: 18,
+                    ),
+                    label: const Text(kIsWeb ? 'Download receipt' : 'Share'),
                   ),
                 ),
               ],

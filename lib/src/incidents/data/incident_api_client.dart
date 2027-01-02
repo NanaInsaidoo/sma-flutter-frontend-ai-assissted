@@ -44,6 +44,10 @@ class IncidentApiClient {
     int size = 10,
     String? status,
     String? severity,
+    String? query,
+    String? studentId,
+    DateTime? from,
+    DateTime? to,
   }) async {
     final response = await _send(
       'GET',
@@ -51,6 +55,10 @@ class IncidentApiClient {
         'page': '$page',
         'size': '$size',
         'sort': 'incidentDateTime,desc',
+        if (query != null && query.trim().isNotEmpty) 'query': query.trim(),
+        if (studentId != null) 'studentId': studentId,
+        if (from != null) 'dateFrom': from.toIso8601String(),
+        if (to != null) 'dateTo': to.toIso8601String(),
         if (status?.isNotEmpty == true) 'status': status!,
         if (severity?.isNotEmpty == true) 'severity': severity!,
       }),
@@ -231,6 +239,7 @@ class IncidentApiClient {
     String incidentId, {
     required IncidentLookup type,
     required String description,
+    String? studentId,
   }) async {
     final response = await _send(
       'POST',
@@ -239,6 +248,7 @@ class IncidentApiClient {
         'actionTypeId': type.id,
         'actionTypeName': type.name,
         'description': description,
+        if (studentId != null) 'studentId': studentId,
       },
     );
     return IncidentRecord.fromJson(_object(response));
@@ -257,6 +267,7 @@ class IncidentApiClient {
     required int actionId,
     required IncidentLookup type,
     required String description,
+    String? studentId,
   }) async {
     final response = await _send(
       'PUT',
@@ -265,6 +276,7 @@ class IncidentApiClient {
         'actionTypeId': type.id,
         'actionTypeName': type.name,
         'description': description,
+        if (studentId != null) 'studentId': studentId,
       },
     );
     return IncidentRecord.fromJson(_object(response));
@@ -275,13 +287,9 @@ class IncidentApiClient {
     String personId,
   ) async {
     if (personId.isEmpty) return const [];
-    final page = await getIncidents(size: 100);
+    final page = await getIncidents(studentId: personId, size: 5);
     return page.items
-        .where(
-          (incident) =>
-              incident.incidentId != incidentId &&
-              incident.people.any((person) => person.personId == personId),
-        )
+        .where((incident) => incident.incidentId != incidentId)
         .take(4)
         .toList(growable: false);
   }

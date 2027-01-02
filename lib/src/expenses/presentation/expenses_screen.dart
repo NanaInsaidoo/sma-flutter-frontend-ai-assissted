@@ -1,3 +1,5 @@
+import '../../term_review/data/headmaster_term_closure_api_client.dart';
+import '../../term_review/presentation/term_sign_off_action.dart';
 import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -18,8 +20,11 @@ import '../../common/display_formatters.dart';
 import '../../platform/presentation/document_opener.dart';
 import '../../theme/app_theme.dart';
 import '../data/finance_api_client.dart';
+import '../../common/transaction_history.dart';
+import '../../fees/domain/fee_models.dart';
 import 'expense_record_pdf.dart';
 import 'finance_audit_pack_pdf.dart';
+import 'finance_form_dialog.dart';
 import 'finance_report_export.dart';
 import 'shop_refund_register.dart';
 
@@ -32,6 +37,7 @@ class ExpensesScreen extends StatefulWidget {
   const ExpensesScreen({
     super.key,
     required this.customSchoolId,
+    this.signOffClient,
     this.accessToken,
     this.onRefreshAccessToken,
     this.recordedBy,
@@ -47,6 +53,7 @@ class ExpensesScreen extends StatefulWidget {
   });
 
   final String customSchoolId;
+  final HeadmasterTermClosureApiClient? signOffClient;
   final String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final String? recordedBy;
@@ -184,6 +191,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   int _transferPage = 0;
   int _refundPage = 0;
   _FinanceReportType _financeReportType = _FinanceReportType.expenses;
+  FeeAcademicTermOption? _reportTerm;
+  Future<_ReportPeriod>? _pastReport;
+  List<Map<String, dynamic>> _openingBalances = [];
   final _financeReportSearch = TextEditingController();
   String _financeReportSource = 'All sources';
   String? _financeReportCategory;
@@ -250,7 +260,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   @override
   void didUpdateWidget(covariant ExpensesScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.role != oldWidget.role) {
+    if (widget.role != oldWidget.role || widget.customSchoolId != oldWidget.customSchoolId) {
+      _historyTerms = null;
+      _reportTerm = null;
+      _pastReport = null;
       _tab = _canViewAllFinance
           ? _ExpenseTab.overview
           : _ExpenseTab.requisitions;
@@ -828,6 +841,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       }
       setState(() {
         _academicTermId = termId;
+        _openingBalances = transactions.openingBalances;
         _settings = _settingsFromCycle(cycle);
         _float = _PettyCashFloat(
           cashBalance: _asDouble(pockets['cash'] ?? cycle['cashBalance']),
@@ -1698,13 +1712,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     List<_ExpenseRecord> expenses,
     List<_RefundRecord> refunds,
     List<_ExpenseReversal> reversals,
+    List<Map<String, dynamic>> openingBalances,
   })
   _parseExpenseTransactions(dynamic response) {
     final expenses = <_ExpenseRecord>[];
     final refundMaps = <Map<String, dynamic>>[];
     final reversals = <_ExpenseReversal>[];
+    final openingBalances = <Map<String, dynamic>>[];
     for (final transaction in _pageContent(response).map(_asMap)) {
       switch (_asText(transaction['transactionType']).toUpperCase()) {
+        case 'OPENING_BALANCE':
+          openingBalances.add(transaction);
         case 'EXPENSE':
           expenses.add(_expenseFromMap(transaction));
         case 'EXPENSE_REFUND':
@@ -1769,7 +1787,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         original.status = _ExpenseStatus.pendingReversal;
       }
     }
-    return (expenses: expenses, refunds: refunds, reversals: reversals);
+    return (
+      expenses: expenses,
+      refunds: refunds,
+      reversals: reversals,
+      openingBalances: openingBalances,
+    );
   }
 
   static const _refundPaymentMethods = {
@@ -2109,6 +2132,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       final related = _followUpRelatedRecord(item);
       return _FinancialFollowUp(
         serverId: _nullableServerId(item['id']),
+        cycleId: _nullableServerId(item['cycleId']),
         reference: _asText(item['followUpCode'] ?? item['id']),
         type: _followUpType(item['type']),
         relatedReference: related.reference,
@@ -2701,6 +2725,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         return _buildFinancialFollowUpsTab();
       case _ExpenseTab.approvals:
         return _buildApprovalsTab();
+      case _ExpenseTab.history:
+        return _transactionHistory();
       case _ExpenseTab.reports:
         return _buildReportsTab();
       case _ExpenseTab.shopRefunds:
@@ -2836,6 +2862,92 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           }),
         ),
     ];
+  }
+
+  Future<List<FeeAcademicTermOption>>? _historyTerms;
+
+  Future<List<FeeAcademicTermOption>> _academicTerms() async {
+    final response = await _financeApi.get(
+      '/api/academic-terms',
+      query: {'customSchoolId': widget.customSchoolId},
+    );
+    return _pageContent(response)
+        .map((item) => FeeAcademicTermOption.fromJson(_asMap(item)))
+        .where((term) => term.id > 0)
+        .toList();
+  }
+
+  Widget _transactionHistory() {
+    _historyTerms ??= _academicTerms();
+    return FutureBuilder<List<FeeAcademicTermOption>>(
+      future: _historyTerms,
+      builder: (context, snapshot) => TransactionHistory(
+        terms: snapshot.data ?? const [],
+        hint: 'Item, payee, expense ID or receipt',
+        sources: const {'ALL': 'All transactions', 'SCHOOL': 'School expenses', 'PETTY': 'Petty cash'},
+        load: (page, query, term, dates, source) async {
+          final data = _asMap(await _financeApi.get(
+            '/api/schools/${widget.customSchoolId}/finance/transactions/history',
+            query: {
+              'page': '$page',
+              'source': source,
+              if (query.trim().isNotEmpty) 'query': query.trim(),
+              if (term != null) 'academicTermId': '$term',
+              if (dates != null) 'from': dates.start.toIso8601String().split('T').first,
+              if (dates != null) 'to': dates.end.toIso8601String().split('T').first,
+            },
+          ));
+          return (
+            rows: _pageContent(data).map(_asMap).toList(),
+            total: _asInt(data['totalElements']),
+            pages: _asInt(data['totalPages']),
+          );
+        },
+        buildRow: (row) => _historyRow(row, snapshot.data ?? const []),
+      ),
+    );
+  }
+
+  Widget _historyRow(Map<String, dynamic> row, List<FeeAcademicTermOption> terms) {
+    final termId = _asInt(row['academicTermId']);
+    final term = terms.where((t) => t.id == termId).firstOrNull;
+    final type = _asText(row['transactionType']);
+    final expense = type == 'EXPENSE' ? _expenseFromMap(row) : null;
+    final date = _nullableDate(row['transactionDate']);
+    final reference = displayPublicId(_asText(row['transactionCode']));
+    final route = [_asText(row['sourcePocket']), _asText(row['destinationPocket'])]
+        .where((value) => value.isNotEmpty).join(' → ');
+    final fee = _asDouble(row['feeAmount']);
+    return Wrap(
+      spacing: 18, runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SizedBox(width: 230, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(_asText(row['description'], fallback: type.replaceAll('_', ' ')),
+              style: Theme.of(context).textTheme.titleSmall),
+          Text(reference),
+          if (date != null) Text(_date(date)),
+          Text(term?.label ?? 'Term $termId'),
+        ])),
+        SizedBox(width: 240, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(type.replaceAll('_', ' ')),
+          if (route.isNotEmpty) Text(route.replaceAll('_', ' ')),
+          if (_asText(row['vendor']).isNotEmpty) Text(_asText(row['vendor'])),
+          if (expense != null)
+            for (final item in expense.purchase.items) Text('${item.name} × ${item.quantity}'),
+          if (_asText(row['receiptNumber']).isNotEmpty) Text(_asText(row['receiptNumber'])),
+        ])),
+        SizedBox(width: 190, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(_money(_asDouble(row['actualAmount'])), style: const TextStyle(fontWeight: FontWeight.w700)),
+          if (fee > 0) Text('Fee ${_money(fee)}'),
+          Text(_asText(row['status']).replaceAll('_', ' ')),
+          Text(_asText(row['createdBy'])),
+        ])),
+        if (expense != null && expense.hasReceiptAttachment)
+          TextButton.icon(onPressed: () => _openExpenseReceipt(expense),
+            icon: const Icon(Icons.receipt_long_outlined), label: const Text('View receipt')),
+      ],
+    );
   }
 
   Widget _buildSchoolExpensesTab() {
@@ -3263,7 +3375,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   void _openFloatDetails() {
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => _ExpenseDialogShell(
+      builder: (dialogContext) => FinanceFormDialog(
         title: 'Float details',
         subtitle: 'Petty cash',
         primaryLabel: 'Close',
@@ -3514,6 +3626,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_canViewAllFinance && widget.signOffClient != null)
+          TermSignOffAction(
+            key: ValueKey((lastCount: closed, cash: _cashBalance, momo: _momoBalance)),
+            client: widget.signOffClient!,
+            schoolId: widget.customSchoolId,
+            area: SignOffArea.pettyCash,
+          ),
         _SectionCard(
           title: 'Reconciliations',
           subtitle:
@@ -3865,14 +3984,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 style: _primaryButtonStyle(),
                 child: const Text('Close variance'),
               ),
-            if (item.status == _ReconciliationStatus.confirmed &&
-                _canApproveFinance && item.serverId != null)
-              FilledButton.icon(
-                onPressed: () => _openReconciliationCloseDialog(item),
-                style: _primaryButtonStyle(),
-                icon: const Icon(Icons.lock_outline),
-                label: const Text('Close reconciliation'),
-              ),
             if (linkedFollowUp != null)
               OutlinedButton(
                 onPressed: () => _openFollowUpDetailDialog(linkedFollowUp),
@@ -3995,38 +4106,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           ],
         ),
       ],
-    );
-  }
-
-  Future<void> _openReconciliationCloseDialog(
-    _ReconciliationRecord item,
-  ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Close reconciliation?'),
-        content: Text(
-          'The cash and MoMo balances match. Close ${item.reference} and keep the count in the audit trail.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Close reconciliation'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    await _runFinanceMutation(
-      request: () => _financeApi.post(
-        '/api/schools/${widget.customSchoolId}/finance/reconciliations/${item.serverId}/close',
-        body: {},
-      ),
-      successMessage: 'Reconciliation closed.',
     );
   }
 
@@ -4657,10 +4736,196 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
+  _ReportPeriod get _currentReport => (
+    termId: _academicTermId,
+    closing: false,
+    carriedForward: false,
+    balance: _totalFloatBalance,
+    expenses: _expenses,
+    refunds: _refunds,
+    reversals: _expenseReversals,
+    requisitions: _requisitions,
+    topUps: _topUps,
+    transfers: _pocketTransfers,
+    reconciliations: _reconciliations,
+    followUps: _financialFollowUps
+        .where(
+          (item) => item.cycleId == null || item.cycleId == _settings.cycleId,
+        )
+        .toList(),
+    openingBalances: _openingBalances,
+  );
+
+  Future<_ReportPeriod> _loadPastReport(FeeAcademicTermOption term) async {
+    final query = {'academicTermId': '${term.id}'};
+    final results = await Future.wait<dynamic>([
+      _financeApi.get(
+        '/api/schools/${widget.customSchoolId}/finance/cycles/${term.id}',
+      ),
+      _loadFinancePages('transactions', query),
+      _loadFinancePages('requisitions', query),
+      _loadFinancePages('reconciliations', query),
+      _loadFinancePages('follow-ups', query),
+    ]);
+    final cycle = _asMap(results[0]);
+    if (_asInt(cycle['academicTermId']) != term.id ||
+        _asText(cycle['customSchoolId']) != widget.customSchoolId) {
+      throw const FinanceApiException(
+        'The selected term’s finance records are unavailable.',
+      );
+    }
+    final transactions = _parseExpenseTransactions(results[1]);
+    final cycleId = _asInt(cycle['id']);
+    return (
+      termId: term.id,
+      closing: term.status == 'CLOSED',
+      carriedForward: cycle['status'] == 'CARRIED_FORWARD',
+      balance:
+          _asDouble(cycle['cashBalance']) + _asDouble(cycle['momoBalance']),
+      expenses: transactions.expenses,
+      refunds: transactions.refunds,
+      reversals: transactions.reversals,
+      requisitions: _requisitionRecords(results[2]),
+      topUps: _topUpRecords(
+        _pageContent(
+          results[1],
+        ).where((item) => _asMap(item)['transactionType'] == 'TOP_UP').toList(),
+      ),
+      transfers: _transferRecords(results[1]),
+      reconciliations: _reconciliationRecords(results[3]),
+      followUps: _followUpRecords(
+        results[4],
+      ).where((item) => item.cycleId == cycleId).toList(),
+      openingBalances: transactions.openingBalances,
+    );
+  }
+
+  void _resetReportFilters() {
+    _financeReportSearch.clear();
+    _financeReportSource = 'All sources';
+    _financeReportCategory = null;
+    _financeReportStatus = 'All statuses';
+    _financeReportPage = 0;
+  }
+
   Widget _buildReportsTab() {
+    _historyTerms ??= _academicTerms();
+    return FutureBuilder<List<FeeAcademicTermOption>>(
+      future: _historyTerms,
+      builder: (context, snapshot) {
+        final terms =
+            (snapshot.data ?? const <FeeAcademicTermOption>[])
+                .where((term) => !term.isPrepared && term.id != _academicTermId)
+                .toList()
+              ..sort((a, b) => b.id.compareTo(a.id));
+        final current = snapshot.data
+            ?.where((term) => term.id == _academicTermId)
+            .firstOrNull;
+        final selected = _reportTerm ?? current;
+        final term = (
+          label: selected?.label ?? 'Current academic term',
+          dates: _termDates(selected?.startDate, selected?.endDate),
+        );
+        return _SectionCard(
+          title: 'Finance reports',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 16,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 320,
+                    child: DropdownButtonFormField<int>(
+                      key: const ValueKey('finance-report-term'),
+                      value: _reportTerm?.id ?? 0,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Academic term',
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: 0,
+                          child: Text(
+                            current == null
+                                ? 'Current academic term'
+                                : '${current.label} (Current)',
+                          ),
+                        ),
+                        for (final term in terms)
+                          DropdownMenuItem(
+                            value: term.id,
+                            child: Text(term.label),
+                          ),
+                      ],
+                      onChanged: _financeReportPdfBusy
+                          ? null
+                          : (id) {
+                              if (id == null || id == (_reportTerm?.id ?? 0)) {
+                                return;
+                              }
+                              setState(() {
+                                _reportTerm = terms
+                                    .where((term) => term.id == id)
+                                    .firstOrNull;
+                                _pastReport = _reportTerm == null
+                                    ? null
+                                    : _loadPastReport(_reportTerm!);
+                                _resetReportFilters();
+                              });
+                            },
+                    ),
+                  ),
+                  if (term.dates != null)
+                    Text(
+                      term.dates!,
+                      style: const TextStyle(color: AppColors.muted),
+                    ),
+                ],
+              ),
+              if (snapshot.hasError)
+                TextButton(
+                  onPressed: () =>
+                      setState(() => _historyTerms = _academicTerms()),
+                  child: const Text('Could not load academic terms. Retry'),
+                ),
+              const SizedBox(height: 12),
+              if (_pastReport == null)
+                _reportContent(_currentReport, term)
+              else
+                FutureBuilder<_ReportPeriod>(
+                  key: ValueKey(_reportTerm!.id),
+                  future: _pastReport,
+                  builder: (context, past) {
+                    if (past.connectionState != ConnectionState.done) {
+                      return const LinearProgressIndicator();
+                    }
+                    if (past.hasError) {
+                      return TextButton(
+                        onPressed: () => setState(
+                          () => _pastReport = _loadPastReport(_reportTerm!),
+                        ),
+                        child: const Text(
+                          'Could not load this term’s finance records. Retry',
+                        ),
+                      );
+                    }
+                    return _reportContent(past.requireData, term);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _reportContent(_ReportPeriod period, _ReportTerm term) {
     final type = _financeReportType;
     final auditPack = type == _FinanceReportType.auditPack;
-    final report = _financeReport(type);
+    final report = _financeReport(type, period);
     final visibleReport = _filterFinanceReport(
       report,
       search: _financeReportSearch.text,
@@ -4671,7 +4936,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ? [
             for (final section in _FinanceReportType.values)
               if (section != _FinanceReportType.auditPack)
-                _financeReport(section),
+                _financeReport(section, period),
           ]
         : [visibleReport];
     final headers = auditPack
@@ -4697,257 +4962,241 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         _financeReportSource != 'All sources' ||
         _financeReportStatus != 'All statuses';
 
-    return _SectionCard(
-      title: 'Finance reports',
-      subtitle: 'Current academic term',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: 300,
-                child: DropdownButtonFormField<_FinanceReportType>(
-                  key: const ValueKey('finance-report-type'),
-                  value: type,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Report type'),
-                  items: [
-                    for (final option in _FinanceReportType.values)
-                      DropdownMenuItem(
-                        value: option,
-                        child: Text(option.label),
-                      ),
-                  ],
-                  onChanged: (value) {
-                    if (value == null || value == type) return;
-                    setState(() {
-                      _financeReportType = value;
-                      _financeReportSearch.clear();
-                      _financeReportSource = 'All sources';
-                      _financeReportCategory = null;
-                      _financeReportStatus = 'All statuses';
-                      _financeReportPage = 0;
-                    });
-                  },
-                ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 300,
+              child: DropdownButtonFormField<_FinanceReportType>(
+                key: const ValueKey('finance-report-type'),
+                value: type,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Report type'),
+                items: [
+                  for (final option in _FinanceReportType.values)
+                    DropdownMenuItem(value: option, child: Text(option.label)),
+                ],
+                onChanged: (value) {
+                  if (value == null || value == type) return;
+                  setState(() {
+                    _financeReportType = value;
+                    _resetReportFilters();
+                  });
+                },
               ),
-              FilledButton.icon(
-                key: const ValueKey('finance-download-report-pdf'),
-                onPressed: _financeReportPdfBusy
-                    ? null
-                    : () => _exportFinanceReportPdf(
-                        type,
-                        sections,
-                        forPrinting: false,
-                      ),
-                icon: const Icon(Icons.picture_as_pdf_outlined),
-                label: Text(
-                  _financeReportPdfBusy
-                      ? 'Preparing PDF…'
-                      : 'Generate PDF report',
-                ),
+            ),
+            FilledButton.icon(
+              key: const ValueKey('finance-download-report-pdf'),
+              onPressed: _financeReportPdfBusy
+                  ? null
+                  : () => _exportFinanceReportPdf(
+                      type,
+                      sections,
+                      term,
+                      forPrinting: false,
+                    ),
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: Text(
+                _financeReportPdfBusy
+                    ? 'Preparing PDF…'
+                    : 'Generate PDF report',
               ),
-              OutlinedButton.icon(
-                onPressed: () => _downloadFinanceReportCsv(type, sections),
-                icon: const Icon(Icons.download_outlined),
-                label: const Text('Download CSV'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _financeReportPdfBusy
-                    ? null
-                    : () => _exportFinanceReportPdf(
-                        type,
-                        sections,
-                        forPrinting: true,
-                      ),
-                icon: const Icon(Icons.print_outlined),
-                label: const Text('Print report'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 12,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (auditPack)
-                Text('${sections.length} reports included')
-              else if (!filtering || type == _FinanceReportType.items)
-                Text(
-                  '${visibleReport.totalLabel} · ${_money(visibleReport.totalValue)}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
+            ),
+            OutlinedButton.icon(
+              onPressed: () =>
+                  _downloadFinanceReportCsv(type, sections, term),
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Download CSV'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _financeReportPdfBusy
+                  ? null
+                  : () => _exportFinanceReportPdf(
+                      type,
+                      sections,
+                      term,
+                      forPrinting: true,
+                    ),
+              icon: const Icon(Icons.print_outlined),
+              label: const Text('Print report'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 12,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (auditPack)
+              Text('${sections.length} reports included')
+            else if (!filtering || type == _FinanceReportType.items)
               Text(
-                report.description,
-                style: const TextStyle(color: AppColors.muted),
+                '${visibleReport.totalLabel} · ${_money(visibleReport.totalValue)}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-              if (type == _FinanceReportType.corrections)
-                TextButton(
-                  onPressed: _openRefundRegister,
-                  child: const Text('Open refund register'),
+            Text(
+              report.description,
+              style: const TextStyle(color: AppColors.muted),
+            ),
+            if (type == _FinanceReportType.corrections && _reportTerm == null)
+              TextButton(
+                onPressed: _openRefundRegister,
+                child: const Text('Open refund register'),
+              ),
+          ],
+        ),
+        if (!auditPack) ...[
+          const SizedBox(height: 12),
+          KeyedSubtree(
+            key: ValueKey(type),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                SizedBox(
+                  width: 300,
+                  child: TextField(
+                    key: const ValueKey('finance-report-search'),
+                    controller: _financeReportSearch,
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search_rounded),
+                      labelText: 'Filter report',
+                    ),
+                    onChanged: (_) => setState(() {
+                      _financeReportPage = 0;
+                    }),
+                  ),
                 ),
-            ],
-          ),
-          if (!auditPack) ...[
-            const SizedBox(height: 12),
-            KeyedSubtree(
-              key: ValueKey(type),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
+                if (type == _FinanceReportType.items)
                   SizedBox(
-                    width: 300,
-                    child: TextField(
-                      key: const ValueKey('finance-report-search'),
-                      controller: _financeReportSearch,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.search_rounded),
-                        labelText: 'Filter report',
-                      ),
-                      onChanged: (_) => setState(() {
+                    width: 230,
+                    child: DropdownButtonFormField<String>(
+                      key: const ValueKey('finance-report-category'),
+                      value: _financeReportCategory ?? '',
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Category'),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('All categories'),
+                        ),
+                        for (final category in {
+                          ..._purchaseCategories,
+                          for (final row in report.rows) row[3],
+                          if (_financeReportCategory != null)
+                            _financeReportCategory!,
+                        })
+                          DropdownMenuItem(
+                            value: category,
+                            child: Text(category),
+                          ),
+                      ],
+                      onChanged: (value) => setState(() {
+                        _financeReportCategory = _nullableText(value);
                         _financeReportPage = 0;
                       }),
                     ),
                   ),
-                  if (type == _FinanceReportType.items)
-                    SizedBox(
-                      width: 230,
-                      child: DropdownButtonFormField<String>(
-                        key: const ValueKey('finance-report-category'),
-                        value: _financeReportCategory ?? '',
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Category',
-                        ),
-                        items: [
-                          const DropdownMenuItem(
-                            value: '',
-                            child: Text('All categories'),
-                          ),
-                          for (final category in {
-                            ..._purchaseCategories,
-                            for (final row in report.rows) row[3],
-                            if (_financeReportCategory != null)
-                              _financeReportCategory!,
-                          })
-                            DropdownMenuItem(
-                              value: category,
-                              child: Text(category),
-                            ),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _financeReportCategory = _nullableText(value);
-                          _financeReportPage = 0;
-                        }),
+                if (type == _FinanceReportType.expenses) ...[
+                  SizedBox(
+                    width: 180,
+                    child: DropdownButtonFormField<String>(
+                      value: _financeReportSource,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Funding source',
                       ),
+                      items: [
+                        for (final source in [
+                          'All sources',
+                          'School funds',
+                          'Petty cash',
+                        ])
+                          DropdownMenuItem(value: source, child: Text(source)),
+                      ],
+                      onChanged: (value) => setState(() {
+                        _financeReportSource = value ?? 'All sources';
+                        _financeReportPage = 0;
+                      }),
                     ),
-                  if (type == _FinanceReportType.expenses) ...[
-                    SizedBox(
-                      width: 180,
-                      child: DropdownButtonFormField<String>(
-                        value: _financeReportSource,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Funding source',
-                        ),
-                        items: [
-                          for (final source in [
-                            'All sources',
-                            'School funds',
-                            'Petty cash',
-                          ])
-                            DropdownMenuItem(
-                              value: source,
-                              child: Text(source),
-                            ),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _financeReportSource = value ?? 'All sources';
-                          _financeReportPage = 0;
-                        }),
-                      ),
+                  ),
+                  SizedBox(
+                    width: 210,
+                    child: DropdownButtonFormField<String>(
+                      value: _financeReportStatus,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Status'),
+                      items: [
+                        for (final status in [
+                          'All statuses',
+                          ...period.expenses
+                              .map((item) => item.status.label)
+                              .toSet(),
+                        ])
+                          DropdownMenuItem(value: status, child: Text(status)),
+                      ],
+                      onChanged: (value) => setState(() {
+                        _financeReportStatus = value ?? 'All statuses';
+                        _financeReportPage = 0;
+                      }),
                     ),
-                    SizedBox(
-                      width: 210,
-                      child: DropdownButtonFormField<String>(
-                        value: _financeReportStatus,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: [
-                          for (final status in [
-                            'All statuses',
-                            ..._expenses
-                                .map((item) => item.status.label)
-                                .toSet(),
-                          ])
-                            DropdownMenuItem(
-                              value: status,
-                              child: Text(status),
-                            ),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _financeReportStatus = value ?? 'All statuses';
-                          _financeReportPage = 0;
-                        }),
-                      ),
-                    ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             ),
-          ],
-          const SizedBox(height: 16),
-          if (preview.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              child: Text(
-                filtering
-                    ? 'No records match the current report filters.'
-                    : 'No records for this academic term.',
-                style: const TextStyle(color: AppColors.muted),
-              ),
-            )
-          else ...[
-            _FinanceReportTable(
-              key: ValueKey('finance-report-table-$type'),
-              headers: headers,
-              rows: preview,
+          ),
+        ],
+        const SizedBox(height: 16),
+        if (preview.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Text(
+              filtering
+                  ? 'No records match the current report filters.'
+                  : 'No records for this academic term.',
+              style: const TextStyle(color: AppColors.muted),
             ),
-            if (!auditPack) ...[
-              const SizedBox(height: 12),
-              _LedgerPagination(
-                keyPrefix: 'finance-report',
-                page: page,
-                totalItems: rows.length,
-                pageSize: pageSize,
-                onPrevious: page == 0
-                    ? null
-                    : () => setState(() => _financeReportPage = page - 1),
-                onNext: page == lastPage
-                    ? null
-                    : () => setState(() => _financeReportPage = page + 1),
-              ),
-            ],
+          )
+        else ...[
+          _FinanceReportTable(
+            key: ValueKey('finance-report-table-$type'),
+            headers: headers,
+            rows: preview,
+          ),
+          if (!auditPack) ...[
+            const SizedBox(height: 12),
+            _LedgerPagination(
+              keyPrefix: 'finance-report',
+              page: page,
+              totalItems: rows.length,
+              pageSize: pageSize,
+              onPrevious: page == 0
+                  ? null
+                  : () => setState(() => _financeReportPage = page - 1),
+              onNext: page == lastPage
+                  ? null
+                  : () => setState(() => _financeReportPage = page + 1),
+            ),
           ],
         ],
-      ),
+      ],
     );
   }
 
-  _FinanceReportData _expenseRegisterReport() {
-    final records = [..._expenses]
+  _FinanceReportData _expenseRegisterReport(_ReportPeriod period) {
+    final records = [...period.expenses]
       ..sort((a, b) => b.transactionDate.compareTo(a.transactionDate));
     return _FinanceReportData(
       type: _FinanceReportType.expenses,
       title: 'Expense register',
       description:
-          'All School funds and petty-cash expenses in the current academic term.',
+          'School funds and petty-cash expenses for the selected term.',
       headers: const [
         'Date',
         'Expense ID',
@@ -4986,7 +5235,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               _reportMoney(item.refundedAmount),
               _reportMoney(item.accountingAmount),
               item.status.label,
-              _requisitionReference(item.requisitionId) ?? 'Not linked',
+              _requisitionReference(item.requisitionId, period.requisitions) ??
+                  'Not linked',
               item.purchase.receipts.isNotEmpty
                   ? item.purchase.receipts
                         .map((line) => line.receiptLabel)
@@ -5000,9 +5250,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  _FinanceReportData _purchaseItemsReport() {
+  _FinanceReportData _purchaseItemsReport(_ReportPeriod period) {
     final records =
-        _expenses
+        period.expenses
             .where((expense) => expense.status != _ExpenseStatus.reversed)
             .toList()
           ..sort((a, b) => b.transactionDate.compareTo(a.transactionDate));
@@ -5046,9 +5296,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  _FinanceReportData _pettyCashLedgerReport() {
+  _FinanceReportData _pettyCashLedgerReport(_ReportPeriod period) {
     final lines = <_FinanceReportLine>[];
-    for (final item in _topUps.where(
+    for (final item in period.openingBalances) {
+      final date = _asDate(item['transactionDate']);
+      lines.add(
+        _FinanceReportLine(
+          date: date,
+          cells: [
+            _date(date),
+            displayPublicId(_asText(item['transactionCode'])),
+            'Opening balance',
+            'Cash ${_reportMoney(_asDouble(item['cashAmount']))} / MoMo ${_reportMoney(_asDouble(item['momoAmount']))}',
+            _reportMoney(_asDouble(item['actualAmount'])),
+            _reportMoney(0),
+            _reportMoney(0),
+            'Brought forward',
+          ],
+        ),
+      );
+    }
+    for (final item in period.topUps.where(
       (item) =>
           item.status == _TopUpStatus.confirmed ||
           item.status == _TopUpStatus.confirmedWithDiscrepancy,
@@ -5061,7 +5329,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           date: item.confirmedAt ?? item.decisionDate,
           cells: [
             _date(item.confirmedAt ?? item.decisionDate),
-            item.requestId,
+            displayPublicId(item.requestId),
             'Confirmed top-up',
             'Cash ${_reportMoney(item.cashAmount ?? 0)} / MoMo ${_reportMoney(item.momoAmount ?? 0)}',
             _reportMoney(amount),
@@ -5072,13 +5340,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _pocketTransfers) {
+    for (final item in period.transfers) {
       lines.add(
         _FinanceReportLine(
           date: item.date,
           cells: [
             _date(item.date),
-            item.id,
+            displayPublicId(item.id),
             'Pocket transfer',
             '${item.fromPocket} to ${item.toPocket}',
             _reportMoney(item.amount),
@@ -5089,7 +5357,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _expenses.where(
+    for (final item in period.expenses.where(
       (item) => item.source == _ExpenseSource.pettyCash,
     )) {
       lines.add(
@@ -5097,7 +5365,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           date: item.transactionDate,
           cells: [
             _date(item.transactionDate),
-            item.expenseId,
+            displayPublicId(item.expenseId),
             'Expense',
             item.channel.label,
             _reportMoney(0),
@@ -5108,11 +5376,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final reversal in _expenseReversals.where(
-      (item) => item.status == _ExpenseReversalStatus.approved,
+    for (final reversal in period.reversals.where(
+      (item) =>
+          item.status == _ExpenseReversalStatus.approved &&
+          (item.academicTermId == null || item.academicTermId == period.termId),
     )) {
       _ExpenseRecord? original;
-      for (final expense in _expenses) {
+      for (final expense in period.expenses) {
         if (expense.serverId == reversal.parentTransactionId) {
           original = expense;
           break;
@@ -5125,7 +5395,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           date: date,
           cells: [
             _date(date),
-            reversal.reference,
+            displayPublicId(reversal.reference),
             'Expense reversal',
             original!.channel.label,
             _reportMoney(reversal.amount),
@@ -5136,15 +5406,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _reconciliations) {
+    for (final item in period.reconciliations) {
       lines.add(
         _FinanceReportLine(
           date: item.reviewedAt ?? item.confirmedAt ?? item.requestedAt,
           cells: [
             _date(item.reviewedAt ?? item.confirmedAt ?? item.requestedAt),
-            item.reference,
+            displayPublicId(item.reference),
             'Reconciliation',
-            'Cash and MoMo count',
+            item.confirmedAt == null
+                ? 'Cash and MoMo count'
+                : 'Cash ${_reportMoney(item.actualCash ?? 0)} / MoMo ${_reportMoney(item.actualMomo ?? 0)}',
             item.totalVariance > 0
                 ? _reportMoney(item.totalVariance)
                 : _reportMoney(0),
@@ -5152,7 +5424,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ? _reportMoney(item.totalVariance.abs())
                 : _reportMoney(0),
             _reportMoney(0),
-            item.status.label,
+            item.statusLabel,
           ],
         ),
       );
@@ -5174,14 +5446,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         'Status',
       ],
       rows: lines.map((line) => line.cells).toList(),
-      totalLabel: 'Current pocket balance',
-      totalValue: _totalFloatBalance,
+      totalLabel: period.carriedForward
+          ? 'Closing balance (carried forward)'
+          : period.closing
+          ? 'Closing balance'
+          : 'Current pocket balance',
+      totalValue: period.balance,
     );
   }
 
-  _FinanceReportData _controlsReport() {
+  _FinanceReportData _controlsReport(_ReportPeriod period) {
     final lines = <_FinanceReportLine>[];
-    for (final item in _requisitions) {
+    for (final item in period.requisitions) {
       if (item.status == _RequisitionStatus.draft) continue;
       lines.add(
         _FinanceReportLine(
@@ -5199,7 +5475,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _topUps) {
+    for (final item in period.topUps) {
       lines.add(
         _FinanceReportLine(
           date: item.decisionDate,
@@ -5218,7 +5494,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _expenses.where(
+    for (final item in period.expenses.where(
       (item) =>
           item.isEmergency ||
           item.varianceStatus != _VarianceStatus.none ||
@@ -5263,7 +5539,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _financialFollowUps) {
+    for (final item in period.followUps) {
       lines.add(
         _FinanceReportLine(
           date: item.createdAt,
@@ -5298,18 +5574,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       ],
       rows: lines.map((line) => line.cells).toList(),
       totalLabel: 'Open exception value',
-      totalValue: _financialFollowUps
+      totalValue: period.followUps
           .where((item) => !item.isClosed)
           .fold<double>(0, (total, item) => total + item.amount),
     );
   }
 
-  _FinanceReportData _correctionsReport() {
+  _FinanceReportData _correctionsReport(_ReportPeriod period) {
     final lines = <_FinanceReportLine>[];
-    final termRefunds = _refunds.where(
+    final termRefunds = period.refunds.where(
       (refund) =>
           refund.academicTermId == null ||
-          refund.academicTermId == _academicTermId,
+          refund.academicTermId == period.termId,
     );
     for (final item in termRefunds) {
       lines.add(
@@ -5329,10 +5605,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         ),
       );
     }
-    for (final item in _expenseReversals.where(
+    for (final item in period.reversals.where(
       (reversal) =>
           reversal.academicTermId == null ||
-          reversal.academicTermId == _academicTermId,
+          reversal.academicTermId == period.termId,
     )) {
       lines.add(
         _FinanceReportLine(
@@ -5341,7 +5617,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             _date(item.decidedAt ?? item.requestedAt),
             item.reference,
             'Expense reversal',
-            _expenseReferenceForServerId(item.parentTransactionId),
+            _expenseReferenceForServerId(
+              item.parentTransactionId,
+              period.expenses,
+            ),
             _reportMoney(item.amount),
             item.status.label,
             item.approver,
@@ -5377,19 +5656,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  String _expenseReferenceForServerId(int serverId) {
-    for (final item in _expenses) {
+  String _expenseReferenceForServerId(
+    int serverId,
+    List<_ExpenseRecord> expenses,
+  ) {
+    for (final item in expenses) {
       if (item.serverId == serverId) return item.expenseId;
     }
     return 'Expense #$serverId';
   }
 
-  _FinanceReportData _financeReport(_FinanceReportType type) => switch (type) {
-    _FinanceReportType.expenses => _expenseRegisterReport(),
-    _FinanceReportType.items => _purchaseItemsReport(),
-    _FinanceReportType.pettyCash => _pettyCashLedgerReport(),
-    _FinanceReportType.controls => _controlsReport(),
-    _FinanceReportType.corrections => _correctionsReport(),
+  _FinanceReportData _financeReport(
+    _FinanceReportType type,
+    _ReportPeriod period,
+  ) => switch (type) {
+    _FinanceReportType.expenses => _expenseRegisterReport(period),
+    _FinanceReportType.items => _purchaseItemsReport(period),
+    _FinanceReportType.pettyCash => _pettyCashLedgerReport(period),
+    _FinanceReportType.controls => _controlsReport(period),
+    _FinanceReportType.corrections => _correctionsReport(period),
     _FinanceReportType.auditPack => _FinanceReportData.auditPack(),
   };
 
@@ -5403,7 +5688,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final query = search.trim().toLowerCase();
     final rows = report.rows.where((row) {
       if (query.isNotEmpty &&
-          !row.any((cell) => cell.toLowerCase().contains(query))) {
+          !row.any((cell) => publicIdMatches(cell, query))) {
         return false;
       }
       if (report.type == _FinanceReportType.items &&
@@ -5423,9 +5708,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Future<void> _downloadFinanceReportCsv(
     _FinanceReportType type,
     List<_FinanceReportData> reports,
+    _ReportTerm term,
   ) async {
     final fileName = _financeReportFileName(type, 'csv');
-    final contents = reports.map(_financeReportCsv).join('\r\n\r\n');
+    final contents = reports
+        .map((report) => _financeReportCsv(report, term))
+        .join('\r\n\r\n');
     try {
       final exporter = widget.financeCsvDownloader;
       final downloaded = exporter != null || kIsWeb
@@ -5445,7 +5733,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   Future<void> _exportFinanceReportPdf(
     _FinanceReportType type,
-    List<_FinanceReportData> reports, {
+    List<_FinanceReportData> reports,
+    _ReportTerm term, {
     required bool forPrinting,
   }) async {
     if (_financeReportPdfBusy) return;
@@ -5456,7 +5745,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             ? 'Finance audit pack'
             : type.label,
         schoolId: widget.customSchoolId,
-        termLabel: 'Academic term ${_academicTermId ?? 'not set'}',
+        termLabel: term.label,
+        termDates: term.dates,
         generatedBy: (widget.recordedBy ?? '').trim().isEmpty
             ? 'Signed-in finance user'
             : widget.recordedBy!.trim(),
@@ -5465,6 +5755,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           for (final item in reports)
             FinanceAuditSection(
               title: item.title,
+              total: '${item.totalLabel} · ${_reportMoney(item.totalValue)}',
               headers: item.headers,
               rows: _financeReportDisplayRows(item),
             ),
@@ -5507,11 +5798,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         null;
   }
 
-  String _financeReportCsv(_FinanceReportData report) {
+  String _financeReportCsv(_FinanceReportData report, _ReportTerm term) {
     final metadata = [
       ['Report', report.title],
       ['School', widget.customSchoolId],
-      ['Academic term', '${_academicTermId ?? 'Not set'}'],
+      ['Academic term', term.label],
+      if (term.dates != null) ['Term dates', term.dates!],
+      [report.totalLabel, _reportMoney(report.totalValue)],
       ['Generated by', widget.recordedBy ?? 'Signed-in finance user'],
       ['Generated at', DateTime.now().toIso8601String()],
       <String>[],
@@ -5552,7 +5845,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final now = DateTime.now();
     String two(int value) => value.toString().padLeft(2, '0');
     final date = '${now.year}${two(now.month)}${two(now.day)}';
-    return '${type.fileStem}-${widget.customSchoolId}-$date.$extension';
+    final term = _reportTerm == null ? '' : 'term-${_reportTerm!.id}-';
+    return '${type.fileStem}-${widget.customSchoolId}-$term$date.$extension';
   }
 
   String _reportMoney(double value) => 'GHS ${value.toStringAsFixed(2)}';
@@ -5841,9 +6135,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  String? _requisitionReference(String? value) {
+  String? _requisitionReference(String? value, [List<_RequisitionRecord>? records]) {
     if (value == null) return null;
-    for (final requisition in _requisitions) {
+    for (final requisition in records ?? _requisitions) {
       if (requisition.id == value ||
           requisition.serverId?.toString() == value) {
         return requisition.id;
@@ -5931,7 +6225,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final decision = await showDialog<String>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => _ExpenseDialogShell(
+        builder: (dialogContext, setDialogState) => FinanceFormDialog(
           title: item.requestId,
           subtitle: 'Review this petty cash top-up before approval.',
           width: 600,
@@ -6486,7 +6780,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               return null;
             }
 
-            return _ExpenseDialogShell(
+            return FinanceFormDialog(
               purchaseStyle: true,
               showSecondaryAction: MediaQuery.sizeOf(context).width >= 490,
               title: 'Record actual spend',
@@ -6513,7 +6807,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     : 0.0;
                 final confirmed = await showDialog<bool>(
                   context: context,
-                  builder: (confirmationContext) => _ExpenseDialogShell(
+                  builder: (confirmationContext) => FinanceFormDialog(
                     title: 'Confirm actual spend',
                     subtitle:
                         'Affirm the final amount before the expense is recorded.',
@@ -7260,7 +7554,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) leave();
             },
-            child: _ExpenseDialogShell(
+            child: FinanceFormDialog(
               onDismiss: leave,
               purchaseStyle: true,
               title: existing == null ? 'New requisition' : 'Edit requisition',
@@ -7714,7 +8008,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           _ => (null, null),
         };
         final editFirst = canEdit && (continueDraft || onPrimary == null);
-        return _ExpenseDialogShell(
+        return FinanceFormDialog(
           title: requisition.title,
           subtitle: [
             requisition.id,
@@ -8170,7 +8464,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final received = _exactMoneyInput(entered);
           final matches = received == due;
           final discrepancy = confirming && received != null && !matches;
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: action.label,
             subtitle: '${item.id} · ${item.title}',
             primaryLabel: !confirming
@@ -8371,7 +8665,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               : action.label;
           return PopScope(
             canPop: !saving,
-            child: _ExpenseDialogShell(
+            child: FinanceFormDialog(
               title: approving && !recordingRelease
                   ? 'Review requisition'
                   : action.label,
@@ -8767,7 +9061,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     var approvalNote = '';
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => _ExpenseDialogShell(
+      builder: (dialogContext) => FinanceFormDialog(
         title: 'Confirm requisition approval',
         subtitle: '${item.title} · ${item.id}',
         primaryLabel: 'Confirm approval',
@@ -9413,7 +9707,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final splitMismatch =
               total != null && (total - approvedAmount).abs() > .009;
 
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: correction
                 ? 'Record corrected disbursement'
                 : 'Record disbursement',
@@ -9681,7 +9975,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             );
           }
 
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: 'Confirm amount received',
             subtitle:
                 'Enter what you received in Cash and MoMo. Enter zero for any method you did not receive.',
@@ -9856,7 +10150,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   void _openTransferDetailDialog(_PocketTransfer item) {
     showDialog<void>(
       context: context,
-      builder: (context) => _ExpenseDialogShell(
+      builder: (context) => FinanceFormDialog(
         title: 'Pocket transfer ${item.id}',
         subtitle: 'This movement is separate from expenses and income.',
         primaryLabel: 'Close',
@@ -9907,7 +10201,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final fromPocket = momoToCash ? 'MoMo' : 'Cash';
           final toPocket = momoToCash ? 'Cash' : 'MoMo';
           final totalAfter = _totalFloatBalance - charge;
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: 'Pocket transfer',
             subtitle:
                 'Move money between float pockets without recording income.',
@@ -9933,7 +10227,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   : _momoBalance + moved;
               final confirmed = await showDialog<bool>(
                 context: context,
-                builder: (confirmationContext) => _ExpenseDialogShell(
+                builder: (confirmationContext) => FinanceFormDialog(
                   title: 'Confirm pocket transfer',
                   subtitle: 'Confirm the movement before it is recorded.',
                   primaryLabel: 'Confirm transfer',
@@ -10186,7 +10480,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Record refund received',
           subtitle: '${item.expenseId} · ${item.description}',
           primaryLabel: saving ? 'Recording…' : 'Record refund',
@@ -10409,7 +10703,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Request expense reversal',
           subtitle: item.description,
           primaryLabel: saving ? 'Sending…' : 'Send for approval',
@@ -10831,7 +11125,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
     await showDialog<void>(
       context: context,
-      builder: (context) => _ExpenseDialogShell(
+      builder: (context) => FinanceFormDialog(
         title: item.description,
         subtitle: item.expenseId,
         primaryLabel: 'Close',
@@ -11260,7 +11554,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Request reconciliation',
           subtitle:
               'Choose a custodian to count cash and MoMo. You will confirm the count together.',
@@ -11401,7 +11695,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Confirm count with ${item.assignedTo}',
           subtitle: item.reference,
           primaryLabel: 'Confirm together',
@@ -11437,10 +11731,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               Text(
                 'I confirm that I verified these amounts with ${item.assignedTo}.',
               ),
-              if (!matches) ...[
-                const SizedBox(height: 8),
-                const Text('The variance will remain open for resolution.'),
-              ],
+              const SizedBox(height: 8),
+              Text(
+                matches
+                    ? 'Both balances match. Confirming completes this reconciliation.'
+                    : 'The variance will remain open for resolution.',
+              ),
             ],
           ),
         ),
@@ -11525,7 +11821,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final matches = cashDifference == 0 && momoDifference == 0;
           final variance = (cashDifference + momoDifference) / 100;
           final offsetting = !matches && variance == 0;
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: 'Confirm reconciliation',
             subtitle:
                 '${item.reference} · ${item.requestedBy} will confirm your count.',
@@ -11676,7 +11972,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Close reconciliation variance',
           subtitle:
               '${item.reference} has a ${item.totalVariance > 0 ? 'surplus' : 'shortfall'} of ${_money(item.totalVariance.abs())}.',
@@ -11857,7 +12153,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final selectedExpense = await showDialog<_ExpenseRecord>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: item.type.label,
           subtitle: '${item.reference} · ${item.status.label}',
           actionsAtTop: true,
@@ -12059,7 +12355,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           final momo = _strictAmount(momoReturned.text) ?? 0;
           final total = cash + momo;
           final difference = item.amount - total;
-          return _ExpenseDialogShell(
+          return FinanceFormDialog(
             title: 'Close ${item.reference}',
             subtitle: isFloatOverage
                 ? 'Record the excess moved back to school funds.'
@@ -12267,7 +12563,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     final formKey = GlobalKey<FormState>();
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => _ExpenseDialogShell(
+      builder: (dialogContext) => FinanceFormDialog(
         title: 'Review emergency expense',
         subtitle: '${item.expenseId} · approval after payment',
         primaryLabel: 'Affirm and ratify',
@@ -12415,7 +12711,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => _ExpenseDialogShell(
+        builder: (context, setDialogState) => FinanceFormDialog(
           title: 'Review variance',
           subtitle:
               'Approved ${_money(approved)} · actual ${_money(item.amount)} · ${item.varianceLabel}',
@@ -14168,7 +14464,7 @@ class _FinanceReportTable extends StatelessWidget {
             return InkWell(
               onTap: () => showDialog<void>(
                 context: context,
-                builder: (dialogContext) => _ExpenseDialogShell(
+                builder: (dialogContext) => FinanceFormDialog(
                   title: heading,
                   subtitle: record,
                   primaryLabel: 'Close',
@@ -14262,193 +14558,6 @@ class _InlineNotice extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ExpenseDialogShell extends StatelessWidget {
-  const _ExpenseDialogShell({
-    required this.title,
-    required this.subtitle,
-    required this.child,
-    required this.primaryLabel,
-    required this.onPrimary,
-    this.width = 560,
-    this.primaryKey,
-    this.secondaryLabel = 'Cancel',
-    this.onDismiss,
-    this.showSecondaryAction = true,
-    this.persistentActions = const [],
-    this.actionsAtTop = false,
-    this.purchaseStyle = false,
-  });
-
-  final bool purchaseStyle;
-  final String title;
-  final String subtitle;
-  final Widget child;
-  final String? primaryLabel;
-  final Key? primaryKey;
-  final VoidCallback? onPrimary;
-  final String secondaryLabel;
-  final VoidCallback? onDismiss;
-  final bool showSecondaryAction;
-  final List<Widget> persistentActions;
-  final bool actionsAtTop;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final primaryButton = primaryLabel == null
-        ? null
-        : FilledButton(
-            key: primaryKey,
-            onPressed: onPrimary,
-            style: FilledButton.styleFrom(
-              backgroundColor: purchaseStyle
-                  ? const Color(0xFF16776A)
-                  : AppColors.green,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(purchaseStyle ? 24 : 12),
-              ),
-            ),
-            child: Text(primaryLabel!),
-          );
-    final hasActions =
-        primaryButton != null ||
-        showSecondaryAction ||
-        persistentActions.isNotEmpty;
-    final actions = Container(
-      color: purchaseStyle ? Colors.white : null,
-      padding: purchaseStyle
-          ? const EdgeInsets.all(14)
-          : const EdgeInsets.fromLTRB(24, 14, 24, 16),
-      child: Wrap(
-        alignment: purchaseStyle
-            ? WrapAlignment.spaceBetween
-            : actionsAtTop
-            ? WrapAlignment.start
-            : WrapAlignment.end,
-        spacing: 10,
-        runSpacing: 10,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          if (actionsAtTop && primaryButton != null) primaryButton,
-          ...persistentActions,
-          if (showSecondaryAction)
-            OutlinedButton(
-              onPressed: onDismiss ?? () => Navigator.pop(context),
-              child: Text(secondaryLabel),
-            ),
-          if (!actionsAtTop && primaryButton != null) primaryButton,
-        ],
-      ),
-    );
-    final mobile = purchaseStyle && MediaQuery.sizeOf(context).width < 600;
-    final theme = Theme.of(context);
-    final content = purchaseStyle
-        ? Theme(
-            data: theme.copyWith(
-              inputDecorationTheme: theme.inputDecorationTheme.copyWith(
-                fillColor: Colors.white,
-                filled: true,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-                hintStyle: const TextStyle(
-                  color: Color(0xFF62716E),
-                  fontSize: 14,
-                ),
-              ),
-            ),
-            child: child,
-          )
-        : child;
-    return Dialog(
-      clipBehavior: purchaseStyle ? Clip.antiAlias : Clip.none,
-      backgroundColor: purchaseStyle ? const Color(0xFFF4F7F6) : null,
-      insetPadding: mobile
-          ? EdgeInsets.zero
-          : const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(mobile ? 0 : 18),
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: width,
-          maxHeight: mobile ? double.infinity : 760,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              color: purchaseStyle ? Colors.white : null,
-              padding: purchaseStyle
-                  ? const EdgeInsets.fromLTRB(16, 12, 8, 12)
-                  : const EdgeInsets.fromLTRB(24, 20, 14, 16),
-              child: Row(
-                crossAxisAlignment: purchaseStyle
-                    ? CrossAxisAlignment.center
-                    : CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          style: TextStyle(
-                            color: AppColors.text,
-                            fontSize: 20,
-                            fontWeight: purchaseStyle
-                                ? FontWeight.w600
-                                : FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          subtitle,
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: purchaseStyle ? 13 : null,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: onDismiss ?? () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            if (actionsAtTop && hasActions) ...[
-              actions,
-              const Divider(height: 1),
-            ],
-            Flexible(
-              child: SingleChildScrollView(
-                padding: purchaseStyle
-                    ? const EdgeInsets.all(16)
-                    : const EdgeInsets.fromLTRB(24, 18, 24, 18),
-                child: content,
-              ),
-            ),
-            if (!actionsAtTop && hasActions) ...[
-              const Divider(height: 1),
-              actions,
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -15323,6 +15432,7 @@ class _ReconciliationRecord {
 class _FinancialFollowUp {
   _FinancialFollowUp({
     this.serverId,
+    this.cycleId,
     required this.reference,
     required this.type,
     required this.relatedReference,
@@ -15338,6 +15448,7 @@ class _FinancialFollowUp {
   });
 
   final int? serverId;
+  final int? cycleId;
   final String reference;
   final _FollowUpType type;
   final String relatedReference;
@@ -15370,6 +15481,24 @@ class _FollowUpNote {
   final String text;
 }
 
+typedef _ReportTerm = ({String label, String? dates});
+
+typedef _ReportPeriod = ({
+  int? termId,
+  bool closing,
+  bool carriedForward,
+  double balance,
+  List<_ExpenseRecord> expenses,
+  List<_RefundRecord> refunds,
+  List<_ExpenseReversal> reversals,
+  List<_RequisitionRecord> requisitions,
+  List<_TopUpRequest> topUps,
+  List<_PocketTransfer> transfers,
+  List<_ReconciliationRecord> reconciliations,
+  List<_FinancialFollowUp> followUps,
+  List<Map<String, dynamic>> openingBalances,
+});
+
 class _FinanceReportData {
   const _FinanceReportData({
     required this.type,
@@ -15385,7 +15514,7 @@ class _FinanceReportData {
   factory _FinanceReportData.auditPack() => const _FinanceReportData(
     type: _FinanceReportType.auditPack,
     title: 'Finance audit pack',
-    description: 'Consolidated current-term finance reports.',
+    description: 'Consolidated finance reports for the selected term.',
     headers: [],
     rows: [],
     totalLabel: 'Reports included',
@@ -15447,7 +15576,8 @@ enum _ExpenseTab {
   followUps('Financial follow-ups'),
   approvals('Approvals'),
   shopRefunds('Shop refunds'),
-  reports('Reports');
+  reports('Reports'),
+  history('Transaction history');
 
   const _ExpenseTab(this.label);
   final String label;
@@ -15729,23 +15859,33 @@ String _amountInput(double value) {
       : value.toStringAsFixed(2);
 }
 
-String _date(DateTime date) {
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  return '${date.day} ${months[date.month - 1]} ${date.year}';
+String? _termDates(DateTime? start, DateTime? end) {
+  if (start == null || end == null || end.isBefore(start)) return null;
+  if (start.year != end.year) return '${_date(start)} – ${_date(end)}';
+  if (start.month != end.month) {
+    return '${start.day} ${_months[start.month - 1]} – ${_date(end)}';
+  }
+  if (start.day == end.day) return _date(start);
+  return '${start.day}–${_date(end)}';
 }
+
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+String _date(DateTime date) =>
+    '${date.day} ${_months[date.month - 1]} ${date.year}';
 
 String _dateTime(DateTime date, {bool includeSeconds = false}) {
   final hour = date.hour == 0

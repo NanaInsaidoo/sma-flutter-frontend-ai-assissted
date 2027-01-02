@@ -156,6 +156,8 @@ class FeeAcademicTermOption {
     required this.academicYear,
     required this.status,
     required this.isCurrent,
+    this.startDate,
+    this.endDate,
   });
 
   final int id;
@@ -163,6 +165,8 @@ class FeeAcademicTermOption {
   final String academicYear;
   final String status;
   final bool isCurrent;
+  final DateTime? startDate;
+  final DateTime? endDate;
 
   String get label => [
     if (termName.trim().isNotEmpty) termName.trim(),
@@ -189,6 +193,8 @@ class FeeAcademicTermOption {
           .trim()
           .toUpperCase(),
       isCurrent: json['isCurrentTerm'] == true,
+      startDate: _dateValue(json['startDate']),
+      endDate: _dateValue(json['endDate']),
     );
   }
 }
@@ -464,6 +470,8 @@ class FeeManagementOverview {
     required this.totalCollected,
     required this.outstanding,
     required this.arrearsPriorTerms,
+    this.formerOutstanding = 0,
+    this.broughtForward = 0,
     required this.totalStudents,
     required this.unpaidOrPartialStudents,
     required this.arrearsStudentCount,
@@ -479,6 +487,8 @@ class FeeManagementOverview {
   final double totalCollected;
   final double outstanding;
   final double arrearsPriorTerms;
+  final double formerOutstanding;
+  final double broughtForward;
   final int totalStudents;
   final int unpaidOrPartialStudents;
   final int arrearsStudentCount;
@@ -495,6 +505,8 @@ class FeeManagementOverview {
       totalCollected: _doubleValue(json['totalCollected']),
       outstanding: _doubleValue(json['outstanding']),
       arrearsPriorTerms: _doubleValue(json['arrearsPriorTerms']),
+      formerOutstanding: _doubleValue(json['formerOutstanding']),
+      broughtForward: _doubleValue(json['broughtForward']),
       totalStudents: _intValue(json['totalStudents']),
       unpaidOrPartialStudents: _intValue(json['unpaidOrPartialStudents']),
       arrearsStudentCount: _intValue(json['arrearsStudentCount']),
@@ -1722,6 +1734,7 @@ class PaymentReversal {
     required this.id,
     required this.paymentId,
     required this.paymentReference,
+    this.receiptNumber = '',
     required this.customStudentId,
     required this.studentName,
     required this.termId,
@@ -1742,6 +1755,7 @@ class PaymentReversal {
   final int id;
   final int paymentId;
   final String paymentReference;
+  final String receiptNumber;
   final String customStudentId;
   final String studentName;
   final int termId;
@@ -1765,6 +1779,7 @@ class PaymentReversal {
         id: _intValue(json['id']),
         paymentId: _intValue(json['paymentId']),
         paymentReference: '${json['paymentReference'] ?? ''}',
+        receiptNumber: '${json['receiptNumber'] ?? ''}'.trim(),
         customStudentId: '${json['customStudentId'] ?? ''}',
         studentName: '${json['studentName'] ?? ''}',
         termId: _intValue(json['termId']),

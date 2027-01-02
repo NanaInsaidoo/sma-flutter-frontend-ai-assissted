@@ -90,6 +90,8 @@ class ApprovalItem {
     this.updatedAt,
     this.createdAt,
     this.decidedAt,
+    this.republishedAt,
+    this.republishedBy = '',
     this.studentName = '',
     this.academicPeriod = '',
     this.version,
@@ -128,6 +130,8 @@ class ApprovalItem {
   final DateTime? updatedAt;
   final DateTime? createdAt;
   final DateTime? decidedAt;
+  final DateTime? republishedAt;
+  final String republishedBy;
   final String studentName;
   final String academicPeriod;
   final int? version;
@@ -238,6 +242,8 @@ class ApprovalItem {
       updatedAt: date('updatedAt'),
       createdAt: date('createdAt'),
       decidedAt: date('decidedAt'),
+      republishedAt: date('republishedAt'),
+      republishedBy: text('republishedBy'),
       studentName: text('studentName'),
       academicPeriod: text('academicPeriod'),
       version: (json['version'] as num?)?.toInt(),

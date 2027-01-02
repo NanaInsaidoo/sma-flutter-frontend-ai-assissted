@@ -1,3 +1,4 @@
+import '../../attendance/domain/attendance_change_history.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -11,7 +12,7 @@ import '../../fees/domain/class_requirement_models.dart';
 import '../../fees/domain/fee_models.dart';
 import '../domain/student_models.dart';
 
-class ApiStudentsRepository implements StudentsRepository {
+class ApiStudentsRepository implements StudentsRepository, StudentRegisterRepository, StudentAttendanceHistoryRepository, StudentAcademicHistoryRepository {
   ApiStudentsRepository({
     required this.customSchoolId,
     this.viewerRole,
@@ -235,7 +236,69 @@ class ApiStudentsRepository implements StudentsRepository {
     return jsonDecode(response.body);
   }
 
-  Future<List<int>> _bytes(String path) async {
+  @override
+  Future<StudentRegisterPage> getRegister({
+    required StudentRegisterView view,
+    required String search,
+    required String grade,
+    required int page,
+  }) async {
+    final params = Uri(queryParameters: {
+      'view': view.name.toUpperCase(),
+      if (search.isNotEmpty) 'search': search,
+      if (grade.isNotEmpty) 'grade': grade,
+      if (page > 0) 'page': '$page',
+    });
+    final data = await _json('GET', '/api/schools/$customSchoolId/student-register$params') as Map;
+    final rows = (data['students'] as List).map((item) => StudentRegisterEntry(
+      id: item['id'] as String,
+      name: item['name'] as String,
+      grade: item['grade'] as String? ?? '',
+      section: item['section'] as String? ?? '',
+      status: item['status'] as String,
+      subject: item['subject'] as String? ?? '',
+      assessedAt: _date(item['assessedAt']),
+      admittedAt: _date(item['admittedAt']),
+    )).toList();
+    return StudentRegisterPage(
+      students: rows,
+      grades: (data['grades'] as List).cast<String>(),
+      hasNext: data['hasNext'] == true,
+    );
+  }
+
+  @override
+  Future<FormerStudent> getFormerStudent(String studentId) async {
+    final matches = await _formerStudents('?studentId=${Uri.encodeComponent(studentId)}');
+    if (matches.isEmpty) throw ApiStudentsException('Former student record unavailable.');
+    return matches.single;
+  }
+
+  @override
+  Future<List<FormerStudent>> getFormerStudents() => _formerStudents('');
+
+  Future<List<FormerStudent>> _formerStudents(String query) async {
+    final data = await _json('GET', '/api/schools/$customSchoolId/former-students$query') as List;
+    return data.map((item) => FormerStudent(
+      id: item['id'] as String,
+      name: item['name'] as String,
+      grade: item['grade'] as String? ?? '',
+      status: item['status'] as String,
+      leftOn: _date(item['leftOn']),
+      balance: (item['balance'] as num).toDouble(),
+      canPay: item['canPay'] == true,
+      term: item['term'] as String? ?? '',
+      year: item['year'] as String? ?? '',
+    )).toList();
+  }
+
+  @override
+  Future<List<int>> getFinalReport(String studentId) => _bytes(
+    '/api/schools/$customSchoolId/former-students/${Uri.encodeComponent(studentId)}/final-report',
+    document: 'final report',
+  );
+
+  Future<List<int>> _bytes(String path, {String document = 'item receipt'}) async {
     Future<http.Response> send() => _client
         .get(
           Uri.parse('${ApiConfig.baseUrl}$path'),
@@ -253,7 +316,7 @@ class ApiStudentsRepository implements StudentsRepository {
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiStudentsException(
-        'The item receipt could not be downloaded (${response.statusCode}).',
+        'The $document could not be downloaded (${response.statusCode}).',
       );
     }
     return response.bodyBytes;
@@ -1045,6 +1108,78 @@ class ApiStudentsRepository implements StudentsRepository {
     );
   }
 
+  @override
+  bool get canViewAcademicHistory => const {
+    'ADMINISTRATOR', 'ADMIN', 'HEAD_TEACHER', 'HEADMASTER', 'ASSISTANT_HEAD_TEACHER', 'OWNER',
+  }.contains(viewerRole?.trim().toUpperCase());
+
+  String _academicPath(String studentId) =>
+      '/api/schools/$customSchoolId/students/${Uri.encodeComponent(studentId)}/academic-history';
+
+  @override
+  Future<List<Map<String, dynamic>>> academicPeriods(String studentId) async {
+    final data = await _json('GET', _academicPath(studentId));
+    return (data as List).cast<Map<String, dynamic>>();
+  }
+
+  @override
+  Future<Map<String, dynamic>> academicHistory(String studentId, int term) async {
+    final data = await _json('GET', '${_academicPath(studentId)}/$term');
+    final history = data as Map<String, dynamic>;
+    for (final row in (history['results'] as List).cast<Map<String, dynamic>>()) {
+      row['date'] = _date(row['date']);
+    }
+    for (final row in (history['versions'] as List).cast<Map<String, dynamic>>()) {
+      row['publishedAt'] = _date(row['publishedAt']);
+    }
+    return history;
+  }
+
+  @override
+  Future<List<int>> academicReport(String studentId, int term, int? version) =>
+      _bytes('${_academicPath(studentId)}/$term/report${version == null ? '' : '?version=$version'}',
+          document: 'report card');
+
+  @override
+  Future<List<AttendanceChangeHistoryEntry>> attendanceChanges(
+    String studentId, int streamId, DateTime day,
+  ) async {
+    final date = day.toIso8601String().split('T').first;
+    final data = await _json('GET',
+      '/api/schools/$customSchoolId/attendance/streams/$streamId/change-history?date=$date');
+    return (data as List).whereType<Map<String, dynamic>>()
+        .map(AttendanceChangeHistoryEntry.fromJson)
+        .where((entry) => entry.isCorrection &&
+            entry.changes.any((change) => change.personId == studentId))
+        .map((entry) => AttendanceChangeHistoryEntry(
+          action: entry.action,
+          changedBy: entry.changedBy,
+          changedAt: entry.changedAt,
+          reason: entry.reason,
+          recordCount: 1,
+          detailsRecorded: entry.detailsRecorded,
+          changes: entry.changes.where((change) => change.personId == studentId).toList(),
+        )).toList();
+  }
+
+  @override
+  Future<List<StudentAttendanceEntry>> attendanceHistory(
+    String studentId, DateTime from, DateTime to,
+  ) async {
+    final dates = Uri(queryParameters: {
+      'startDate': from.toIso8601String().split('T').first,
+      'endDate': to.toIso8601String().split('T').first,
+    }).query;
+    final data = await _json('GET',
+      '/api/schools/$customSchoolId/attendance/students/${Uri.encodeComponent(studentId)}?$dates');
+    return (data as List).whereType<Map>().map((item) => StudentAttendanceEntry(
+      date: _requiredDate(item['attendanceDate'], 'attendance date'),
+      status: '${item['attendanceStatus'] ?? ''}',
+      note: '${item['remarks'] ?? ''}',
+      streamId: (item['streamId'] as num?)?.toInt(),
+    )).toList();
+  }
+
   Future<_StudentAttendanceSummary> _getAttendanceSummary(
     String studentId,
     String startDate,
@@ -1346,6 +1481,7 @@ List<StudentPaymentReversal> _paymentReversals(
         id: item.id,
         paymentId: item.paymentId,
         paymentReference: item.paymentReference,
+        receiptNumber: item.receiptNumber,
         amount: item.amount,
         status: item.status,
         reason: item.reason,

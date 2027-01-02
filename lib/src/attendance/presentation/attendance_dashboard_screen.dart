@@ -2998,7 +2998,7 @@ class _AttendanceReportsViewState extends State<_AttendanceReportsView> {
     final now = DateTime.now();
     final selected = await showDatePicker(
       context: context,
-      firstDate: DateTime(now.year - 2),
+      firstDate: DateTime(1900),
       lastDate: now,
       initialDate: selectingStart
           ? (_reportStartDate ?? _reportEndDate ?? now)

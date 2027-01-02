@@ -105,6 +105,7 @@ class IncidentPerson {
 class IncidentAction {
   const IncidentAction({
     this.actionId,
+    this.studentId,
     this.actionTypeId,
     required this.actionTypeName,
     this.description = '',
@@ -114,6 +115,7 @@ class IncidentAction {
     this.updatedAt,
   });
   final int? actionId;
+  final String? studentId;
   final int? actionTypeId;
   final String actionTypeName;
   final String description;
@@ -124,6 +126,7 @@ class IncidentAction {
 
   factory IncidentAction.fromJson(Map<String, dynamic> json) => IncidentAction(
     actionId: (json['actionId'] as num?)?.toInt(),
+    studentId: json['studentId'] as String?,
     actionTypeId: (json['actionTypeId'] as num?)?.toInt(),
     actionTypeName: '${json['actionTypeName'] ?? ''}',
     description: '${json['description'] ?? ''}',
@@ -240,6 +243,9 @@ class IncidentRecord {
   final DateTime? closureRequestedAt;
   final DateTime? closureDecidedAt;
   final String closureDecisionReason;
+
+  Iterable<IncidentPerson> get students =>
+      people.where((person) => person.personType == 'STUDENT');
 
   IncidentPerson? get primaryStudent {
     for (final person in people) {

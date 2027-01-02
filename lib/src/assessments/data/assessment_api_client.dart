@@ -196,6 +196,7 @@ class AssessmentApiClient {
           return AssessmentGradeLevelOption(
             id: _int(item['gradeLevelId'] ?? item['id'] ?? nested['id']) ?? 0,
             name: name,
+            finalGrade: item['finalGrade'] == true,
             isCustom: (item['isCustom'] ?? nested['isCustom']) == true,
             status: _string(item['status']),
             displayOrder:
@@ -442,11 +443,49 @@ class AssessmentApiClient {
               reportPublished: item['reportPublished'] == true,
               correctionStatus: _string(item['correctionStatus']),
               proposedScore: _double(item['proposedScore']),
+              makeUpId: _int(item['makeUpId']),
             ),
           )
           .where((item) => item.studentId.isNotEmpty)
           .toList(),
     );
+  }
+
+  String _makeUpPath(String school, String assessment) =>
+      '/api/sba-new/schools/${Uri.encodeComponent(school)}/assessments/${Uri.encodeComponent(assessment)}/make-ups';
+
+  Future<AssessmentMakeUp> createMakeUp({
+    required String school,
+    required String assessment,
+    required DateTime date,
+    required List<String> studentIds,
+    String? paperName,
+    List<int>? paper,
+    String? vacationOverrideReason,
+  }) async {
+    final response = await _send(_makeUpPath(school, assessment), method: 'POST', body: {
+      'date': date.toIso8601String().substring(0, 10),
+      'studentIds': studentIds,
+      if (paper != null) 'paper': base64Encode(paper),
+      if (paperName != null) 'paperName': paperName,
+      if (vacationOverrideReason != null) 'vacationOverrideReason': vacationOverrideReason,
+    });
+    return AssessmentMakeUp.fromJson(_map(_decodeBody(response)));
+  }
+
+  Future<void> saveMakeUpScores(String school, String assessment, int id,
+      List<Map<String, dynamic>> scores) async {
+    await _send('${_makeUpPath(school, assessment)}/$id/scores', method: 'PUT',
+        body: {'assessmentId': assessment, 'scores': scores});
+  }
+
+  Future<void> cancelMakeUp(String school, String assessment, int id) async {
+    await _send('${_makeUpPath(school, assessment)}/$id', method: 'DELETE');
+  }
+
+  Future<List<int>> getMakeUpPaper(String school, String assessment, int id) async {
+    final response = await _send('${_makeUpPath(school, assessment)}/$id/paper');
+    return response.bodyBytes;
   }
 
   Future<Map<String, dynamic>> saveScoreSheet({
@@ -968,6 +1007,33 @@ class AssessmentApiClient {
     ).map(_map).toList();
   }
 
+  Future<Map<String, dynamic>> saveHeadTeacherComment({
+    required String customSchoolId,
+    required String studentId,
+    required int termId,
+    required String comment,
+    required String expectedComment,
+    required bool regenerate,
+  }) async {
+    final studentPath = Uri.encodeComponent(studentId);
+    final query = Uri(
+      queryParameters: {'customSchoolId': customSchoolId, 'termId': '$termId'},
+    ).query;
+    return _map(
+      _decodeBody(
+        await _send(
+          '/api/report-card-remarks/student/$studentPath/head-teacher-comment?$query',
+          method: 'PUT',
+          body: {
+            'comment': comment.trim(),
+            'expectedComment': expectedComment,
+            'regenerate': regenerate,
+          },
+        ),
+      ),
+    );
+  }
+
   Future<Map<String, dynamic>> saveReportProgression({
     required String customSchoolId,
     required String studentId,
@@ -1074,6 +1140,18 @@ class AssessmentApiClient {
           );
         }
       }
+      if (response.statusCode == 409 &&
+          path.startsWith('/api/term-evaluations/')) {
+        final data = _decodeBody(response);
+        if (data is Map && data['changedStudentIds'] is List) {
+          throw EvaluationChangedException(
+            _message(response),
+            (data['changedStudentIds'] as List)
+                .map((id) => id.toString())
+                .toSet(),
+          );
+        }
+      }
       throw AssessmentApiException(
         _message(response),
         statusCode: response.statusCode,
@@ -1170,6 +1248,7 @@ class AssessmentApiClient {
     required String schoolId,
     required String staffId,
     required List<Map<String, dynamic>> students,
+    Map<String, dynamic>? expectedRatings,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'staffId': staffId},
@@ -1177,7 +1256,10 @@ class AssessmentApiClient {
     await _send(
       '/api/term-evaluations/assignments/$assignmentId?$q',
       method: 'PUT',
-      body: {'students': students},
+      body: {
+        if (expectedRatings != null) 'expectedRatings': expectedRatings,
+        'students': students,
+      },
     );
   }
 
@@ -1197,6 +1279,7 @@ class AssessmentApiClient {
     required int assignmentId,
     required String schoolId,
     required String staffId,
+    Map<String, dynamic>? expectedRatings,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'staffId': staffId},
@@ -1204,18 +1287,20 @@ class AssessmentApiClient {
     await _send(
       '/api/term-evaluations/assignments/$assignmentId/submit?$q',
       method: 'POST',
-      body: const {},
+      body: {if (expectedRatings != null) 'expectedRatings': expectedRatings},
     );
   }
 
   Future<void> clearTermEvaluationAssignment({
     required int assignmentId,
     required String schoolId,
+    Map<String, dynamic>? expectedRatings,
   }) async {
     final q = Uri(queryParameters: {'customSchoolId': schoolId}).query;
     await _send(
       '/api/term-evaluations/assignments/$assignmentId/responses?$q',
       method: 'DELETE',
+      body: {if (expectedRatings != null) 'expectedRatings': expectedRatings},
     );
   }
 
@@ -1322,6 +1407,7 @@ class AssessmentApiClient {
     required String schoolId,
     required int termId,
     required String comment,
+    Map<String, dynamic>? expectedReviews,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'termId': '$termId'},
@@ -1329,13 +1415,18 @@ class AssessmentApiClient {
     await _send(
       '/api/term-evaluations/students/${Uri.encodeComponent(studentId)}/comment?$q',
       method: 'PUT',
-      body: {'comment': comment.trim()},
+      body: {
+        if (expectedReviews != null) 'expectedReviews': expectedReviews,
+        'comment': comment.trim(),
+      },
     );
   }
 
   Future<Map<String, dynamic>> submitTermEvaluationClassComments({
     required int assignmentId,
     required String schoolId,
+    Map<String, dynamic>? expectedReviews,
+    Map? commentVersions,
   }) async {
     final q = Uri(queryParameters: {'customSchoolId': schoolId}).query;
     return _map(
@@ -1343,7 +1434,10 @@ class AssessmentApiClient {
         await _send(
           '/api/term-evaluations/assignments/$assignmentId/submit-comments?$q',
           method: 'POST',
-          body: const {},
+          body: {
+            if (expectedReviews != null) 'expectedReviews': expectedReviews,
+            if (commentVersions != null) 'commentVersions': commentVersions,
+          },
         ),
       ),
     );
@@ -1353,6 +1447,7 @@ class AssessmentApiClient {
     required String studentId,
     required String schoolId,
     required int termId,
+    Map<String, dynamic>? expectedReviews,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'termId': '$termId'},
@@ -1360,7 +1455,7 @@ class AssessmentApiClient {
     await _send(
       '/api/term-evaluations/students/${Uri.encodeComponent(studentId)}/leadership-review/start?$q',
       method: 'POST',
-      body: const {},
+      body: {if (expectedReviews != null) 'expectedReviews': expectedReviews},
     );
   }
 
@@ -1369,6 +1464,7 @@ class AssessmentApiClient {
     required String schoolId,
     required int termId,
     String? note,
+    Map<String, dynamic>? expectedReviews,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'termId': '$termId'},
@@ -1376,7 +1472,10 @@ class AssessmentApiClient {
     await _send(
       '/api/term-evaluations/students/${Uri.encodeComponent(studentId)}/leadership-review/approve?$q',
       method: 'POST',
-      body: {'note': note},
+      body: {
+        if (expectedReviews != null) 'expectedReviews': expectedReviews,
+        'note': note,
+      },
     );
   }
 
@@ -1399,6 +1498,7 @@ class AssessmentApiClient {
     required String schoolId,
     required int termId,
     required List<String> studentIds,
+    Map<String, dynamic>? expectedReviews,
   }) async {
     final q = Uri(
       queryParameters: {'customSchoolId': schoolId, 'termId': '$termId'},
@@ -1408,7 +1508,10 @@ class AssessmentApiClient {
         await _send(
           '/api/term-evaluations/leadership-review/approve-batch?$q',
           method: 'POST',
-          body: {'studentIds': studentIds},
+          body: {
+            if (expectedReviews != null) 'expectedReviews': expectedReviews,
+            'studentIds': studentIds,
+          },
         ),
       ),
     );
@@ -1656,6 +1759,32 @@ class ReportPrintPackageStudent {
   final String readinessLabel;
 }
 
+class AssessmentMakeUp {
+  const AssessmentMakeUp({
+    required this.id,
+    required this.date,
+    required this.studentIds,
+    required this.paperName,
+  });
+
+  factory AssessmentMakeUp.fromJson(Map<String, dynamic> json) {
+    final date = json['date'];
+    return AssessmentMakeUp(
+      id: json['id'] as int,
+      date: date is List
+          ? DateTime(date[0] as int, date[1] as int, date[2] as int)
+          : DateTime.parse(date as String),
+      studentIds: (json['studentIds'] as List).cast<String>(),
+      paperName: json['paperName'] as String? ?? '',
+    );
+  }
+
+  final int id;
+  final DateTime date;
+  final List<String> studentIds;
+  final String paperName;
+}
+
 class AssessmentScoreSheetData {
   const AssessmentScoreSheetData({
     required this.assessment,
@@ -1680,6 +1809,7 @@ class AssessmentStudentScore {
     this.reportPublished = false,
     this.correctionStatus = '',
     this.proposedScore,
+    this.makeUpId,
   });
 
   final String studentId;
@@ -1694,6 +1824,7 @@ class AssessmentStudentScore {
   final bool reportPublished;
   final String correctionStatus;
   final double? proposedScore;
+  final int? makeUpId;
 
   String get name =>
       [firstName, lastName].where((part) => part.trim().isNotEmpty).join(' ');
@@ -1772,6 +1903,7 @@ class AssessmentGradeLevelOption {
     required this.status,
     this.isCustom = false,
     this.displayOrder = 0,
+    this.finalGrade = false,
   });
 
   final int id;
@@ -1779,6 +1911,7 @@ class AssessmentGradeLevelOption {
   final String status;
   final bool isCustom;
   final int displayOrder;
+  final bool finalGrade;
 }
 
 class AssessmentStreamOption {
@@ -1837,6 +1970,12 @@ class CurriculumIndicatorData {
   final String description;
   final String strand;
   final String substrand;
+}
+
+class EvaluationChangedException extends AssessmentApiException {
+  const EvaluationChangedException(super.message, this.studentIds)
+    : super(statusCode: 409);
+  final Set<String> studentIds;
 }
 
 class AssessmentApiException implements Exception {

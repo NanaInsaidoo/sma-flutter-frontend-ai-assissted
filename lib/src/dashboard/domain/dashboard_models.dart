@@ -187,6 +187,7 @@ class DashboardSnapshot {
     required this.term,
     this.academicTermId,
     this.termClosed = false,
+    this.termWelcomeEligible = false,
     required this.academicYear,
     required this.termStartDate,
     required this.termEndDate,
@@ -206,6 +207,7 @@ class DashboardSnapshot {
   final String term;
   final int? academicTermId;
   final bool termClosed;
+  final bool termWelcomeEligible;
   final String academicYear;
   final String termStartDate;
   final String termEndDate;
