@@ -8,44 +8,46 @@ import 'package:school_management_app/src/common/impersonation_bar.dart';
 import 'support/fake_attendance_repository.dart';
 
 void main() {
-  testWidgets('impersonation permits section setup without destructive actions', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1800, 1200);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SchoolAdminImpersonationScope(
-          child: Scaffold(
-            body: GradeStreamsScreen(
-              customSchoolId: 'SCHOOL-1',
-              repository: _FakeClassesRepository(),
-              attendanceRepository: FakeAttendanceRepository(),
+  testWidgets(
+    'impersonation can browse classes and sections without any setup actions',
+    (tester) async {
+      tester.view.physicalSize = const Size(1800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SchoolAdminImpersonationScope(
+            child: Scaffold(
+              body: GradeStreamsScreen(
+                customSchoolId: 'SCHOOL-1',
+                repository: _FakeClassesRepository(),
+                attendanceRepository: FakeAttendanceRepository(),
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Add custom class'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('open-grade-3')));
-    await tester.pumpAndSettle();
-    final toggle = find.byKey(const ValueKey('grade-active-3'));
-    expect(tester.widget<Switch>(toggle).onChanged, isNull);
-    expect(find.byKey(const ValueKey('workspace-add-section-3')), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('section-actions-1')));
-    await tester.pumpAndSettle();
-    expect(find.text('Rename section'), findsOneWidget);
-    expect(find.text('Delete section'), findsNothing);
-    await tester.tapAt(const Offset(5, 5));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('open-stream-1')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('stream-details-1')), findsOneWidget);
-    expect(find.text('Add class teacher'), findsNothing);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Add custom class'), findsNothing);
+      expect(find.text('Open a class to view its sections.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('open-grade-3')));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('grade-active-3'));
+      expect(tester.widget<Switch>(toggle).onChanged, isNull);
+      expect(
+        find.byKey(const ValueKey('workspace-add-section-3')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('section-actions-1')), findsNothing);
+      expect(find.text('Class settings'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('open-stream-1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('stream-details-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('stream-detail-actions')), findsNothing);
+      expect(find.text('Add class teacher'), findsNothing);
+    },
+  );
 
   testWidgets('keeps the overview compact and opens the class workspace', (
     tester,

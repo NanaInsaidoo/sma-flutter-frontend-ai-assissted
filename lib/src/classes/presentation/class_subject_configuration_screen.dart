@@ -626,7 +626,9 @@ class _ClassSubjectConfigurationScreenState
           attendanceRepository: widget.attendanceRepository,
           repository: _repository,
           onClassTeachersChanged: () => _load(showLoading: false),
-          onRenameSection: () => _renameSection(selectedGrade, selectedStream),
+          onRenameSection: delegated
+              ? null
+              : () => _renameSection(selectedGrade, selectedStream),
           onDeleteSection: delegated
               ? null
               : () => _deleteSection(selectedGrade, selectedStream),
@@ -642,7 +644,7 @@ class _ClassSubjectConfigurationScreenState
         onActiveChanged: delegated || _updatingStatus
             ? null
             : (value) => _toggle(selectedGrade, value),
-        onAddSection: selectedGrade.active && !_updatingStatus
+        onAddSection: !delegated && selectedGrade.active && !_updatingStatus
             ? () => _addSection(selectedGrade)
             : null,
         onOpenSection: (stream) =>
@@ -674,30 +676,33 @@ class _ClassSubjectConfigurationScreenState
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
+                        const Text(
                           'Classes',
                           style: TextStyle(
                             fontSize: 28,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        SizedBox(height: 6),
+                        const SizedBox(height: 6),
                         Text(
-                          'Open a class to change its status or manage its sections.',
-                          style: TextStyle(color: AppColors.muted),
+                          delegated
+                              ? 'Open a class to view its sections.'
+                              : 'Open a class to change its status or manage its sections.',
+                          style: const TextStyle(color: AppColors.muted),
                         ),
                       ],
                     ),
                   ),
-                  FilledButton.icon(
-                    onPressed: _addCustomClass,
-                    icon: const Icon(Icons.add_rounded),
-                    label: const Text('Add custom class'),
-                  ),
+                  if (!delegated)
+                    FilledButton.icon(
+                      onPressed: _addCustomClass,
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Add custom class'),
+                    ),
                 ],
               ),
               const SizedBox(height: 28),
@@ -709,7 +714,7 @@ class _ClassSubjectConfigurationScreenState
               ),
               const SizedBox(height: 12),
               if (custom.isEmpty)
-                _EmptyCustom(onAdd: _addCustomClass)
+                _EmptyCustom(onAdd: delegated ? null : _addCustomClass)
               else
                 ...custom.map(
                   (grade) => _GradeCard(
@@ -914,6 +919,7 @@ class _ClassWorkspace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final readOnly = SchoolAdminImpersonationScope.active(context);
     final statusColor = grade.active ? AppColors.green : AppColors.muted;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -1000,20 +1006,28 @@ class _ClassWorkspace extends StatelessWidget {
               _WorkspaceSection(
                 icon: Icons.meeting_room_outlined,
                 title: 'Sections',
-                subtitle: grade.active
+                subtitle: readOnly
+                    ? 'Sections in ${grade.name}.'
+                    : grade.active
                     ? 'Create and review the sections that belong to ${grade.name}.'
                     : 'Activate ${grade.name} to add new sections.',
-                action: FilledButton.icon(
-                  key: ValueKey('workspace-add-section-${grade.gradeLevelId}'),
-                  onPressed: onAddSection,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add section'),
-                ),
+                action: readOnly
+                    ? null
+                    : FilledButton.icon(
+                        key: ValueKey(
+                          'workspace-add-section-${grade.gradeLevelId}',
+                        ),
+                        onPressed: onAddSection,
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('Add section'),
+                      ),
                 child: grade.streams.isEmpty
                     ? _EmptyWorkspaceState(
                         icon: Icons.meeting_room_outlined,
                         title: 'No sections yet',
-                        message: grade.active
+                        message: readOnly
+                            ? 'This class has no sections.'
+                            : grade.active
                             ? 'Add the first section for this class.'
                             : 'The first section will be created when you activate this class.',
                       )
@@ -1223,31 +1237,29 @@ class _WorkspaceSectionRow extends StatelessWidget {
                 const SizedBox(width: 4),
                 const Icon(Icons.chevron_right_rounded, color: AppColors.muted),
                 const SizedBox(width: 4),
-                PopupMenuButton<_SectionAction>(
-                  key: ValueKey('section-actions-${stream.id}'),
-                  tooltip: 'Section actions',
-                  onSelected: (action) {
-                    switch (action) {
-                      case _SectionAction.rename:
-                        onRename();
-                      case _SectionAction.delete:
-                        onDelete();
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    const PopupMenuItem(
-                      value: _SectionAction.rename,
-                      child: Row(
-                        children: [
-                          Icon(Icons.edit_outlined, size: 18),
-                          SizedBox(width: 10),
-                          Text('Rename section'),
-                        ],
+                if (!SchoolAdminImpersonationScope.active(context))
+                  PopupMenuButton<_SectionAction>(
+                    key: ValueKey('section-actions-${stream.id}'),
+                    tooltip: 'Section actions',
+                    onSelected: (action) {
+                      switch (action) {
+                        case _SectionAction.rename:
+                          onRename();
+                        case _SectionAction.delete:
+                          onDelete();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: _SectionAction.rename,
+                        child: Row(
+                          children: [
+                            Icon(Icons.edit_outlined, size: 18),
+                            SizedBox(width: 10),
+                            Text('Rename section'),
+                          ],
+                        ),
                       ),
-                    ),
-                    if (!SchoolAdminImpersonationScope.active(
-                      context,
-                    )) ...const [
                       PopupMenuDivider(),
                       PopupMenuItem(
                         value: _SectionAction.delete,
@@ -1267,12 +1279,11 @@ class _WorkspaceSectionRow extends StatelessWidget {
                         ),
                       ),
                     ],
-                  ],
-                  icon: const Icon(
-                    Icons.more_horiz_rounded,
-                    color: AppColors.muted,
+                    icon: const Icon(
+                      Icons.more_horiz_rounded,
+                      color: AppColors.muted,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1314,7 +1325,7 @@ class _EmptyWorkspaceState extends StatelessWidget {
 
 class _EmptyCustom extends StatelessWidget {
   const _EmptyCustom({required this.onAdd});
-  final VoidCallback onAdd;
+  final VoidCallback? onAdd;
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
@@ -1331,12 +1342,14 @@ class _EmptyCustom extends StatelessWidget {
           'No custom classes yet',
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add),
-          label: const Text('Add custom class'),
-        ),
+        if (onAdd != null) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: onAdd,
+            icon: const Icon(Icons.add),
+            label: const Text('Add custom class'),
+          ),
+        ],
       ],
     ),
   );

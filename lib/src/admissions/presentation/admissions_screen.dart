@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../common/active_view_refresh.dart';
+import '../../common/impersonation_bar.dart';
 import 'package:flutter/services.dart';
 
 import '../../fees/presentation/fee_management_screen.dart'
@@ -582,7 +583,8 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                     title: 'Admissions',
                     subtitle: 'Student applications for the current term.',
                     actions: [
-                      if (widget.canImport) ...[
+                      if (widget.canImport &&
+                          !SchoolAdminImpersonationScope.active(context)) ...[
                         OutlinedButton.icon(
                           onPressed: _showFamilyOnboarding,
                           icon: const Icon(Icons.groups_outlined),
@@ -594,11 +596,12 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                           label: const Text('Import existing students'),
                         ),
                       ],
-                      FilledButton.icon(
-                        onPressed: _showStartAdmissionSheet,
-                        icon: const Icon(Icons.add_rounded),
-                        label: const Text('Start Admission'),
-                      ),
+                      if (!SchoolAdminImpersonationScope.active(context))
+                        FilledButton.icon(
+                          onPressed: _showStartAdmissionSheet,
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Start Admission'),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 18),
@@ -656,6 +659,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
   }
 
   Future<void> _showStartAdmissionSheet() async {
+    if (SchoolAdminImpersonationScope.active(context)) return;
     final mode = await showDialog<_AdmissionStartMode>(
       context: context,
       builder: (context) => const _StartAdmissionDialog(),
@@ -791,7 +795,8 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                         _AdmissionsHeader(
                           title: 'Households & Guardians',
                           actions: [
-                            if (_canAssist(widget.viewerRole))
+                            if (_canAssist(widget.viewerRole) &&
+                                !SchoolAdminImpersonationScope.active(context))
                               OutlinedButton.icon(
                                 onPressed: _showProfiles,
                                 icon: const Icon(Icons.manage_accounts_outlined),
@@ -2012,7 +2017,8 @@ class _GuardianDetailOverview extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _GuardianProfileHeader(guardian: guardian),
-              if (_isSubmittedAdmission(guardian.status)) ...[
+              if (_isSubmittedAdmission(guardian.status) &&
+                  !SchoolAdminImpersonationScope.active(context)) ...[
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
@@ -2207,14 +2213,15 @@ class _GuardianPortalAccessCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          OutlinedButton.icon(
-            key: const Key('enable-guardian-login'),
-            onPressed: approved || enabled ? onEnable : null,
-            icon: Icon(
-              enabled ? Icons.manage_accounts_outlined : Icons.add_rounded,
+          if (!SchoolAdminImpersonationScope.active(context))
+            OutlinedButton.icon(
+              key: const Key('enable-guardian-login'),
+              onPressed: approved || enabled ? onEnable : null,
+              icon: Icon(
+                enabled ? Icons.manage_accounts_outlined : Icons.add_rounded,
+              ),
+              label: Text(enabled ? 'View login' : 'Enable login'),
             ),
-            label: Text(enabled ? 'View login' : 'Enable login'),
-          ),
         ],
       ),
     ),
@@ -4436,7 +4443,7 @@ class _HouseholdProfileHeader extends StatelessWidget {
                     icon: const Icon(Icons.logout_rounded, size: 18),
                     label: const Text('End session'),
                   )
-                else ...[
+                else if (!SchoolAdminImpersonationScope.active(context)) ...[
                   OutlinedButton.icon(
                     onPressed: onAddGuardian,
                     icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
@@ -4986,13 +4993,14 @@ class _HouseholdChildProfileRowState extends State<_HouseholdChildProfileRow> {
               onPressed: widget.onOpen,
               child: Text(draft ? 'Continue application' : 'View application'),
             )
-          else if (feeState == HouseholdFeeState.due)
+          else if (feeState == HouseholdFeeState.due &&
+              !SchoolAdminImpersonationScope.active(context))
             OutlinedButton(
               key: ValueKey('pay-student-${student.customStudentId}'),
               onPressed: widget.onPayment,
               child: const Text('Pay'),
             ),
-          if (draft)
+          if (draft && !SchoolAdminImpersonationScope.active(context))
             PopupMenuButton<String>(
               tooltip: 'More child actions',
               onSelected: (_) => widget.onDelete(),
@@ -5054,29 +5062,30 @@ class _HouseholdGuardianRow extends StatelessWidget {
             onPressed: onOpen,
             child: Text(pending ? 'Review profile' : 'View profile'),
           ),
-          PopupMenuButton<String>(
-            tooltip: 'More guardian actions',
-            onSelected: (value) {
-              if (value == 'edit') onEdit();
-              if (value == 'primary') onSetPrimary();
-              if (value == 'delete') onDelete();
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'edit', child: Text('Edit guardian')),
-              if (!isPrimary)
-                PopupMenuItem(
-                  value: 'primary',
-                  enabled: !isSettingPrimary,
-                  child: Text(
-                    isSettingPrimary ? 'Setting primary…' : 'Set as primary',
+          if (!SchoolAdminImpersonationScope.active(context))
+            PopupMenuButton<String>(
+              tooltip: 'More guardian actions',
+              onSelected: (value) {
+                if (value == 'edit') onEdit();
+                if (value == 'primary') onSetPrimary();
+                if (value == 'delete') onDelete();
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'edit', child: Text('Edit guardian')),
+                if (!isPrimary)
+                  PopupMenuItem(
+                    value: 'primary',
+                    enabled: !isSettingPrimary,
+                    child: Text(
+                      isSettingPrimary ? 'Setting primary…' : 'Set as primary',
+                    ),
                   ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete guardian'),
                 ),
-              const PopupMenuItem(
-                value: 'delete',
-                child: Text('Delete guardian'),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
     );
@@ -5212,7 +5221,8 @@ class _HouseholdAttentionCard extends StatelessWidget {
                 ],
               ),
             ),
-            if (financeAvailable && hasStudents) ...[
+            if (financeAvailable && hasStudents &&
+                !SchoolAdminImpersonationScope.active(context)) ...[
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
@@ -14018,20 +14028,22 @@ class _ApplicantDetailScreenState extends State<_ApplicantDetailScreen> {
                       widget.application.householdId;
                   final reviewVersion =
                       data.student.rawJson['admissionReviewVersion'] as String?;
+                  final readOnly = SchoolAdminImpersonationScope.active(context);
                   return _ApplicantDetailWorkspace(
                     application: widget.application,
                     data: data,
                     status: _status,
                     updatingStatus: _updatingStatus,
                     canEdit:
+                        !readOnly &&
                         _status != StudentApplicationStatus.rejected &&
                         data.finances?.canWithdraw != false,
-                    canDecide: data.finances?.canDecide != false,
+                    canDecide: !readOnly && data.finances?.canDecide != false,
                     onEdit: () => _editApplication(data.student),
                     onEditStep: (step) =>
                         _editApplication(data.student, initialStep: step),
                     onGroupExemptionsChanged:
-                        !_updatingStatus &&
+                        !readOnly && !_updatingStatus &&
                             _isSubmittedAdmission(data.student.status) &&
                             data.finances?.canEditGroupAdjustments == true
                         ? (exemptions) => _changeReviewGroupExemptions(

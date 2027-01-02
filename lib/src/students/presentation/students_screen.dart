@@ -2,6 +2,7 @@ import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/active_view_refresh.dart';
+import '../../common/impersonation_bar.dart';
 import '../../common/approver_picker.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../../theme/app_theme.dart';
@@ -1871,6 +1872,7 @@ class _StudentProfileViewState extends State<StudentProfileView> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 900;
+          final readOnly = SchoolAdminImpersonationScope.active(context);
           final canUseRecordActions =
               !widget.teacherView &&
               widget.admissionsApi != null &&
@@ -1890,14 +1892,16 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                 _StudentProfileHeader(
                   student: _student,
                   teacherView: widget.teacherView,
-                  onEdit: canUseRecordActions && !_editingRecord
+                  onEdit: !readOnly && canUseRecordActions && !_editingRecord
                       ? _editRecord
                       : null,
                   onOpenHistory: canUseRecordActions ? _openRecordHistory : null,
                   onCollectPayment: widget.onCollectPayment == null
                       ? null
                       : _collectPayment,
-                  onTransfer: widget.teacherView || widget.repository == null
+                  onTransfer: readOnly ||
+                          widget.teacherView ||
+                          widget.repository == null
                       ? null
                       : _transfer,
                 ),

@@ -79,12 +79,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Kojo Asare'), findsOneWidget);
         expect(find.textContaining('30-minute session'), findsOneWidget);
+        expect(find.textContaining('Access is read-only'), findsOneWidget);
         expect(api.started, 0);
         await _start(tester);
         expect(api.started, 1);
         expect(find.text('Impersonating Ama Mensah'), findsOneWidget);
         expect(find.text('Initiated by Esi'), findsOneWidget);
-        expect(find.textContaining('Limited access'), findsOneWidget);
+        expect(find.text('School admin · Read-only'), findsOneWidget);
         expect(find.byIcon(Icons.timer_outlined), findsOneWidget);
         expect(find.text('Workspace for SCH-DEMO'), findsOneWidget);
         expect(api.admin!.adminId, 15);

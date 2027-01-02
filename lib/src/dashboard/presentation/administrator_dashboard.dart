@@ -1086,6 +1086,20 @@ class _DashboardBody extends StatelessWidget {
 
   Widget _content(BuildContext context) {
     final delegated = SchoolAdminImpersonationScope.active(context);
+    if (delegated &&
+        const {
+          _SchoolAdminPage.staff,
+          _SchoolAdminPage.settings,
+          _SchoolAdminPage.myLeave,
+          _SchoolAdminPage.termReview,
+          _SchoolAdminPage.payroll,
+          _SchoolAdminPage.transactions,
+          _SchoolAdminPage.transactionAccounts,
+        }.contains(selectedPage)) {
+      return const Center(
+        child: Text('This page is unavailable during school admin impersonation.'),
+      );
+    }
     if (selectedPage == _SchoolAdminPage.admissions) {
       return AdmissionsScreen(
         customSchoolId: schoolId,
@@ -3185,7 +3199,7 @@ class _QuickActionsCard extends StatelessWidget {
         _DashboardQuickAction(
           icon: Icons.account_tree_outlined,
           label: 'Classes & Sections',
-          description: 'Set up classes and sections',
+          description: 'View classes and sections',
           color: AppColors.blue,
           onTap: onOpenClasses,
         ),
@@ -7296,11 +7310,12 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                   label: 'Households',
                   page: _SchoolAdminPage.households,
                 ),
-                _navButton(
-                  icon: Icons.badge_rounded,
-                  label: 'Staff Management',
-                  page: _SchoolAdminPage.staff,
-                ),
+                if (!delegated)
+                  _navButton(
+                    icon: Icons.badge_rounded,
+                    label: 'Staff Management',
+                    page: _SchoolAdminPage.staff,
+                  ),
               ],
               if (_canManageLeave(role))
                 _navButton(

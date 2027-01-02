@@ -321,7 +321,33 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('impersonation hides sensitive shortcuts and keeps class setup', (
+  testWidgets('Delegated links cannot open staff management', (tester) async {
+    tester.view.physicalSize = const Size(1600, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: SchoolAdminImpersonationScope(
+          child: AdministratorDashboard(
+            repository: _EmptyDashboardRepository(),
+            schoolId: 'SCH-001',
+            schoolName: 'Test School',
+            userDisplayName: 'Eric',
+            role: 'ADMINISTRATOR',
+            initialPage: 'staff',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('unavailable during school admin impersonation'), findsOneWidget);
+    expect(find.text('Add staff'), findsNothing);
+    expect(find.text('Staff Management'), findsNothing);
+  });
+
+  testWidgets('impersonation hides sensitive shortcuts and keeps class browsing', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1600, 1200);

@@ -85,7 +85,7 @@ class ImpersonationBar extends StatelessWidget {
                           if (school != null) ...[
                             Text(school!),
                             const Text(
-                              'School admin · Limited access',
+                              'School admin · Read-only',
                               style: TextStyle(
                                 color: gold,
                                 fontWeight: FontWeight.w600,

@@ -743,6 +743,36 @@ void main() {
     expect(find.text('Impersonate parent'), findsOneWidget);
   });
 
+  testWidgets('An impersonating manager can only view admissions', (
+    tester,
+  ) async {
+    final school = HouseholdMock();
+    final api = AdmissionsApiClient(
+      accessToken: 'test',
+      client: MockClient(school.send),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: SchoolAdminImpersonationScope(
+          child: Scaffold(
+            body: AdmissionsScreen(
+              api: api,
+              customSchoolId: 'MAPLE',
+              canImport: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Admissions'), findsOneWidget);
+    expect(find.text('Start Admission'), findsNothing);
+    expect(find.text('Import existing students'), findsNothing);
+    expect(find.text('Family onboarding'), findsNothing);
+    expect(school.saves, isEmpty);
+  });
+
   testWidgets('Admissions restricts family access to import roles', (
     tester,
   ) async {

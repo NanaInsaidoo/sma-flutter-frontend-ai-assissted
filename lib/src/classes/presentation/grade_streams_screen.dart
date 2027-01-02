@@ -350,6 +350,7 @@ class _Header extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 1120),
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final readOnly = SchoolAdminImpersonationScope.active(context);
               final details = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -364,8 +365,8 @@ class _Header extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    SchoolAdminImpersonationScope.active(context)
-                        ? 'Open a class to view, add or rename sections.'
+                    readOnly
+                        ? 'Open a class to view its sections.'
                         : 'Open a class to change its status or manage its sections.',
                     style: const TextStyle(
                       color: AppColors.muted,
@@ -396,6 +397,7 @@ class _Header extends StatelessWidget {
                   ),
                 ],
               );
+              if (readOnly) return details;
               final addButton = FilledButton.icon(
                 key: const ValueKey('add-class-or-section'),
                 onPressed: onAddCustomClass,

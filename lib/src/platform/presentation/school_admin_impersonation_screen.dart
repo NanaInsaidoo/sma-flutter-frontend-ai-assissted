@@ -290,7 +290,7 @@ class _SchoolAdminImpersonationScreenState
                       ],
                     ),
                     const Text(
-                      'Select an administrator to start a logged, 30-minute session. Only class and section setup can be changed.',
+                      'Select an administrator to start a logged, 30-minute session. Access is read-only.',
                     ),
                   ],
                   if (_failure != null)
