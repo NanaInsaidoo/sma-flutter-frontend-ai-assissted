@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../common/profile_change_fields.dart';
+
 typedef FamilyRecord = Map<String, dynamic>;
 
 class FamilyConfirmation extends StatefulWidget {
@@ -29,6 +31,12 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
   }
 
   FamilyRecord? family;
+  final change = ProfileChangeDraft();
+
+  bool get editingProfile =>
+      email.text.trim() != (family?['email'] ?? '') ||
+      address.text.trim() != (family?['address'] ?? '') ||
+      date.text.trim() != (family?['guardianDob'] ?? '');
   final email = TextEditingController();
   final address = TextEditingController();
   final date = TextEditingController();
@@ -57,6 +65,8 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
       if (!mounted) return;
       final draft = current['draft'] as FamilyRecord?;
       final source = draft ?? current;
+      change.code = draft?['reason'];
+      change.note = draft?['note'] ?? '';
       email.text = source['email'] ?? '';
       address.text = source['address'] ?? '';
       date.text = source['guardianDob'] ?? '';
@@ -82,6 +92,13 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
 
   Future<void> submit(bool complete) async {
     if (busy) return;
+    if (complete && editingProfile) {
+      final issue = change.validate(family, parent: true);
+      if (issue != null) {
+        setState(() => error = issue);
+        return;
+      }
+    }
     setState(() {
       busy = true;
       error = null;
@@ -89,6 +106,10 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
     try {
       final saved = await widget.save({
         'revision': family!['revision'],
+        'baseVersion': family!['baseVersion'],
+        if (editingProfile && change.code != null) 'reason': change.code,
+        if (editingProfile && change.code == 'OTHER')
+          'note': change.note.trim(),
         'channel': 'PORTAL',
         'email': email.text,
         'guardianDob': date.text,
@@ -99,6 +120,15 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
       if (!mounted) return;
       setState(() => family = saved);
       if (complete) {
+        if (editingProfile) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Your profile changes are awaiting school approval.',
+              ),
+            ),
+          );
+        }
         widget.onComplete();
       } else {
         ScaffoldMessenger.of(
@@ -162,10 +192,20 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
                   child: TextField(
                     controller: field.$1,
                     readOnly: confirmed || busy,
+                    onChanged: (_) => setState(() => error = null),
                     decoration: InputDecoration(labelText: field.$2),
                   ),
                 ),
               const SizedBox(height: 10),
+              if (!confirmed && editingProfile)
+                ProfileChangeFields(
+                  record: 'family',
+                  parent: true,
+                  draft: change,
+                  data: current,
+                  enabled: !busy,
+                  onChanged: () => setState(() => error = null),
+                ),
               for (final child in children) childCard(child),
               const SizedBox(height: 14),
               if (error != null)

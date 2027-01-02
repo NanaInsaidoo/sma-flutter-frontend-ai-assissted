@@ -821,11 +821,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    final dashboard = _EmptyDashboardRepository();
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light,
         home: AdministratorDashboard(
-          repository: _EmptyDashboardRepository(),
+          repository: dashboard,
           schoolId: 'SCH-001',
           schoolName: 'Test School',
           userDisplayName: 'Adwoa Dual Role',
@@ -837,6 +838,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(dashboard.lastRole, 'CLASS_TEACHER');
     expect(find.text('Workspace'), findsOneWidget);
     expect(find.text('Classes assigned'), findsOneWidget);
     expect(find.text('Fees & Requirements'), findsNothing);
@@ -845,6 +847,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Bursar').last);
     await tester.pumpAndSettle();
+    expect(dashboard.lastRole, 'BURSAR');
 
     await tester.tap(find.text('Finance & Operations'));
     await tester.pumpAndSettle();
@@ -1659,7 +1662,10 @@ const _unassignedTeacherSummary = TeacherDashboardSummary(
 
 class _ForbiddenDashboardRepository extends _EmptyDashboardRepository {
   @override
-  Future<DashboardSnapshot> getAdministratorDashboard(String schoolId) {
+  Future<DashboardSnapshot> getAdministratorDashboard(
+    String schoolId, {
+    required String activeRole,
+  }) {
     throw Exception('Forbidden');
   }
 }
@@ -1683,13 +1689,18 @@ class _EmptyDashboardRepository implements DashboardRepository {
   final List<CalendarEventType> calendarEventTypes;
   final List<CalendarEventChange> calendarEventChanges;
   final AttendanceSummary attendance;
+  String? lastRole;
   int dashboardRequests = 0;
   int calendarEventTypeRequests = 0;
   Future<void>? eventTypesGate;
   final List<String> deletedEventIds = [];
 
   @override
-  Future<DashboardSnapshot> getAdministratorDashboard(String schoolId) async {
+  Future<DashboardSnapshot> getAdministratorDashboard(
+    String schoolId, {
+    required String activeRole,
+  }) async {
+    lastRole = activeRole;
     dashboardRequests += 1;
     return DashboardSnapshot(
       schoolName: 'Test School',

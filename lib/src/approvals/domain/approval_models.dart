@@ -49,8 +49,7 @@ class ApprovalInbox {
         .toSet();
     final sharedCount = myRequests
         .where(
-          (item) =>
-              item.pending && pendingSharedApprovals.contains(item.key),
+          (item) => item.pending && pendingSharedApprovals.contains(item.key),
         )
         .length;
     return pendingMyRequests + pendingMyApproval - sharedCount;
@@ -91,12 +90,14 @@ class ApprovalItem {
     this.updatedAt,
     this.createdAt,
     this.decidedAt,
+    this.studentName = '',
     this.academicPeriod = '',
     this.version,
     this.stateToken = '',
     this.stockHandoverQuantity,
     this.detailSections = const [],
     this.accountFiles = const [],
+    this.pendingDocuments = const {},
     required this.canApprove,
     required this.canReject,
     required this.canWithdraw,
@@ -127,12 +128,14 @@ class ApprovalItem {
   final DateTime? updatedAt;
   final DateTime? createdAt;
   final DateTime? decidedAt;
+  final String studentName;
   final String academicPeriod;
   final int? version;
   final String stateToken;
   final int? stockHandoverQuantity;
   final List<ApprovalDetailSection> detailSections;
   final List<Map<String, dynamic>> accountFiles;
+  final Map<String, String> pendingDocuments;
   final bool canApprove;
   final bool canReject;
   final bool canWithdraw;
@@ -186,6 +189,7 @@ class ApprovalItem {
       status == 'CHANGE_DISPUTED' ||
       status == 'AWAITING_CHANGE_CONFIRMATION' ||
       status == 'REFUND_PENDING' ||
+      status == 'REPLACEMENT_PENDING' ||
       status == 'APPROVED_REGENERATION_REQUIRED' ||
       status == 'REGENERATION_IN_PROGRESS' ||
       status == 'REGENERATION_FAILED' ||
@@ -234,10 +238,14 @@ class ApprovalItem {
       updatedAt: date('updatedAt'),
       createdAt: date('createdAt'),
       decidedAt: date('decidedAt'),
+      studentName: text('studentName'),
       academicPeriod: text('academicPeriod'),
       version: (json['version'] as num?)?.toInt(),
       stateToken: text('stateToken'),
       stockHandoverQuantity: (json['stockHandoverQuantity'] as num?)?.toInt(),
+      pendingDocuments: Map<String, String>.from(
+        json['pendingDocuments'] as Map? ?? const {},
+      ),
       accountFiles: (json['accountFiles'] as List? ?? const [])
           .cast<Map<String, dynamic>>(),
       detailSections: (json['detailSections'] as List? ?? const [])

@@ -474,9 +474,10 @@ class ApiStudentsRepository implements StudentsRepository {
             customSchoolId: customSchoolId,
             termId: term.id!,
           );
-    final reversalsFuture = _teacherView || (term.id ?? 0) <= 0
-        ? Future.value(const <PaymentReversal>[])
-        : _fees.getSchoolPaymentReversals(customSchoolId: customSchoolId);
+    final reversalsFuture =
+        canAccessPaymentsForRole(viewerRole) && (term.id ?? 0) > 0
+        ? _fees.getSchoolPaymentReversals(customSchoolId: customSchoolId)
+        : Future.value(const <PaymentReversal>[]);
     final attendanceFuture = _getAttendanceSummary(
       studentId,
       term.startDate,
@@ -1173,10 +1174,10 @@ String _address(Object? value) {
   return [
     map['houseNumber'],
     map['streetName'],
-    _namedValue(map['city'] ?? map['cityName']),
-    _namedValue(map['district']),
-    _namedValue(map['region']),
-  ].map((item) => '$item'.trim()).where((item) => item.isNotEmpty).join(', ');
+    map['city'] ?? map['cityName'],
+    map['district'],
+    map['region'],
+  ].map(_namedValue).where((item) => item.isNotEmpty).join(', ');
 }
 
 List<String> _names(Object? value) {

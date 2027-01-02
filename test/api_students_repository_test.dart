@@ -60,8 +60,9 @@ void main() {
   });
 
   test(
-    'reloads pending adjustments separately from the balance account',
+    'loads reversals only for payment roles and keeps adjustments separate',
     () async {
+      var reversalRequests = 0;
       final client = MockClient((request) async {
         final path = request.url.path;
         if (path.endsWith('/api/v1/current-term/SCH-001')) {
@@ -82,6 +83,11 @@ void main() {
             'gradeName': 'KG1',
             'genderName': 'Male',
             'dateOfBirth': '2020-01-02',
+            'address': {
+              'houseNumber': '24',
+              'streetName': null,
+              'cityName': 'Accra',
+            },
           });
         }
         if (path.endsWith('/fee-account')) {
@@ -114,6 +120,7 @@ void main() {
           });
         }
         if (path.endsWith('/api/payments/schools/SCH-001/reversals')) {
+          reversalRequests++;
           return _json([
             {
               'id': 91,
@@ -163,14 +170,19 @@ void main() {
         }
         fail('Unexpected request: ${request.method} ${request.url}');
       });
-      final repository = ApiStudentsRepository(
+      Future<EnrolledStudent> load(String role) => ApiStudentsRepository(
         customSchoolId: 'SCH-001',
+        viewerRole: role,
         accessToken: 'token',
         client: client,
-      );
+      ).getStudent('STU-001');
 
-      final student = await repository.getStudent('STU-001');
-
+      final restricted = await load('SECRETARY');
+      expect(restricted.address, '24, Accra');
+      expect(restricted.paymentReversals, isEmpty);
+      expect(reversalRequests, 0);
+      final student = await load('BURSAR');
+      expect(reversalRequests, 1);
       expect(student.feeAdjustments, hasLength(1));
       expect(student.feeAdjustments.single.id, '71');
       expect(

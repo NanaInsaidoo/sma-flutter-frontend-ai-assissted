@@ -1,3 +1,21 @@
+import '../../notifications/domain/school_notification_models.dart'
+    show notificationTime;
+
+class GuardianProfileNotice {
+  GuardianProfileNotice.fromJson(Map<String, dynamic> json)
+    : id = _integer(json['id']),
+      approved = json['status'] == 'APPROVED',
+      read = json['read'] == true,
+      createdAt = notificationTime(json['createdAt']);
+
+  final int id;
+  final bool approved, read;
+  final DateTime? createdAt;
+  String get title => approved
+      ? 'Your profile change was approved'
+      : 'Your profile change was rejected';
+}
+
 class GuardianPortalSnapshot {
   const GuardianPortalSnapshot({
     required this.guardianName,
@@ -12,6 +30,7 @@ class GuardianPortalSnapshot {
     required this.children,
     required this.calendarEvents,
     this.feeNotifications = const [],
+    this.profileNotifications = const [],
     this.pendingFamilyConfirmations = const [],
   });
 
@@ -27,6 +46,10 @@ class GuardianPortalSnapshot {
   final List<GuardianChildSummary> children;
   final List<GuardianCalendarEvent> calendarEvents;
   final List<GuardianFeeNotification> feeNotifications;
+  final List<GuardianProfileNotice> profileNotifications;
+  int get unreadCount =>
+      unreadFeeNotifications +
+      profileNotifications.where((n) => !n.read).length;
   final List<String> pendingFamilyConfirmations;
   int get unreadFeeNotifications =>
       feeNotifications.where((notice) => notice.unread).length;
@@ -46,6 +69,9 @@ class GuardianPortalSnapshot {
       children: _list(json['children'])
           .map((item) => GuardianChildSummary.fromJson(_map(item)))
           .toList(growable: false),
+      profileNotifications: _list(json['profileNotifications'])
+          .map((item) => GuardianProfileNotice.fromJson(_map(item)))
+          .toList(growable: false),
       feeNotifications: _list(json['feeNotifications'])
           .map((item) => GuardianFeeNotification.fromJson(_map(item)))
           .toList(growable: false),
@@ -60,6 +86,7 @@ class GuardianFeeNotification {
   GuardianFeeNotification.fromJson(Map<String, dynamic> json)
     : id = _integer(json['id']),
       title = _text(json['title']),
+      time = notificationTime(json['createdAt']),
       createdAt = _dateText(json['createdAt']),
       readAt = _dateText(json['readAt']),
       changes = _list(json['changes'])
@@ -68,6 +95,7 @@ class GuardianFeeNotification {
 
   final int id;
   final String title, createdAt, readAt;
+  final DateTime? time;
   final List<GuardianFeeChange> changes;
   bool get unread => readAt.isEmpty;
 }

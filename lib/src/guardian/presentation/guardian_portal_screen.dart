@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import '../../common/public_id.dart';
+import '../../notifications/presentation/notification_center.dart';
+import '../../common/profile_change_fields.dart';
 import 'package:flutter/material.dart';
 
 import '../../platform/presentation/document_opener.dart';
@@ -97,6 +99,16 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
       if (current.length != previous.length ||
           current.any((notice) => known[notice.id] != notice.readAt)) {
         _refresh();
+        return;
+      }
+      final profiles = await widget.api.profileNotifications();
+      if (!mounted || widget.api.schoolId != school || _snapshot != displayed) {
+        return;
+      }
+      final old = {for (final n in snapshot.profileNotifications) n.id: n.read};
+      if (profiles.length != old.length ||
+          profiles.any((n) => old[n.id] != n.read)) {
+        _refresh();
       }
     } catch (_) {
       // The next refresh or poll can retry without interrupting the portal.
@@ -144,6 +156,144 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         _snapshot = widget.api.dashboard();
       }
     });
+  }
+
+  Future<void> _openProfileNotice(GuardianProfileNotice n) async {
+    final school = widget.api.schoolId;
+    if (!n.read && !widget.api.impersonating) {
+      try {
+        await widget.api.markNotificationsRead(
+          profiles: [n.id],
+          fees: const [],
+        );
+        if (mounted && widget.api.schoolId == school) _refresh();
+      } catch (_) {
+        if (mounted && widget.api.schoolId == school) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not mark this update as read.'),
+            ),
+          );
+        }
+      }
+    }
+    if (!mounted || widget.api.schoolId != school) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('Profile change')),
+          body: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(n.title, style: Theme.of(context).textTheme.titleLarge),
+              if (n.createdAt != null)
+                Text(
+                  MaterialLocalizations.of(
+                    context,
+                  ).formatMediumDate(n.createdAt!.toLocal()),
+                ),
+              if (!n.approved)
+                const Text(
+                  'Your recorded details remain unchanged. Contact the school if you have questions.',
+                ),
+              const SizedBox(height: 16),
+              _GuardianStoredDetailsCard(api: widget.api),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openNotices(GuardianPortalSnapshot displayed) async {
+    final school = widget.api.schoolId;
+    final viewing = widget.api.impersonating;
+    if (viewing && !await _allowTab('messages')) return;
+    if (!mounted || widget.api.schoolId != school) return;
+    final target = await showNotificationCenter<Object>(
+      context: context,
+      readOnly: viewing,
+      load: (unreadOnly) async {
+        final data = viewing ? displayed : await widget.api.dashboard();
+        if (!mounted ||
+            widget.api.schoolId != school ||
+            data.pendingFamilyConfirmations.isNotEmpty) {
+          throw StateError('Parent account changed');
+        }
+        if (!viewing) {
+          setState(() {
+            _snapshot = Future.value(data);
+          });
+        }
+        final entries =
+            <Notice<Object>>[
+              for (final n in data.profileNotifications)
+                if (!unreadOnly || !n.read)
+                  Notice(
+                    target: n,
+                    title: n.title,
+                    subject: data.schoolName,
+                    link: 'View profile',
+                    time: n.createdAt,
+                    icon: n.approved
+                        ? Icons.person_outline_rounded
+                        : Icons.cancel_outlined,
+                    color: n.approved
+                        ? const Color(0xFF006A60)
+                        : const Color(0xFFA13850),
+                    unread: !n.read,
+                  ),
+              for (final n in data.feeNotifications)
+                if (!unreadOnly || n.unread)
+                  for (final child in n.changes)
+                    Notice(
+                      target: (n, child.studentId),
+                      title: n.title,
+                      subject: [
+                        child.studentName,
+                        child.termLabel,
+                      ].where((s) => s.isNotEmpty).join(' · '),
+                      link: 'View fees',
+                      time: n.time,
+                      icon: Icons.receipt_long_outlined,
+                      color: const Color(0xFF2C60AD),
+                      unread: n.unread,
+                    ),
+            ]..sort(
+              (a, b) => (b.time?.millisecondsSinceEpoch ?? 0).compareTo(
+                a.time?.millisecondsSinceEpoch ?? 0,
+              ),
+            );
+        return NoticeFeed(
+          entries,
+          unreadCount: data.unreadCount,
+          markAllRead: viewing
+              ? null
+              : () async {
+                  if (!mounted ||
+                      widget.api.schoolId != school ||
+                      widget.api.impersonating) {
+                    return;
+                  }
+                  await widget.api.markNotificationsRead(
+                    profiles: [
+                      for (final n in data.profileNotifications)
+                        if (!n.read) n.id,
+                    ],
+                    fees: [
+                      for (final n in data.feeNotifications)
+                        if (n.unread) n.id,
+                    ],
+                  );
+                },
+        );
+      },
+    );
+    if (!mounted || school != widget.api.schoolId) return;
+    if (target is GuardianProfileNotice) await _openProfileNotice(target);
+    if (target is (GuardianFeeNotification, String)) {
+      await _markFeeNoticeRead(target.$1, target.$2);
+    }
   }
 
   Future<void> _markFeeNoticeRead(
@@ -201,6 +351,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         return Scaffold(
           backgroundColor: const Color(0xFFF4F7F6),
           appBar: _ParentAppBar(
+            unreadCount: data?.unreadCount ?? 0,
+            onNotifications: data == null ? null : () => _openNotices(data),
             schoolName: data?.schoolName ?? 'Parent portal',
             term: data == null ? '' : '${data.termName} · ${data.academicYear}',
             guardianName: data?.guardianName ?? '',
@@ -234,7 +386,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                         if (wide)
                           _ParentDesktopNavigation(
                             selectedIndex: _page,
-                            unreadCount: data.unreadFeeNotifications,
+                            unreadCount: data.unreadCount,
                             onSelected: _openPage,
                             onLogout: widget.api.impersonating ? null : widget.onLogout,
                           ),
@@ -261,11 +413,11 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                     NavigationDestination(
                       icon: _MessageNavIcon(
                         selected: false,
-                        unreadCount: data?.unreadFeeNotifications ?? 0,
+                        unreadCount: data?.unreadCount ?? 0,
                       ),
                       selectedIcon: _MessageNavIcon(
                         selected: true,
-                        unreadCount: data?.unreadFeeNotifications ?? 0,
+                        unreadCount: data?.unreadCount ?? 0,
                       ),
                       label: 'Messages',
                     ),
@@ -323,6 +475,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         onReadNotice: (notice) => _markFeeNoticeRead(notice),
       ),
       2 => _ParentMessages(
+        profiles: data.profileNotifications,
+        onProfile: _openProfileNotice,
         notices: data.feeNotifications,
         onRead: (notice) => _markFeeNoticeRead(notice),
         onOpenFees: (notice, studentId) =>
@@ -340,7 +494,11 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
 }
 
 class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
+  final VoidCallback? onNotifications;
+  final int unreadCount;
   const _ParentAppBar({
+    required this.unreadCount,
+    required this.onNotifications,
     required this.schoolName,
     required this.term,
     required this.guardianName,
@@ -461,6 +619,15 @@ class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
             ),
           ),
         if (!compact) const SizedBox(width: 14),
+        IconButton(
+          tooltip: 'Notifications',
+          onPressed: onNotifications,
+          icon: Badge.count(
+            count: unreadCount,
+            isLabelVisible: unreadCount > 0,
+            child: const Icon(Icons.notifications_none_rounded),
+          ),
+        ),
         if (onPayFees != null && compact)
           IconButton(
             key: const Key('guardian-pay-fees'),
@@ -812,46 +979,61 @@ class _GuardianUpcomingEvents extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE1F3EF),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.event_outlined,
-                  color: Color(0xFF087F72),
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Upcoming events',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                if (constraints.maxWidth >= 420) ...[
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE1F3EF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.event_outlined,
+                      color: Color(0xFF087F72),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Upcoming events',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Important dates from the school calendar.',
-                      style: TextStyle(color: Color(0xFF68778C), fontSize: 12),
-                    ),
-                  ],
+                      SizedBox(height: 2),
+                      Text(
+                        'Important dates from the school calendar.',
+                        style: TextStyle(
+                          color: Color(0xFF68778C),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              TextButton(
-                key: const Key('guardian-open-calendar'),
-                onPressed: onOpenCalendar,
-                child: const Text('View calendar'),
-              ),
-            ],
+                if (constraints.maxWidth < 360)
+                  IconButton(
+                    key: const Key('guardian-open-calendar'),
+                    tooltip: 'View calendar',
+                    onPressed: onOpenCalendar,
+                    icon: const Icon(Icons.calendar_month_outlined),
+                  )
+                else
+                  TextButton(
+                    key: const Key('guardian-open-calendar'),
+                    onPressed: onOpenCalendar,
+                    child: const Text('View calendar'),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           if (visible.isEmpty)
@@ -5202,7 +5384,11 @@ class _InlineLoadError extends StatelessWidget {
 }
 
 class _ParentMessages extends StatefulWidget {
+  final List<GuardianProfileNotice> profiles;
+  final ValueChanged<GuardianProfileNotice> onProfile;
   const _ParentMessages({
+    required this.profiles,
+    required this.onProfile,
     required this.notices,
     required this.onRead,
     required this.onOpenFees,
@@ -5224,6 +5410,39 @@ class _ParentMessagesState extends State<_ParentMessages> {
     subtitle:
         'Read school announcements and contact the right office without searching for a staff member.',
     children: [
+      if (widget.profiles.isNotEmpty)
+        _Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Profile updates',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+              for (final n in widget.profiles)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    n.approved
+                        ? Icons.check_circle_outline
+                        : Icons.cancel_outlined,
+                  ),
+                  title: Text(n.title),
+                  subtitle: n.createdAt == null
+                      ? null
+                      : Text(
+                          MaterialLocalizations.of(
+                            context,
+                          ).formatMediumDate(n.createdAt!.toLocal()),
+                        ),
+                  trailing: n.read
+                      ? const Icon(Icons.chevron_right)
+                      : const Text('New'),
+                  onTap: () => widget.onProfile(n),
+                ),
+            ],
+          ),
+        ),
       if (widget.notices.isNotEmpty)
         _FeeUpdateHistory(
           notices: widget.notices,
@@ -7905,8 +8124,11 @@ Future<bool> _showProfileEditor(
   BuildContext context,
   GuardianPortalApiClient api,
 ) async {
-  GuardianProfile profile;
+  final change = ProfileChangeDraft();
+  final GuardianProfile profile;
+  final Map<String, dynamic> details;
   try {
+    details = await api.profileChangeContext();
     profile = await api.profile();
   } catch (error) {
     if (context.mounted) {
@@ -7917,140 +8139,176 @@ Future<bool> _showProfileEditor(
     return false;
   }
   if (!context.mounted) return false;
-  final email = TextEditingController(text: profile.email);
-  final phone = TextEditingController(text: profile.phoneNumber);
-  final address = TextEditingController(text: profile.residentialAddress);
-  final occupation = TextEditingController(
-    text: profile.occupations.join(', '),
-  );
+  var email = profile.email;
+  var phone = profile.phoneNumber;
+  var address = profile.residentialAddress;
+  var occupation = profile.occupations.join(', ');
   var emailNotices = profile.emailNotifications;
   var smsNotices = profile.smsNotifications;
   var saving = false;
+  String? problem;
   final changed = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (sheetContext) => StatefulBuilder(
-      builder: (sheetContext, setSheetState) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          22,
-          0,
-          22,
-          22 + MediaQuery.viewInsetsOf(sheetContext).bottom,
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Edit contact details',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
-              ),
-              const SizedBox(height: 5),
-              const Text(
-                'Official names and identity information must be corrected through the school office.',
-                style: TextStyle(color: Color(0xFF68778C), height: 1.4),
-              ),
-              const SizedBox(height: 18),
-              TextFormField(
-                controller: email,
-                decoration: const InputDecoration(labelText: 'Email'),
-              ),
-              const SizedBox(height: 13),
-              TextFormField(
-                controller: phone,
-                decoration: const InputDecoration(labelText: 'Phone number'),
-              ),
-              const SizedBox(height: 13),
-              TextField(
-                controller: address,
-                minLines: 2,
-                maxLines: 3,
-                decoration: InputDecoration(
-                  labelText: 'Home address',
-                  alignLabelWithHint: true,
-                ),
-              ),
-              const SizedBox(height: 13),
-              TextField(
-                controller: occupation,
-                decoration: const InputDecoration(
-                  labelText: 'Occupation',
-                  hintText: 'Separate multiple entries with commas',
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Email notifications'),
-                value: emailNotices,
-                onChanged: (value) => setSheetState(() => emailNotices = value),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('SMS notifications'),
-                value: smsNotices,
-                onChanged: (value) => setSheetState(() => smsNotices = value),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          if (email.text.trim().isEmpty) {
-                            ScaffoldMessenger.of(sheetContext).showSnackBar(
-                              const SnackBar(
-                                content: Text('Enter an email address.'),
-                              ),
-                            );
-                            return;
-                          }
-                          setSheetState(() => saving = true);
-                          try {
-                            await api.updateProfile(
-                              email: email.text.trim(),
-                              phoneNumber: phone.text.trim(),
-                              residentialAddress: address.text.trim(),
-                              occupations: occupation.text
-                                  .split(',')
-                                  .map((v) => v.trim())
-                                  .where((v) => v.isNotEmpty)
-                                  .toList(),
-                              emailNotifications: emailNotices,
-                              smsNotifications: smsNotices,
-                            );
-                            if (sheetContext.mounted) {
-                              Navigator.of(sheetContext).pop(true);
-                            }
-                          } catch (error) {
-                            if (sheetContext.mounted) {
-                              setSheetState(() => saving = false);
-                              ScaffoldMessenger.of(sheetContext).showSnackBar(
-                                SnackBar(content: Text(_errorText(error))),
-                              );
-                            }
-                          }
-                        },
-                  child: Text(saving ? 'Saving…' : 'Save changes'),
-                ),
-              ),
-            ],
+    builder: (context) => StatefulBuilder(
+      builder: (context, update) {
+        Future<void> submit() async {
+          final issue = email.trim().isEmpty
+              ? 'Enter an email address.'
+              : change.validate(details, parent: true);
+          if (issue != null) {
+            update(() => problem = issue);
+            return;
+          }
+          update(() => saving = true);
+          try {
+            await api.submitProfileChange(
+              change.request(details, {
+                'portal': {
+                  'email': email.trim(),
+                  'phoneNumber': phone.trim(),
+                  'residentialAddress': address.trim(),
+                  'occupations': occupation
+                      .split(',')
+                      .map((v) => v.trim())
+                      .where((v) => v.isNotEmpty)
+                      .toList(),
+                  'emailNotifications': emailNotices,
+                  'smsNotifications': smsNotices,
+                },
+              }),
+            );
+            if (context.mounted) Navigator.of(context).pop(true);
+          } catch (error) {
+            if (context.mounted) {
+              update(() {
+                saving = false;
+                problem = _errorText(error);
+              });
+            }
+          }
+        }
+
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            22,
+            0,
+            22,
+            22 + MediaQuery.viewInsetsOf(context).bottom,
           ),
-        ),
-      ),
+          child: SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Edit contact details',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 5),
+                  const Text(
+                    'Contact the school office to correct official names or identity information.',
+                    style: TextStyle(color: Color(0xFF68778C), height: 1.4),
+                  ),
+                  const SizedBox(height: 18),
+                  TextFormField(
+                    initialValue: email,
+                    enabled: !saving,
+                    onChanged: (text) => email = text,
+                    decoration: const InputDecoration(labelText: 'Email'),
+                  ),
+                  const SizedBox(height: 13),
+                  TextFormField(
+                    initialValue: phone,
+                    enabled: !saving,
+                    onChanged: (text) => phone = text,
+                    decoration: const InputDecoration(
+                      labelText: 'Phone number',
+                    ),
+                  ),
+                  const SizedBox(height: 13),
+                  TextFormField(
+                    initialValue: address,
+                    enabled: !saving,
+                    onChanged: (text) => address = text,
+                    minLines: 2,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Home address',
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  const SizedBox(height: 13),
+                  TextFormField(
+                    initialValue: occupation,
+                    enabled: !saving,
+                    onChanged: (text) => occupation = text,
+                    decoration: const InputDecoration(
+                      labelText: 'Occupation',
+                      hintText: 'Separate multiple entries with commas',
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Email notifications'),
+                    value: emailNotices,
+                    onChanged: saving
+                        ? null
+                        : (v) => update(() => emailNotices = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('SMS notifications'),
+                    value: smsNotices,
+                    onChanged: saving
+                        ? null
+                        : (v) => update(() => smsNotices = v),
+                  ),
+                  const SizedBox(height: 18),
+                  ProfileChangeFields(
+                    record: 'parent',
+                    draft: change,
+                    data: details,
+                    parent: true,
+                    enabled: !saving,
+                    onChanged: () => update(() => problem = null),
+                  ),
+                  if (problem != null)
+                    Text(
+                      problem!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: saving || details['pending'] == true
+                          ? null
+                          : submit,
+                      child: Text(
+                        saving ? 'Submitting…' : 'Submit for approval',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     ),
   );
-  email.dispose();
-  phone.dispose();
-  address.dispose();
-  occupation.dispose();
   if (changed == true && context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Your details were updated.')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Your changes have been submitted for approval.'),
+      ),
+    );
   }
   return changed == true;
 }

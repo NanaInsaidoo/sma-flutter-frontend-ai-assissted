@@ -1,4 +1,5 @@
 import '../../common/public_id.dart';
+import '../../common/profile_change_fields.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 
@@ -271,24 +272,28 @@ class _StaffScreenState extends State<StaffScreen> {
   Future<void> _editStaff(_StaffMember staff) async {
     final schoolId = widget.customSchoolId?.trim() ?? '';
     if (schoolId.isEmpty) return;
-    final result = await showDialog<_EditStaffResult>(
-      context: context,
-      builder: (context) => _EditStaffDialog(staff: staff),
-    );
-    if (result == null || !mounted) return;
     try {
-      await _apiClient().updateSchoolUser(
-        customSchoolId: schoolId,
-        userId: staff.id,
-        body: {
-          'firstName': result.firstName,
-          'lastName': result.lastName,
-          'email': result.email,
-          'phoneNumber': result.phoneNumber,
-        },
+      final api = _apiClient();
+      final details = await api.profileChangeContext(schoolId, staff.id);
+      if (!mounted) return;
+      final result = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _EditStaffDialog(
+          staff: staff,
+          data: details,
+          submit: (body) => api.submitProfileChange(schoolId, staff.id, body),
+        ),
       );
-      await _loadStaff();
-      if (mounted) _showMessage('Staff profile updated.');
+      if (result == null || !mounted) return;
+      if (result == 'APPLIED') await _loadStaff();
+      if (mounted) {
+        _showMessage(
+          result == 'PENDING_APPROVAL'
+              ? 'Staff changes submitted for approval. The current record is unchanged.'
+              : 'Staff onboarding details saved.',
+        );
+      }
     } on StaffApiException catch (error) {
       if (mounted) _showMessage(error.message);
     }
@@ -2456,6 +2461,8 @@ class _StaffProfilePageState extends State<_StaffProfilePage> {
         return _EmploymentReferencesTab(
           key: ValueKey('staff-references-${staff.staffProfileId}'),
           staffId: staff.staffProfileId,
+          userId: staff.id,
+          school: widget.customSchoolId,
           apiClient: widget.apiClient,
         );
       case _StaffProfileTab.payroll:
@@ -2685,30 +2692,24 @@ class _RoleSelectionResult {
   final List<String> roles;
 }
 
-class _EditStaffResult {
-  const _EditStaffResult({
-    required this.firstName,
-    required this.lastName,
-    required this.email,
-    required this.phoneNumber,
+class _EditStaffDialog extends StatefulWidget {
+  const _EditStaffDialog({
+    required this.staff,
+    required this.data,
+    required this.submit,
   });
 
-  final String firstName;
-  final String lastName;
-  final String email;
-  final String phoneNumber;
-}
-
-class _EditStaffDialog extends StatefulWidget {
-  const _EditStaffDialog({required this.staff});
-
   final _StaffMember staff;
+  final Map<String, dynamic> data;
+  final Future<String> Function(Map<String, dynamic>) submit;
 
   @override
   State<_EditStaffDialog> createState() => _EditStaffDialogState();
 }
 
 class _EditStaffDialogState extends State<_EditStaffDialog> {
+  final _change = ProfileChangeDraft();
+  bool _saving = false;
   late final TextEditingController _firstName;
   late final TextEditingController _lastName;
   late final TextEditingController _email;
@@ -2718,14 +2719,14 @@ class _EditStaffDialogState extends State<_EditStaffDialog> {
   @override
   void initState() {
     super.initState();
-    _firstName = TextEditingController(text: widget.staff.firstName);
-    _lastName = TextEditingController(text: widget.staff.lastName);
-    _email = TextEditingController(
-      text: widget.staff.email == 'Not provided' ? '' : widget.staff.email,
-    );
-    _phone = TextEditingController(
-      text: widget.staff.phone == 'Not provided' ? '' : widget.staff.phone,
-    );
+    final current = widget.data['current'] as Map?;
+    String field(String key, String fallback) => current != null
+        ? current[key]?.toString() ?? ''
+        : fallback == 'Not provided' ? '' : fallback;
+    _firstName = TextEditingController(text: field('firstName', widget.staff.firstName));
+    _lastName = TextEditingController(text: field('lastName', widget.staff.lastName));
+    _email = TextEditingController(text: field('email', widget.staff.email));
+    _phone = TextEditingController(text: field('phoneNumber', widget.staff.phone));
   }
 
   @override
@@ -2737,7 +2738,7 @@ class _EditStaffDialogState extends State<_EditStaffDialog> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
     final firstName = _firstName.text.trim();
     final lastName = _lastName.text.trim();
     final email = _email.text.trim();
@@ -2756,17 +2757,34 @@ class _EditStaffDialogState extends State<_EditStaffDialog> {
       );
       return;
     }
-    Navigator.pop(
-      context,
-      _EditStaffResult(
-        firstName: firstName,
-        lastName: lastName,
-        email: email,
-        phoneNumber: _phone.text.trim().startsWith('+')
-            ? _phone.text.trim().replaceAll(' ', '')
-            : digits,
-      ),
-    );
+    final validation = _change.validate(widget.data);
+    if (validation != null) {
+      setState(() => _error = validation);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.submit(
+        _change.request(widget.data, {
+          'profile': {
+            'firstName': firstName,
+            'lastName': lastName,
+            'email': email,
+            'phoneNumber': _phone.text.trim().startsWith('+')
+                ? '+$digits'
+                : digits,
+          },
+        }),
+      );
+      if (mounted) Navigator.pop(context, result);
+    } on StaffApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -2811,6 +2829,14 @@ class _EditStaffDialogState extends State<_EditStaffDialog> {
                 keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(labelText: 'Phone'),
               ),
+              const SizedBox(height: 16),
+              ProfileChangeFields(
+                record: 'staff',
+                draft: _change,
+                data: widget.data,
+                enabled: !_saving,
+                onChanged: () => setState(() => _error = null),
+              ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 Align(
@@ -2830,7 +2856,16 @@ class _EditStaffDialogState extends State<_EditStaffDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _save, child: const Text('Save changes')),
+        FilledButton(
+          onPressed: _saving || widget.data['pending'] == true ? null : _save,
+          child: Text(
+            _saving
+                ? 'Saving…'
+                : widget.data['requiresApproval'] == false
+                ? 'Save changes'
+                : 'Submit for approval',
+          ),
+        ),
       ],
     );
   }
@@ -3458,9 +3493,13 @@ class _EmploymentReferencesTab extends StatefulWidget {
   const _EmploymentReferencesTab({
     super.key,
     required this.staffId,
+    required this.userId,
+    required this.school,
     required this.apiClient,
   });
 
+  final String userId;
+  final String school;
   final String staffId;
   final StaffApiClient apiClient;
 
@@ -3489,49 +3528,48 @@ class _EmploymentReferencesTabState extends State<_EmploymentReferencesTab> {
     });
   }
 
-  Future<void> _editReference([StaffEmploymentReference? reference]) async {
-    final saved = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => _ReferenceEditorDialog(
-        staffId: widget.staffId,
-        apiClient: widget.apiClient,
-        initial: reference,
-      ),
-    );
-    if (!mounted || saved != true) return;
-    _reload();
-    _showMessage(reference == null ? 'Reference added.' : 'Reference updated.');
-  }
-
-  Future<void> _removeReference(StaffEmploymentReference reference) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove reference?'),
-        content: Text('Remove ${reference.name} from this staff profile?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
+  Future<void> _editReference([
+    StaffEmploymentReference? reference,
+    bool remove = false,
+  ]) async {
+    if (_removing) return;
     setState(() => _removing = true);
     try {
-      await widget.apiClient.deleteEmploymentReference(
-        staffId: widget.staffId,
-        referenceId: reference.id,
+      final target = int.tryParse(widget.userId) == null
+          ? 'record-${widget.staffId}'
+          : widget.userId;
+      final details = await widget.apiClient.profileChangeContext(
+        widget.school,
+        target,
       );
       if (!mounted) return;
-      _reload();
-      _showMessage('Reference removed.');
+      final saved = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ReferenceEditorDialog(
+          initial: reference,
+          remove: remove,
+          data: details,
+          submit: (body) => widget.apiClient.submitProfileChange(
+            widget.school,
+            target,
+            body,
+          ),
+        ),
+      );
+      if (!mounted || saved != true) return;
+      if (details['requiresApproval'] == false) {
+        _reload();
+        _showMessage(
+          remove
+              ? 'Reference removed.'
+              : reference == null
+              ? 'Reference added.'
+              : 'Reference updated.',
+        );
+      } else {
+        _showMessage('Reference change submitted for approval.');
+      }
     } on StaffApiException catch (error) {
       if (mounted) _showMessage(error.message);
     } finally {
@@ -3631,7 +3669,7 @@ class _EmploymentReferencesTabState extends State<_EmploymentReferencesTab> {
                         reference: reference,
                         enabled: !_removing,
                         onEdit: () => _editReference(reference),
-                        onRemove: () => _removeReference(reference),
+                        onRemove: () => _editReference(reference, true),
                       ),
                   ],
                 ],
@@ -3755,13 +3793,14 @@ class _EmploymentReferenceRecord extends StatelessWidget {
 
 class _ReferenceEditorDialog extends StatefulWidget {
   const _ReferenceEditorDialog({
-    required this.staffId,
-    required this.apiClient,
+    required this.remove,
+    required this.data,
+    required this.submit,
     this.initial,
   });
-
-  final String staffId;
-  final StaffApiClient apiClient;
+  final Map<String, dynamic> data;
+  final Future<String> Function(Map<String, dynamic>) submit;
+  final bool remove;
   final StaffEmploymentReference? initial;
 
   @override
@@ -3769,6 +3808,7 @@ class _ReferenceEditorDialog extends StatefulWidget {
 }
 
 class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
+  final _change = ProfileChangeDraft();
   late final _ReferenceForm _reference = _ReferenceForm(
     initial: widget.initial,
   );
@@ -3787,7 +3827,13 @@ class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
       _submitted = true;
       _error = null;
     });
-    if (_reference.validationErrors(allowEmpty: false).isNotEmpty) {
+    final validation = _change.validate(widget.data);
+    if (validation != null) {
+      setState(() => _error = validation);
+      return;
+    }
+    if (!widget.remove &&
+        _reference.validationErrors(allowEmpty: false).isNotEmpty) {
       _reference.scrollToFirstError(allowEmpty: false);
       return;
     }
@@ -3795,18 +3841,19 @@ class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
     setState(() => _saving = true);
     try {
       final initial = widget.initial;
-      if (initial == null) {
-        await widget.apiClient.createEmploymentReference(
-          staffId: widget.staffId,
-          body: _reference.toJson(),
-        );
-      } else {
-        await widget.apiClient.updateEmploymentReference(
-          staffId: widget.staffId,
-          referenceId: initial.id,
-          body: _reference.toJson(),
-        );
-      }
+      await widget.submit(
+        _change.request(widget.data, {
+          'reference': {
+            if (!widget.remove) ..._reference.toJson(),
+            if (initial != null) 'id': int.parse(initial.id),
+            'operation': widget.remove
+                ? 'remove'
+                : initial == null
+                ? 'add'
+                : 'edit',
+          },
+        }),
+      );
       if (mounted) Navigator.pop(context, true);
     } on StaffApiException catch (error) {
       if (!mounted) return;
@@ -3824,7 +3871,11 @@ class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
       child: AlertDialog(
         scrollable: true,
         title: Text(
-          widget.initial == null ? 'Add reference' : 'Edit reference',
+          widget.remove
+              ? 'Remove reference?'
+              : widget.initial == null
+              ? 'Add reference'
+              : 'Edit reference',
         ),
         content: SizedBox(
           width: 460,
@@ -3836,15 +3887,26 @@ class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
                 _DrawerError(message: _error!),
                 const SizedBox(height: 12),
               ],
-              _ReferenceFields(
-                reference: _reference,
-                index: 0,
-                showErrors: _submitted,
+              if (widget.remove)
+                Text('Remove ${widget.initial!.name} from this staff profile?')
+              else
+                _ReferenceFields(
+                  reference: _reference,
+                  index: 0,
+                  showErrors: _submitted,
+                  enabled: !_saving,
+                  allowEmpty: false,
+                  onChanged: () {
+                    if (_error != null) setState(() => _error = null);
+                  },
+                ),
+              const SizedBox(height: 14),
+              ProfileChangeFields(
+                record: 'staff',
+                data: widget.data,
+                draft: _change,
                 enabled: !_saving,
-                allowEmpty: false,
-                onChanged: () {
-                  if (_error != null) setState(() => _error = null);
-                },
+                onChanged: () => setState(() => _error = null),
               ),
             ],
           ),
@@ -3856,7 +3918,15 @@ class _ReferenceEditorDialogState extends State<_ReferenceEditorDialog> {
           ),
           FilledButton(
             onPressed: _saving ? null : _save,
-            child: Text(_saving ? 'Saving…' : 'Save reference'),
+            child: Text(
+              _saving
+                  ? 'Saving…'
+                  : widget.data['requiresApproval'] != false
+                  ? 'Submit for approval'
+                  : widget.remove
+                  ? 'Remove'
+                  : 'Save reference',
+            ),
           ),
         ],
       ),

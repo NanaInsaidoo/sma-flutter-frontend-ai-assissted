@@ -90,17 +90,24 @@ class StaffApiClient {
     return StaffUserRecord.fromJson(_decodeMap(response));
   }
 
-  Future<StaffUserRecord> updateSchoolUser({
-    required String customSchoolId,
-    required String userId,
-    required Map<String, dynamic> body,
-  }) async {
+  Future<Map<String, dynamic>> profileChangeContext(
+    String school,
+    String userId,
+  ) async => _decodeMap(
+    await _send('GET', '/api/schools/$school/profile-changes/STAFF/$userId'),
+  );
+
+  Future<String> submitProfileChange(
+    String school,
+    String userId,
+    Map<String, dynamic> body,
+  ) async {
     final response = await _send(
-      'PUT',
-      '/api/user-management/schools/${Uri.encodeComponent(customSchoolId)}/users/${Uri.encodeComponent(userId)}',
+      'POST',
+      '/api/schools/$school/profile-changes/STAFF/$userId',
       body: body,
     );
-    return StaffUserRecord.fromJson(_decodeMap(response));
+    return _decodeMap(response)['status'] as String;
   }
 
   Future<void> suspendSchoolUser({

@@ -57,6 +57,9 @@ import '../../shop/presentation/school_shop_screen.dart';
 import '../../readiness/data/school_readiness_repository.dart';
 import '../../readiness/domain/school_readiness.dart';
 import '../../notifications/data/school_notification_api_client.dart';
+import '../../notifications/presentation/school_notifications.dart';
+import '../../notifications/presentation/notification_center.dart';
+import '../../staff_authorisations/presentation/staff_authorisations_screen.dart';
 import '../../notifications/domain/school_notification_models.dart';
 import '../../reports/domain/report_access_policy.dart';
 import '../../reports/presentation/reports_library_screen.dart';
@@ -353,11 +356,17 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   Future<void> _refreshVisibleSummary() async {
     // The approvals view refreshes its inbox and publishes the result here.
     if (_selectedPage == _SchoolAdminPage.approvals) return;
+    final previousNotices = _notifications;
     final previousInbox = _approvalInbox;
     final previousDashboard = _dashboard;
     final previousSummary = _feeWorkflowSummary;
     final onDashboard = _selectedPage == _SchoolAdminPage.dashboard;
     await Future.wait([
+      _loadNotifications().then<void>((notices) {
+        if (mounted && notices != null && _notifications == previousNotices) {
+          _updateNotificationCount(notices);
+        }
+      }),
       _loadApprovalInbox().then<void>((inbox) {
         if (mounted && inbox != null && _approvalInbox == previousInbox) {
           setState(() {
@@ -402,7 +411,10 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
 
   Future<DashboardSnapshot> _loadDashboard() {
     return Future.sync(
-      () => widget.repository.getAdministratorDashboard(_schoolId),
+      () => widget.repository.getAdministratorDashboard(
+        _schoolId,
+        activeRole: _activeRole,
+      ),
     ).then((value) => value);
   }
 
@@ -452,24 +464,12 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
     }
   }
 
-  void _refreshNotifications() {
-    if (!mounted) return;
-    setState(() => _notifications = _loadNotifications());
-  }
-
-  void _openNotifications() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _SchoolNotificationsSheet(
-        inbox: _notifications,
-        schoolId: _schoolId,
-        accessToken: widget.accessToken,
-        onRefreshAccessToken: widget.onRefreshAccessToken,
-        onChanged: _refreshNotifications,
-      ),
-    );
+  void _updateNotificationCount(SchoolNotificationInbox value) {
+    if (mounted) {
+      setState(() {
+        _notifications = Future.value(value);
+      });
+    }
   }
 
   void _selectPage(_SchoolAdminPage page, {int? recordId}) {
@@ -770,7 +770,11 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
                       approvalInbox: _approvalInbox,
                       loadApprovalInbox: _loadApprovalInbox,
                       notifications: _notifications,
-                      onOpenNotifications: _openNotifications,
+                      onNotificationsChanged: _updateNotificationCount,
+                      isCurrent: (school, workspace) =>
+                          mounted &&
+                          school == _schoolId &&
+                          workspace == _activeRole,
                       dashboardUnavailable: dashboardUnavailable,
                       onRefresh: _refresh,
                       userDisplayName: widget.userDisplayName,
@@ -878,7 +882,8 @@ class _DashboardBody extends StatelessWidget {
     required this.approvalInbox,
     required this.loadApprovalInbox,
     required this.notifications,
-    required this.onOpenNotifications,
+    required this.onNotificationsChanged,
+    required this.isCurrent,
     required this.dashboardUnavailable,
     required this.onRefresh,
     this.userDisplayName,
@@ -936,7 +941,8 @@ class _DashboardBody extends StatelessWidget {
   final Future<ApprovalInbox?> approvalInbox;
   final Future<ApprovalInbox?> Function() loadApprovalInbox;
   final Future<SchoolNotificationInbox?> notifications;
-  final VoidCallback onOpenNotifications;
+  final ValueChanged<SchoolNotificationInbox> onNotificationsChanged;
+  final bool Function(String school, String? role) isCurrent;
   final bool dashboardUnavailable;
   final VoidCallback onRefresh;
   final String? userDisplayName;
@@ -1009,7 +1015,8 @@ class _DashboardBody extends StatelessWidget {
               showMenu: showMenu,
               userDisplayName: userDisplayName,
               notifications: notifications,
-              onNotifications: onOpenNotifications,
+              approvalInbox: approvalInbox,
+              onNotifications: () => _openNotifications(context),
             ),
             if (selectedPage == _SchoolAdminPage.dashboard)
               FutureBuilder<ApprovalInbox?>(
@@ -1084,6 +1091,122 @@ class _DashboardBody extends StatelessWidget {
     );
   }
 
+  void _openApprovalSource(BuildContext context, ApprovalItem item) {
+    if (item.sourcePage == 'fees') {
+      onSelectPage(_SchoolAdminPage.fees);
+    } else if (item.sourcePage == 'students') {
+      final studentId = item.linkedStudentId;
+      if (studentId.isNotEmpty) {
+        onOpenStudentProfile(studentId);
+      } else {
+        onSelectPage(_SchoolAdminPage.students);
+      }
+    } else if (item.sourcePage == 'incidents') {
+      onSelectPage(_SchoolAdminPage.incidents);
+    } else if (item.sourcePage == 'shop') {
+      onSelectPage(_SchoolAdminPage.shop);
+    } else if (item.sourcePage == 'transactionAccounts') {
+      onSelectPage(
+        _SchoolAdminPage.transactionAccounts,
+        recordId: item.entityId,
+      );
+    } else if (item.sourcePage == 'transactions') {
+      onSelectPage(_SchoolAdminPage.transactions, recordId: item.entityId);
+    } else if (item.sourcePage == 'expenses') {
+      onSelectPage(
+        _SchoolAdminPage.expenses,
+        recordId:
+            item.type == 'FINANCE_REQUISITION' &&
+                item.pending &&
+                item.entityId > 0
+            ? item.entityId
+            : null,
+      );
+    } else if (item.sourcePage == 'assessments') {
+      onSelectPage(_SchoolAdminPage.assessments);
+    } else if (item.type == 'CLASS_EVALUATION') {
+      onOpenClassEvaluationFromInbox(item);
+    } else if (item.sourcePage == 'evaluations') {
+      onSelectPage(_SchoolAdminPage.evaluations);
+    } else if (item.sourcePage == 'finalReports') {
+      onSelectPage(_SchoolAdminPage.finalReports);
+    } else if (item.sourcePage == 'leave') {
+      showLeaveRequestDetails(
+        context: context,
+        requestId: item.entityId,
+        api: LeaveApiClient(
+          schoolId: schoolId,
+          accessToken: accessToken,
+          onRefreshAccessToken: onRefreshAccessToken,
+        ),
+        onChanged: onFeeWorkflowChanged,
+      );
+    } else if (item.sourcePage == 'staff') {
+      onSelectPage(_SchoolAdminPage.staff);
+    } else if (item.sourcePage == 'households') {
+      onSelectPage(_SchoolAdminPage.households);
+    }
+  }
+
+  Future<void> _openNotifications(BuildContext context) async {
+    await openSchoolNotifications(
+      context: context,
+      schoolId: schoolId,
+      isCurrent: () => isCurrent(schoolId, role),
+      readOnly: SchoolAdminImpersonationScope.active(context),
+      notifications: SchoolNotificationApiClient(
+        accessToken: accessToken,
+        onRefreshAccessToken: onRefreshAccessToken,
+      ),
+      approvals: ApprovalApiClient(
+        accessToken: accessToken,
+        onRefreshAccessToken: onRefreshAccessToken,
+      ),
+      onNotifications: onNotificationsChanged,
+      onInboxChanged: onFeeWorkflowChanged,
+      onReload: onFeeWorkflowChanged,
+      onOpenSource: (item) => _openApprovalSource(context, item),
+      onUpdate: (notice) async {
+        if (notice.status == 'PENDING' &&
+            (notice.type == 'ACCESS_AUTHORITY_APPROVAL' ||
+                notice.type == 'ACCESS_EXCEPTION_APPROVAL')) {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (context) => Scaffold(
+                body: SafeArea(
+                  child: StaffAuthorisationsScreen(
+                    customSchoolId: schoolId,
+                    accessToken: accessToken,
+                    onRefreshAccessToken: onRefreshAccessToken,
+                    onBack: () => Navigator.pop(context),
+                    approvalId: notice.sourceId.toString(),
+                    approvalSource: notice.sourceType,
+                  ),
+                ),
+              ),
+            ),
+          );
+          return;
+        }
+        final destination = switch (notice.sourceType) {
+          'ATTENDANCE_LATE_ESCALATION' => _SchoolAdminPage.attendance,
+          'PAYMENT' || 'CLASS_REQUIREMENT' => _SchoolAdminPage.fees,
+          'HOUSEHOLD_PRIMARY_AUDIT' => _SchoolAdminPage.households,
+          'EXPENSE' ||
+          'FINANCE' ||
+          'RECONCILIATION' ||
+          'TOP_UP' => _SchoolAdminPage.expenses,
+          _ => null,
+        };
+        if (destination != null) {
+          onSelectPage(destination);
+        } else {
+          await showNoticeSummary(context, notice.title, notice.message);
+        }
+      },
+    );
+  }
+
   Widget _content(BuildContext context) {
     final delegated = SchoolAdminImpersonationScope.active(context);
     if (delegated &&
@@ -1123,61 +1246,7 @@ class _DashboardBody extends StatelessWidget {
           onRefreshAccessToken: onRefreshAccessToken,
         ),
         onInboxChanged: onFeeWorkflowChanged,
-        onOpenSource: (ApprovalItem item) {
-          if (item.sourcePage == 'fees') {
-            onSelectPage(_SchoolAdminPage.fees);
-          } else if (item.sourcePage == 'students') {
-            final studentId = item.linkedStudentId;
-            if (studentId.isNotEmpty) {
-              onOpenStudentProfile(studentId);
-            } else {
-              onSelectPage(_SchoolAdminPage.students);
-            }
-          } else if (item.sourcePage == 'incidents') {
-            onSelectPage(_SchoolAdminPage.incidents);
-          } else if (item.sourcePage == 'shop') {
-            onSelectPage(_SchoolAdminPage.shop);
-          } else if (item.sourcePage == 'transactionAccounts') {
-            onSelectPage(
-              _SchoolAdminPage.transactionAccounts,
-              recordId: item.entityId,
-            );
-          } else if (item.sourcePage == 'transactions') {
-            onSelectPage(
-              _SchoolAdminPage.transactions,
-              recordId: item.entityId,
-            );
-          } else if (item.sourcePage == 'expenses') {
-            onSelectPage(
-              _SchoolAdminPage.expenses,
-              recordId:
-                  item.type == 'FINANCE_REQUISITION' &&
-                      item.pending &&
-                      item.entityId > 0
-                  ? item.entityId
-                  : null,
-            );
-          } else if (item.sourcePage == 'assessments') {
-            onSelectPage(_SchoolAdminPage.assessments);
-          } else if (item.type == 'CLASS_EVALUATION') {
-            onOpenClassEvaluationFromInbox(item);
-          } else if (item.sourcePage == 'evaluations') {
-            onSelectPage(_SchoolAdminPage.evaluations);
-          } else if (item.sourcePage == 'finalReports') {
-            onSelectPage(_SchoolAdminPage.finalReports);
-          } else if (item.sourcePage == 'leave') {
-            showLeaveRequestDetails(
-              context: context,
-              requestId: item.entityId,
-              api: LeaveApiClient(
-                schoolId: schoolId,
-                accessToken: accessToken,
-                onRefreshAccessToken: onRefreshAccessToken,
-              ),
-              onChanged: onFeeWorkflowChanged,
-            );
-          }
-        },
+        onOpenSource: (item) => _openApprovalSource(context, item),
       );
     }
 
@@ -1812,12 +1881,14 @@ class _TopBar extends StatelessWidget {
     required this.showMenu,
     this.userDisplayName,
     required this.notifications,
+    required this.approvalInbox,
     required this.onNotifications,
   });
   final DashboardSnapshot data;
   final bool showMenu;
   final String? userDisplayName;
   final Future<SchoolNotificationInbox?> notifications;
+  final Future<ApprovalInbox?> approvalInbox;
   final VoidCallback onNotifications;
 
   @override
@@ -1881,11 +1952,17 @@ class _TopBar extends StatelessWidget {
           const SizedBox(width: 8),
           FutureBuilder<SchoolNotificationInbox?>(
             future: notifications,
-            builder: (context, snapshot) => _TopIcon(
-              icon: Icons.notifications_none_rounded,
-              label: 'Notifications',
-              badgeCount: snapshot.data?.unreadCount ?? 0,
-              onTap: onNotifications,
+            builder: (context, snapshot) => FutureBuilder<ApprovalInbox?>(
+              future: approvalInbox,
+              builder: (context, requests) => _TopIcon(
+                icon: Icons.notifications_none_rounded,
+                label: 'Notifications',
+                badgeCount: snapshot.data?.unreadEntries ?? 0,
+                needsAction:
+                    hasSchoolActions(requests.data) ||
+                    snapshot.data?.pendingAccess.isNotEmpty == true,
+                onTap: onNotifications,
+              ),
             ),
           ),
         ],
@@ -1896,250 +1973,6 @@ class _TopBar extends StatelessWidget {
   String _displayName(DashboardSnapshot data, String? userDisplayName) {
     final name = userDisplayName?.trim() ?? '';
     return name.isEmpty ? data.administratorName : name;
-  }
-}
-
-class _SchoolNotificationsSheet extends StatefulWidget {
-  const _SchoolNotificationsSheet({
-    required this.inbox,
-    required this.schoolId,
-    required this.accessToken,
-    required this.onRefreshAccessToken,
-    required this.onChanged,
-  });
-
-  final Future<SchoolNotificationInbox?> inbox;
-  final String schoolId;
-  final String? accessToken;
-  final Future<String?> Function()? onRefreshAccessToken;
-  final VoidCallback onChanged;
-
-  @override
-  State<_SchoolNotificationsSheet> createState() =>
-      _SchoolNotificationsSheetState();
-}
-
-class _SchoolNotificationsSheetState extends State<_SchoolNotificationsSheet> {
-  late Future<SchoolNotificationInbox?> _inbox = widget.inbox;
-  int? _markingRead;
-
-  Future<void> _markRead(SchoolNotificationItem item) async {
-    if (item.read || _markingRead != null) return;
-    setState(() => _markingRead = item.id);
-    try {
-      await SchoolNotificationApiClient(
-        accessToken: widget.accessToken,
-        onRefreshAccessToken: widget.onRefreshAccessToken,
-      ).markRead(schoolId: widget.schoolId, notificationId: item.id);
-      widget.onChanged();
-      if (mounted) {
-        setState(() {
-          _markingRead = null;
-          _inbox = SchoolNotificationApiClient(
-            accessToken: widget.accessToken,
-            onRefreshAccessToken: widget.onRefreshAccessToken,
-          ).getInbox(widget.schoolId);
-        });
-      }
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _markingRead = null);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final height = MediaQuery.sizeOf(context).height * .72;
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: Container(
-        width: 680,
-        height: height,
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 18, 12, 14),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Notifications',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: FutureBuilder<SchoolNotificationInbox?>(
-                future: _inbox,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  if (snapshot.hasError) {
-                    return Center(
-                      child: Text(
-                        snapshot.error.toString(),
-                        style: const TextStyle(color: AppColors.muted),
-                      ),
-                    );
-                  }
-                  final items = snapshot.data?.items ?? const [];
-                  if (items.isEmpty) {
-                    return const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.notifications_none_rounded,
-                            size: 42,
-                            color: AppColors.muted,
-                          ),
-                          SizedBox(height: 10),
-                          Text(
-                            'No notifications yet',
-                            style: TextStyle(fontWeight: FontWeight.w800),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-                  return ListView.separated(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      final item = items[index];
-                      return Material(
-                        color: item.read
-                            ? Colors.white
-                            : AppColors.greenSoft.withValues(alpha: .65),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          side: const BorderSide(color: AppColors.border),
-                        ),
-                        child: InkWell(
-                          onTap: () => _markRead(item),
-                          borderRadius: BorderRadius.circular(14),
-                          child: Padding(
-                            padding: const EdgeInsets.all(15),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Container(
-                                  width: 38,
-                                  height: 38,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.amber.withValues(
-                                      alpha: .12,
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: const Icon(
-                                    Icons.account_balance_wallet_outlined,
-                                    size: 20,
-                                    color: AppColors.amber,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              item.title,
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.w900,
-                                              ),
-                                            ),
-                                          ),
-                                          if (!item.read)
-                                            Container(
-                                              width: 8,
-                                              height: 8,
-                                              decoration: const BoxDecoration(
-                                                color: AppColors.red,
-                                                shape: BoxShape.circle,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 5),
-                                      Text(
-                                        item.message,
-                                        style: const TextStyle(
-                                          color: AppColors.muted,
-                                          height: 1.35,
-                                        ),
-                                      ),
-                                      if (item.createdAt != null) ...[
-                                        const SizedBox(height: 7),
-                                        Text(
-                                          _notificationTime(item.createdAt!),
-                                          style: const TextStyle(
-                                            color: AppColors.muted,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                if (_markingRead == item.id) ...[
-                                  const SizedBox(width: 10),
-                                  const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _notificationTime(DateTime value) {
-    final local = value.toLocal();
-    final hour = local.hour == 0
-        ? 12
-        : (local.hour > 12 ? local.hour - 12 : local.hour);
-    final minute = local.minute.toString().padLeft(2, '0');
-    return '${local.day}/${local.month}/${local.year} · $hour:$minute ${local.hour >= 12 ? 'PM' : 'AM'}';
   }
 }
 
@@ -2221,17 +2054,20 @@ class _TopIcon extends StatelessWidget {
     required this.icon,
     required this.label,
     this.badgeCount = 0,
+    this.needsAction = false,
     this.onTap,
   });
   final IconData icon;
   final String label;
   final int badgeCount;
+  final bool needsAction;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       label: label,
+      hint: needsAction ? 'Requests need your attention' : null,
       button: true,
       child: InkWell(
         onTap: onTap,
@@ -2247,6 +2083,12 @@ class _TopIcon extends StatelessWidget {
             alignment: Alignment.center,
             children: [
               Icon(icon, size: 20, color: AppColors.text),
+              if (needsAction && badgeCount == 0)
+                const Positioned(
+                  right: 5,
+                  top: 5,
+                  child: Icon(Icons.circle, size: 9, color: Color(0xFFC67800)),
+                ),
               if (badgeCount > 0)
                 Positioned(
                   right: 3,
@@ -3203,7 +3045,7 @@ class _QuickActionsCard extends StatelessWidget {
           color: AppColors.blue,
           onTap: onOpenClasses,
         ),
-      if (financialRole && !delegated)
+      if (canCollectFeesForRole(normalizedRole) && !delegated)
         _DashboardQuickAction(
           icon: Icons.payments_rounded,
           label: 'Record payment',

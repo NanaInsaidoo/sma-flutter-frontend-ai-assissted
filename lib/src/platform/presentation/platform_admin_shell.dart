@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../audit/data/audit_api_client.dart';
 import '../../audit/presentation/audit_activity_screen.dart';
 import '../../theme/app_theme.dart';
+import '../../notifications/presentation/notification_center.dart';
 import '../data/platform_api_client.dart';
 import '../data/platform_repository.dart';
 import '../domain/platform_models.dart';
@@ -74,6 +75,92 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
   String? _selectedAttentionCategory;
   bool _initialManagerOpening = false;
   bool _initialManagerResolved = false;
+
+  Future<void> _openNotifications(AccountManagerSnapshot snapshot) async {
+    final role = widget.role;
+    final repository = widget.repository;
+    var schools = snapshot.schools;
+
+    Future<NoticeFeed<NeedsAttentionItem>> load(
+      int page,
+      List<Notice<NeedsAttentionItem>> previous,
+    ) async {
+      final NeedsAttentionPage data;
+      if (role.canManageAccountManagers) {
+        data = await repository.getNeedsAttentionItems(
+          category: 'ALL',
+          page: page,
+          size: 30,
+        );
+      } else {
+        // Regular managers never query the cross-school platform queue.
+        if (page == 0) {
+          final first = await repository.getSchools(size: 100);
+          schools = [...first.schools];
+          for (var index = 1; index < first.totalPages; index++) {
+            schools.addAll(
+              (await repository.getSchools(page: index, size: 100)).schools,
+            );
+          }
+        }
+        data = _assignedSchoolAttentionPage(
+          schools: schools,
+          category: 'ONBOARDING_STALLED',
+          searchTerm: '',
+          page: page,
+          pageSize: 30,
+        );
+      }
+      final entries = [
+        ...previous,
+        for (final item in data.items)
+          Notice<NeedsAttentionItem>(
+            target: item,
+            title: switch (item.actionTarget) {
+              'ACCOUNT_MANAGER_DETAIL' => 'Account manager registration',
+              'SCHOOL_REVIEW' => 'School awaiting approval',
+              'SCHOOL_ONBOARDING_FORM' =>
+                role.canManageAccountManagers
+                    ? 'Onboarding stalled'
+                    : 'School setup incomplete',
+              _ => 'School details required',
+            },
+            action: true,
+            subject: item.title,
+            link: _attentionActionLabel(item),
+            icon: item.actionTarget == 'ACCOUNT_MANAGER_DETAIL'
+                ? Icons.manage_accounts_outlined
+                : Icons.school_outlined,
+            time: DateTime.tryParse(item.createdAt),
+          ),
+      ];
+      return NoticeFeed(
+        entries,
+        actionTotal: data.totalElements,
+        more: data.hasNext ? () => load(page + 1, entries) : null,
+      );
+    }
+
+    final item = await showNotificationCenter<NeedsAttentionItem>(
+      context: context,
+      canFilter: false,
+      load: (_) => load(0, []),
+    );
+    if (!mounted || widget.role != role) return;
+    if (item != null) {
+      await _openAttentionTarget(
+        context: context,
+        repository: repository,
+        role: role,
+        schools: schools,
+        item: item,
+        onViewSchool: _openSchool,
+        onResumeOnboarding: _resumeSchoolOnboarding,
+        onViewManager: _openManager,
+      );
+    }
+    if (mounted) widget.onRefreshDashboard();
+  }
 
   Future<SchoolCreationLookups> _loadSchoolLookups() {
     final cached = _schoolLookupCache;
@@ -431,6 +518,8 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
                   };
 
             final workspace = _PlatformWorkspace(
+              attentionCount: visibleAttentionCount,
+              onNotifications: () => _openNotifications(data),
               title: creatingSchool
                   ? (routeSchool == null ? 'Add School' : routeSchool.name)
                   : routeSchool != null
@@ -918,7 +1007,11 @@ class _SlidingGradientTransform extends GradientTransform {
 }
 
 class _PlatformWorkspace extends StatelessWidget {
+  final VoidCallback? onNotifications;
+  final int attentionCount;
   const _PlatformWorkspace({
+    this.onNotifications,
+    this.attentionCount = 0,
     required this.title,
     required this.subtitle,
     required this.role,
@@ -990,14 +1083,16 @@ class _PlatformWorkspace extends StatelessWidget {
                 _RoleBadge(role: role),
                 const SizedBox(width: 10),
               ],
-              IconButton(
-                tooltip: 'Notifications',
-                onPressed: () {},
-                icon: const Badge(
-                  smallSize: 7,
-                  child: Icon(Icons.notifications_none_rounded),
+              if (onNotifications != null)
+                IconButton(
+                  tooltip: 'Notifications',
+                  onPressed: onNotifications,
+                  icon: Badge.count(
+                    count: attentionCount,
+                    isLabelVisible: attentionCount > 0,
+                    child: const Icon(Icons.notifications_none_rounded),
+                  ),
                 ),
-              ),
               const SizedBox(width: 6),
               CircleAvatar(
                 radius: 17,
@@ -1725,88 +1820,20 @@ class _PendingApprovalPanelState extends State<_PendingApprovalPanel> {
   Future<void> _openApprovalItem(NeedsAttentionItem item) async {
     setState(() => _openingItemId = item.id);
     try {
-      final local = widget.schools.cast<ManagedSchool?>().firstWhere(
-        (school) =>
-            school?.code == _schoolCodeForAttentionItem(item) ||
-            school?.name == item.title,
-        orElse: () => null,
-      );
-      if (!mounted) return;
-      if (local != null) {
-        widget.onViewSchool(local);
-        return;
-      }
-      final fallback = _schoolReferenceForAttentionItem(item);
-      if (fallback != null) {
-        widget.onViewSchool(fallback);
-        return;
-      }
-      final page = await widget.repository.getSchools(
-        searchTerm: item.title,
-        size: 10,
-      );
-      if (!mounted) return;
-      final school = page.schools.cast<ManagedSchool?>().firstWhere(
-        (school) => school?.name == item.title,
-        orElse: () => page.schools.isEmpty ? null : page.schools.first,
-      );
+      final code = _schoolCodeForAttentionItem(item);
+      final school =
+          widget.schools.where((s) => s.code == code).firstOrNull ??
+          _schoolReferenceForAttentionItem(item);
       if (school != null) {
         widget.onViewSchool(school);
-        return;
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This school is no longer available.')),
+        );
       }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Could not open ${item.title}.')));
     } finally {
       if (mounted) setState(() => _openingItemId = null);
     }
-  }
-
-  ManagedSchool? _schoolReferenceForAttentionItem(NeedsAttentionItem item) {
-    final code = _schoolCodeForAttentionItem(item);
-    if (code.isEmpty) return null;
-    final locationParts = item.description
-        .split('·')
-        .map((part) => part.trim())
-        .where((part) => part.isNotEmpty && part != code)
-        .toList();
-    final region = locationParts.isNotEmpty
-        ? locationParts.first
-        : 'Not provided';
-    final town = locationParts.length > 1 ? locationParts[1] : 'Not provided';
-    final status = item.status.trim().isEmpty
-        ? SchoolStatus.pendingApproval
-        : schoolStatusFromApi(item.status);
-    return ManagedSchool(
-      name: item.title.trim().isEmpty ? code : item.title.trim(),
-      code: code,
-      region: region,
-      district: '',
-      town: town,
-      students: 0,
-      staff: 0,
-      status: status,
-      progress: status == SchoolStatus.pendingApproval ? 1 : 0,
-      accountManager: 'Not assigned',
-      subscriptionPlan: '',
-      subscriptionStatus: '',
-      renewalDate: '',
-      lastActive: '',
-      approvedDate: '',
-      administratorName: '',
-      administratorPhone: '',
-      administratorEmail: '',
-    );
-  }
-
-  String _schoolCodeForAttentionItem(NeedsAttentionItem item) {
-    final values = [item.entityId, item.description, item.id, item.title];
-    final pattern = RegExp(r'\b[A-Z0-9]{2,}-XXX-[A-Z0-9]+\b');
-    for (final value in values) {
-      final match = pattern.firstMatch(value.toUpperCase());
-      if (match != null) return match.group(0)!;
-    }
-    return '';
   }
 
   Widget _buildAccountManagerOnboardingPanel() {
@@ -2241,7 +2268,10 @@ ManagedSchool? _schoolReferenceForAttentionItem(NeedsAttentionItem item) {
 }
 
 String _schoolCodeForAttentionItem(NeedsAttentionItem item) {
-  final values = [item.entityId, item.description, item.id, item.title];
+  if (item.entityType == 'SCHOOL' && item.entityId.trim().isNotEmpty) {
+    return item.entityId.trim();
+  }
+  final values = [item.entityId, item.description, item.id];
   final pattern = RegExp(r'\b[A-Z0-9]{2,}-XXX-[A-Z0-9]+\b');
   for (final value in values) {
     final match = pattern.firstMatch(value.toUpperCase());
@@ -2585,70 +2615,19 @@ class _AttentionSchoolsScreenState extends State<_AttentionSchoolsScreen> {
   Future<void> _openItem(NeedsAttentionItem item) async {
     setState(() => _openingItemId = item.id);
     try {
-      switch (item.actionTarget) {
-        case 'ACCOUNT_MANAGER_DETAIL':
-          if (!widget.role.canManageAccountManagers) break;
-          final page = await widget.repository.getAccountManagerPage(
-            userStatuses: const ['PENDING'],
-            size: 100,
-          );
-          final manager = page.managers
-              .cast<AccountManagerProfile?>()
-              .firstWhere(
-                (manager) => manager?.id == item.entityId,
-                orElse: () =>
-                    page.managers.isEmpty ? null : page.managers.first,
-              );
-          if (manager != null) {
-            widget.onViewManager(manager);
-            return;
-          }
-          break;
-        case 'SCHOOL_ONBOARDING_FORM':
-          final school = await _schoolForAttentionItem(item);
-          if (school != null) {
-            widget.onResumeOnboarding(school);
-            return;
-          }
-          break;
-        case 'SCHOOL_REVIEW':
-        case 'SCHOOL_COMPLIANCE_SECTION':
-          final school = await _schoolForAttentionItem(item);
-          if (school != null) {
-            widget.onViewSchool(school);
-            return;
-          }
-          break;
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not open ${item.title}.')),
-        );
-      }
+      await _openAttentionTarget(
+        context: context,
+        repository: widget.repository,
+        role: widget.role,
+        schools: widget.schools,
+        item: item,
+        onViewSchool: widget.onViewSchool,
+        onResumeOnboarding: widget.onResumeOnboarding,
+        onViewManager: widget.onViewManager,
+      );
     } finally {
       if (mounted) setState(() => _openingItemId = null);
     }
-  }
-
-  Future<ManagedSchool?> _schoolForAttentionItem(
-    NeedsAttentionItem item,
-  ) async {
-    final code = _schoolCodeForAttentionItem(item);
-    final local = widget.schools.cast<ManagedSchool?>().firstWhere(
-      (school) => school?.code == code || school?.name == item.title,
-      orElse: () => null,
-    );
-    if (local != null) return local;
-    final fallback = _schoolReferenceForAttentionItem(item);
-    if (fallback != null) return fallback;
-    final page = await widget.repository.getSchools(
-      searchTerm: code.isEmpty ? item.title : code,
-      size: 10,
-    );
-    return page.schools.cast<ManagedSchool?>().firstWhere(
-      (school) => school?.code == code || school?.name == item.title,
-      orElse: () => page.schools.isEmpty ? null : page.schools.first,
-    );
   }
 
   List<NeedsAttentionCategory> _categoriesForRole(
@@ -2673,13 +2652,79 @@ class _AttentionSchoolsScreenState extends State<_AttentionSchoolsScreen> {
   }
 }
 
+// Share the detail destinations with Needs attention. Never substitute a
+// similarly named school or the first pending manager for a stale reference.
+Future<void> _openAttentionTarget({
+  required BuildContext context,
+  required PlatformRepository repository,
+  required PlatformRole role,
+  required List<ManagedSchool> schools,
+  required NeedsAttentionItem item,
+  required ValueChanged<ManagedSchool> onViewSchool,
+  required ValueChanged<ManagedSchool> onResumeOnboarding,
+  required ValueChanged<AccountManagerProfile> onViewManager,
+}) async {
+  try {
+    if (item.actionTarget == 'ACCOUNT_MANAGER_DETAIL' &&
+        role.canManageAccountManagers) {
+      var index = 0;
+      while (context.mounted) {
+        final page = await repository.getAccountManagerPage(
+          userStatuses: const ['PENDING'],
+          size: 100,
+          page: index++,
+        );
+        if (!context.mounted) return;
+        final manager = page.managers
+            .where((row) => row.id == item.entityId)
+            .firstOrNull;
+        if (manager != null) {
+          onViewManager(manager);
+          return;
+        }
+        if (index >= page.totalPages) break;
+      }
+    } else if (const {
+      'SCHOOL_REVIEW',
+      'SCHOOL_COMPLIANCE_SECTION',
+      'SCHOOL_ONBOARDING_FORM',
+    }.contains(item.actionTarget)) {
+      final code = _schoolCodeForAttentionItem(item);
+      final school =
+          schools.where((row) => row.code == code).firstOrNull ??
+          (role.canViewAllSchools
+              ? _schoolReferenceForAttentionItem(item)
+              : null);
+      if (school != null) {
+        if (item.actionTarget == 'SCHOOL_ONBOARDING_FORM') {
+          onResumeOnboarding(school);
+        } else {
+          onViewSchool(school);
+        }
+        return;
+      }
+    }
+  } catch (_) {
+    if (!context.mounted) return;
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'This item is unavailable. Refresh notifications and try again.',
+        ),
+      ),
+    );
+  }
+}
+
 NeedsAttentionSummary _assignedSchoolAttentionSummary(
   List<ManagedSchool> schools,
 ) {
   final categories = <NeedsAttentionCategory>[
     NeedsAttentionCategory(
       category: 'ONBOARDING_STALLED',
-      label: 'Onboarding stalled',
+      label: 'School setup incomplete',
       count: schools.where(_isAssignedSchoolOnboardingStalled).length,
       priority: 'HIGH',
     ),
@@ -2718,7 +2763,7 @@ NeedsAttentionPage _assignedSchoolAttentionPage({
       category: category,
       priority: 'HIGH',
       title: school.name,
-      description: 'Setup has not moved forward recently.',
+      description: 'Continue setup for this assigned school.',
       entityType: 'SCHOOL',
       entityId: school.code,
       status: school.status.apiValue,
@@ -2735,9 +2780,9 @@ NeedsAttentionPage _assignedSchoolAttentionPage({
 }
 
 bool _isAssignedSchoolOnboardingStalled(ManagedSchool school) {
-  return school.status.isOnboarding &&
-      school.progress > 0 &&
-      school.progress < 1;
+  // The assigned-schools endpoint gives us the registration status but
+  // omits completed steps. Zero also means that progress is unavailable.
+  return school.status.isOnboarding && school.progress < 1;
 }
 
 class _AttentionCategoryChip extends StatelessWidget {

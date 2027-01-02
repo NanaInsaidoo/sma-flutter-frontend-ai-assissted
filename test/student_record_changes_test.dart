@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:school_management_app/src/common/approver_picker.dart';
+import 'package:school_management_app/src/common/profile_change_fields.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -35,6 +36,8 @@ void main() {
                 'decisionReason': '',
                 'createdAt': '2026-08-30',
                 'canApprove': decisions.isEmpty,
+                if (decisions.isEmpty)
+                  'pendingDocuments': {'PHOTO': 'student.jpg'},
                 'canWithdraw': false,
                 'before': {},
                 'proposed': {},
@@ -72,6 +75,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('PENDING_APPROVAL · Admin One'));
       await tester.pumpAndSettle();
+      expect(find.text('View proposed file · student.jpg'), findsOneWidget);
       await tester.ensureVisible(find.text('Approve'));
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
@@ -90,204 +94,119 @@ void main() {
       await tester.tap(find.text('APPROVED · Admin One'));
       await tester.pumpAndSettle();
       expect(find.text('APPROVED · Admin Two'), findsOneWidget);
+      expect(find.text('View proposed file · student.jpg'), findsNothing);
       expect(find.text('Approve'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
-  for (final scenario in [
-    (sensitive: true, hasApprover: true),
-    (sensitive: true, hasApprover: false),
-    (sensitive: false, hasApprover: false),
-  ]) {
-    testWidgets(
-      'review enforces approval=${scenario.sensitive} with available approver=${scenario.hasApprover}',
-      (tester) async {
-        tester.view.physicalSize = const Size(1400, 1000);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-        final requests = <http.Request>[];
-        Map<String, dynamic>? result;
-        final sections = scenario.sensitive
-            ? {
-                'basic': {
-                  'firstName': 'Ama',
-                  'genderId': 2,
-                  'languageSpoken': ['English'],
-                },
-              }
-            : {
-                'address': {'houseNumber': '12'},
-              };
-        final api = AdmissionsApiClient(
-          accessToken: 'test',
-          client: MockClient((request) async {
-            requests.add(request);
-            expect(request.method, 'POST');
-            if (request.url.path.endsWith('/record-changes/preview')) {
-              return http.Response(
-                jsonEncode({
-                  'requiresApproval': scenario.sensitive,
-                  'before': scenario.sensitive
-                      ? {
-                          'basic': {
-                            'firstName': 'Ama',
-                            'gender': {'id': 1, 'name': 'Male'},
-                            'languageSpoken': [
-                              {'languageName': 'English'},
-                            ],
-                          },
-                        }
-                      : {
-                          'address': {'houseNumber': '10'},
-                        },
-                  'detailSections': [
-                    {
-                      'title': scenario.sensitive
-                          ? 'Personal details'
-                          : 'Address',
-                      'entries': [
-                        {
-                          'title': scenario.sensitive
-                              ? 'Gender'
-                              : 'House number',
-                          'fields': [
-                            {
-                              'label': 'Before',
-                              'value': scenario.sensitive ? 'Male' : '10',
-                            },
-                            {
-                              'label': 'Proposed',
-                              'value': scenario.sensitive ? 'Female' : '12',
-                            },
-                          ],
-                        },
-                      ],
-                    },
-                  ],
-                }),
-                200,
-              );
-            }
-            expect(
-              request.url.path,
-              endsWith('/students/STU-1/record-changes'),
-            );
-            return http.Response(
-              jsonEncode({
-                'status': scenario.sensitive ? 'PENDING_APPROVAL' : 'APPLIED',
-              }),
-              200,
-            );
-          }),
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: AppTheme.light,
-            home: Scaffold(
-              body: Builder(
-                builder: (context) => TextButton(
-                  child: const Text('Review edit'),
-                  onPressed: () async {
-                    result = await reviewStudentRecordChange(
-                      context: context,
-                      api: api,
-                      school: 'SCHOOL',
-                      student: 'STU-1',
-                      recordContext: {
-                        'baseVersion': 'version-1',
-                        'approvers': [
-                          if (scenario.hasApprover)
-                            {'id': 2, 'name': 'Admin Two'},
-                        ],
-                      },
-                      sections: sections,
-                    );
-                  },
-                ),
+  testWidgets(
+    'all established changes require a reason and a different reviewer in the form',
+    (tester) async {
+      final draft = ProfileChangeDraft();
+      final data = {
+        'baseVersion': 'v1',
+        'approvers': [
+          {'id': 2, 'name': 'Admin Two'},
+          {'id': 3, 'name': 'Admin Three'},
+        ],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, update) => ProfileChangeFields(
+                draft: draft,
+                record: 'student',
+                data: data,
+                onChanged: () => update(() {}),
               ),
             ),
           ),
-        );
-        await tester.tap(find.text('Review edit'));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byType(TextField),
-          'Correct verified school record',
-        );
-        await tester.pump();
-        await tester.tap(find.text('Continue'));
-        await tester.pumpAndSettle();
-        expect(requests, hasLength(1));
-        expect(requests.single.url.path, endsWith('/record-changes/preview'));
-        final submit = find.widgetWithText(
-          FilledButton,
-          scenario.sensitive ? 'Submit for approval' : 'Save changes',
-        );
-        expect(find.text('Before'), findsOneWidget);
-        expect(find.text('Proposed'), findsOneWidget);
-        expect(find.text('Proposed / saved'), findsNothing);
-        if (scenario.sensitive) {
-          expect(find.text('Gender'), findsOneWidget);
-          expect(find.text('Male'), findsOneWidget);
-          expect(find.text('Female'), findsOneWidget);
-          expect(find.textContaining('English'), findsNothing);
-          expect(find.textContaining('Ama'), findsNothing);
-          expect(
-            find.text(
-              'Changes take effect after another administrator approves.',
-            ),
-            findsOneWidget,
-          );
-          expect(tester.widget<FilledButton>(submit).onPressed, isNull);
-          if (!scenario.hasApprover) {
-            expect(
-              find.textContaining('No other authorized administrator'),
-              findsOneWidget,
-            );
-            await tester.tap(find.text('Back'));
-            await tester.pumpAndSettle();
-            expect(result, isNull);
-            expect(requests, hasLength(1));
-            return;
-          }
-          await tester.tap(find.byType(ApproverFormField<int>));
-          await tester.pumpAndSettle();
-          final approver = find.widgetWithText(RadioListTile<int>, 'Admin Two');
-          await tester.ensureVisible(approver);
-          await tester.tap(approver);
-          await tester.pumpAndSettle();
-        } else {
-          expect(find.text('House number'), findsOneWidget);
-          expect(find.text('10'), findsOneWidget);
-          expect(find.text('12'), findsOneWidget);
-          expect(
-            find.textContaining(
-              'Other authorized administrators will be notified',
-            ),
-            findsOneWidget,
-          );
-          expect(find.byType(ApproverFormField<int>), findsNothing);
-        }
-        expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
-        await tester.tap(submit);
-        await tester.pumpAndSettle();
-        expect(requests, hasLength(2));
-        expect(jsonDecode(requests.last.body), {
-          'baseVersion': 'version-1',
-          'reason': 'Correct verified school record',
-          'sections': sections,
-          if (scenario.sensitive) 'approverId': 2,
-        });
-        expect(
-          result?['status'],
-          scenario.sensitive ? 'PENDING_APPROVAL' : 'APPLIED',
-        );
-        expect(tester.takeException(), isNull);
-      },
+        ),
+      );
+      expect(draft.validate(data), contains('Choose a reason'));
+      await tester.tap(find.byKey(const Key('student-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
+      expect(draft.validate(data), contains('five characters'));
+      await tester.enterText(find.byType(TextField), 'Moved home');
+      await tester.pumpAndSettle();
+      expect(
+        draft.validate(data),
+        contains('Choose an approving administrator'),
+      );
+      await tester.tap(find.byType(ApproverFormField<int>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(RadioListTile<int>, 'Admin Two'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(draft.validate(data), isNull);
+      expect(draft.description, 'Other — Moved home');
+      expect(
+        draft.request(data, {
+          'address': {'houseNumber': '12'},
+        }),
+        {
+          'baseVersion': 'v1',
+          'reason': 'OTHER',
+          'note': 'Moved home',
+          'approverId': 2,
+          'sections': {
+            'address': {'houseNumber': '12'},
+          },
+        },
+      );
+    },
+  );
+
+  testWidgets('an address change shows an inline before and proposed value', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: RecordChangeReview(
+            preview: {
+              'detailSections': [
+                {
+                  'title': 'Address',
+                  'entries': [
+                    {
+                      'title': 'House number',
+                      'fields': [
+                        {'label': 'Before', 'value': '10'},
+                        {'label': 'Proposed', 'value': '12'},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            sections: {
+              'address': {'houseNumber': '12'},
+            },
+          ),
+        ),
+      ),
     );
-  }
+    expect(find.byType(AlertDialog), findsNothing);
+    for (final label in ['Before', 'Proposed', '10', '12', 'House number']) {
+      expect(find.text(label), findsOneWidget);
+    }
+  });
+
+  test(
+    'drafts skip review, established records are blocked without a reviewer',
+    () {
+      final draft = ProfileChangeDraft()..code = 'RECORD_CORRECTION';
+      expect(draft.validate({'requiresApproval': false}), isNull);
+      expect(draft.validate({'pending': true}), contains('pending change'));
+      expect(draft.validate({}), contains('Another authorized administrator'));
+    },
+  );
 
   test(
     'skip ID sends only explicit skip, never fabricated identity fields',
@@ -401,7 +320,7 @@ void main() {
       expect(find.text('Withdraw request'), findsOneWidget);
       expect(find.text('Approve'), findsNothing);
       expect(
-        find.textContaining('Delivered, not acknowledged'),
+        find.textContaining('Delivered, unread'),
         findsOneWidget,
       );
     },

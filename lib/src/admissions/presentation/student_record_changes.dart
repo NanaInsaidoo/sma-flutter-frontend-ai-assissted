@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../common/approver_picker.dart';
 import '../../approvals/domain/approval_models.dart';
 import '../../theme/app_theme.dart';
+import '../../platform/presentation/document_opener.dart';
 import '../data/admissions_api_client.dart';
 
 String recordFieldLabel(String value) => value
@@ -94,123 +94,42 @@ class _StudentChangeReasonDialogState
   );
 }
 
-Future<Map<String, dynamic>?> reviewStudentRecordChange({
-  required BuildContext context,
-  required AdmissionsApiClient api,
-  required String school,
-  required String student,
-  required Map<String, dynamic> recordContext,
-  required Map<String, dynamic> sections,
-}) async {
-  final reason = await requestStudentChangeReason(
-    context,
-    'Review student changes',
-  );
-  if (reason == null || !context.mounted) return null;
-  final body = <String, dynamic>{
-    'baseVersion': recordContext['baseVersion'],
-    'reason': reason,
-    'sections': sections,
-  };
-  final preview = await api.previewStudentRecordChange(school, student, body);
-  if (!context.mounted) return null;
-  final needsApproval = preview['requiresApproval'] == true;
-  final rawDetails = preview['detailSections'];
-  final detailSections = rawDetails is List
-      ? rawDetails
-            .whereType<Map>()
-            .map(
-              (section) => ApprovalDetailSection.fromJson(
-                Map<String, dynamic>.from(section),
-              ),
-            )
-            .toList()
-      : null;
-  final approvers = (recordContext['approvers'] as List? ?? [])
-      .whereType<Map>()
-      .toList();
-  int? approverId;
-  final confirmed = await showDialog<bool>(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        title: Text(needsApproval ? 'Request approval' : 'Confirm changes'),
-        content: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (detailSections != null)
-                  StudentRecordChangeDetails(sections: detailSections)
-                else
-                  StudentRecordDiff(
-                    before: Map<String, dynamic>.from(
-                      preview['before'] as Map? ?? {},
-                    ),
-                    proposed: sections,
-                  ),
-                const Text(
-                  'Reason',
-                  style: TextStyle(fontSize: 12, color: AppColors.muted),
-                ),
-                const SizedBox(height: 4),
-                Text(reason),
-                const SizedBox(height: 12),
-                Text(
-                  needsApproval
-                      ? 'Changes take effect after another administrator approves.'
-                      : 'These changes take effect immediately. Other authorized administrators will be notified.',
-                  style: const TextStyle(fontSize: 12, color: AppColors.muted),
-                ),
-                if (needsApproval) ...[
-                  const SizedBox(height: 16),
-                  if (approvers.isEmpty)
-                    const Text(
-                      'No other authorized administrator is available. An eligible second administrator is required; you cannot approve your own changes.',
-                    )
-                  else
-                    ApproverFormField<int>(
-                      decoration: const InputDecoration(
-                        labelText: 'Approving administrator',
-                      ),
-                      value: approverId,
-                      options: approvers
-                          .map(
-                            (a) => ApproverOption(
-                              value: (a['id'] as num).toInt(),
-                              name: '${a['name']}',
-                              role: '${a['role'] ?? ''}',
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) => setState(() => approverId = value),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Back'),
-          ),
-          FilledButton(
-            onPressed: needsApproval && approverId == null
-                ? null
-                : () => Navigator.pop(context, true),
-            child: Text(needsApproval ? 'Submit for approval' : 'Save changes'),
-          ),
-        ],
-      ),
-    ),
-  );
-  if (confirmed != true) return null;
-  return api.submitStudentRecordChange(school, student, {
-    ...body,
-    if (approverId != null) 'approverId': approverId,
+class RecordChangeReview extends StatelessWidget {
+  const RecordChangeReview({
+    super.key,
+    required this.preview,
+    required this.sections,
   });
+  final Map<String, dynamic> preview;
+  final Map<String, dynamic> sections;
+
+  @override
+  Widget build(BuildContext context) {
+    final details = preview['detailSections'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Review changes', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        if (details is List)
+          StudentRecordChangeDetails(
+            sections: details
+                .whereType<Map>()
+                .map(
+                  (s) => ApprovalDetailSection.fromJson(
+                    Map<String, dynamic>.from(s),
+                  ),
+                )
+                .toList(),
+          )
+        else
+          StudentRecordDiff(
+            before: Map<String, dynamic>.from(preview['before'] as Map? ?? {}),
+            proposed: sections,
+          ),
+      ],
+    );
+  }
 }
 
 class StudentRecordChangeDetails extends StatelessWidget {
@@ -359,6 +278,58 @@ class StudentRecordDiff extends StatelessWidget {
   );
 }
 
+class PendingStudentFiles extends StatelessWidget {
+  const PendingStudentFiles({
+    super.key,
+    required this.api,
+    required this.school,
+    required this.student,
+    required this.changeId,
+    required this.files,
+  });
+  final AdmissionsApiClient api;
+  final String school;
+  final String student;
+  final int changeId;
+  final Map<String, String> files;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final file in files.entries)
+          TextButton.icon(
+            icon: const Icon(Icons.attach_file),
+            label: Text('View proposed file · ${file.value}'),
+            onPressed: () async {
+              try {
+                final extension = file.value.split('.').last.toLowerCase();
+                await loadAndOpenDocument(
+                  () =>
+                      api.pendingDocument(school, student, changeId, file.key),
+                  AdmissionsApiClient.studentDocumentMimeTypes[extension] ??
+                      'application/octet-stream',
+                  file.value,
+                );
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'This proposed file is unavailable. Refresh the request.',
+                      ),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
+      ],
+    );
+  }
+}
+
 class StudentRecordHistoryPanel extends StatefulWidget {
   const StudentRecordHistoryPanel({
     super.key,
@@ -490,12 +461,21 @@ class _StudentRecordHistoryPanelState extends State<StudentRecordHistoryPanel> {
                   change['proposed'] as Map? ?? {},
                 ),
               ),
+              if (change['pendingDocuments'] case final Map files
+                  when files.isNotEmpty)
+                PendingStudentFiles(
+                  api: widget.api,
+                  school: widget.school,
+                  student: widget.student,
+                  changeId: change['id'] as int,
+                  files: Map<String, String>.from(files),
+                ),
               for (final event
                   in (change['events'] as List? ?? []).whereType<Map>())
                 ListTile(
                   title: Text('${event['action']} · ${event['actorName']}'),
                   subtitle: Text(
-                    '${event['occurredAt']}\n${event['reason']}\n${(event['notifications'] as List? ?? []).whereType<Map>().map((n) => '${n['recipient']}: ${n['readAt'] == null ? 'Delivered, not acknowledged' : 'Acknowledged ${n['readAt']}'}').join('\n')}',
+                    '${event['occurredAt']}\n${event['reason']}\n${(event['notifications'] as List? ?? []).whereType<Map>().map((n) => '${n['recipient']}: ${n['readAt'] == null ? 'Delivered, unread' : 'Read ${n['readAt']}'}').join('\n')}',
                   ),
                 ),
               Wrap(

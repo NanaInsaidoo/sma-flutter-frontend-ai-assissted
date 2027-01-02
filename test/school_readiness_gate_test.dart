@@ -139,7 +139,10 @@ class _TrackingDashboardRepository implements DashboardRepository {
   bool called = false;
 
   @override
-  Future<DashboardSnapshot> getAdministratorDashboard(String schoolId) async {
+  Future<DashboardSnapshot> getAdministratorDashboard(
+    String schoolId, {
+    required String activeRole,
+  }) async {
     called = true;
     return DashboardSnapshot(
       schoolName: 'Test School',
@@ -206,7 +209,10 @@ class _TrackingDashboardRepository implements DashboardRepository {
 
 class _FailingDashboardRepository extends _TrackingDashboardRepository {
   @override
-  Future<DashboardSnapshot> getAdministratorDashboard(String schoolId) {
+  Future<DashboardSnapshot> getAdministratorDashboard(
+    String schoolId, {
+    required String activeRole,
+  }) {
     throw Exception('Dashboard summary is not ready');
   }
 }

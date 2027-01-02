@@ -31,6 +31,7 @@ void main() {
     List<http.Request>? requests,
     String nanaAccountStatus = 'ACTIVE',
     bool includeResume = false,
+    bool? requiresApproval,
     List<Map<String, dynamic>>? references,
     bool invitationSmsAvailable = false,
     String resendStatus = 'SENT',
@@ -65,31 +66,39 @@ void main() {
       }
       const referencePath = '/staff-management/STAFF-7/employment-reference';
       if (references != null && request.url.path.endsWith(referencePath)) {
-        if (request.method == 'POST') {
-          references.add({
-            'id': 90,
-            ...jsonDecode(request.body) as Map<String, dynamic>,
-          });
-          return http.Response('{}', 200);
-        }
+        expect(request.method, 'GET');
         return http.Response(jsonEncode(references), 200);
       }
-      if (references != null && request.url.path.contains('$referencePath/')) {
-        final referenceId = int.parse(request.url.pathSegments.last);
-        if (request.method == 'DELETE') {
-          references.removeWhere((reference) => reference['id'] == referenceId);
-          return http.Response('', 204);
-        }
-        if (request.method == 'PUT') {
-          final index = references.indexWhere(
-            (reference) => reference['id'] == referenceId,
+      if (request.url.path.endsWith('/profile-changes/STAFF/7')) {
+        final established = requiresApproval ?? (nanaAccountStatus == 'ACTIVE');
+        if (request.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'baseVersion': 'staff-v1',
+              'requiresApproval': established,
+              'approvers': [
+                {'id': 5, 'name': 'Head Teacher'},
+              ],
+            }),
+            200,
           );
-          references[index] = {
-            'id': referenceId,
-            ...jsonDecode(request.body) as Map<String, dynamic>,
-          };
-          return http.Response('{}', 200);
         }
+        expect(request.method, 'POST');
+        if (established) {
+          return http.Response('{"status":"PENDING_APPROVAL"}', 200);
+        }
+        final change = jsonDecode(request.body)['sections']['reference'];
+        if (change['operation'] == 'remove') {
+          references!.removeWhere((entry) => entry['id'] == change['id']);
+        } else if (change['operation'] == 'add') {
+          references!.add({'id': 90, ...change as Map<String, dynamic>});
+        } else {
+          final i = references!.indexWhere(
+            (entry) => entry['id'] == change['id'],
+          );
+          references[i] = Map<String, dynamic>.from(change);
+        }
+        return http.Response('{"status":"APPLIED"}', 200);
       }
       if (request.url.path.endsWith('/api/lookup/departments')) {
         return http.Response(
@@ -587,123 +596,195 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('staff references can be viewed, edited, added and removed', (
-    tester,
-  ) async {
-    final requests = <http.Request>[];
-    final references = [
-      _reference(
-        12,
-        'Ama Mensah',
-        relationship: 'Former team lead',
-        duration: '3 and a half years',
-      ),
-    ];
-    await pumpStaffDirectory(
-      tester,
-      requests: requests,
-      references: references,
-    );
+  testWidgets(
+    'staff edits and reference removals stay pending in the profile',
+    (tester) async {
+      final requests = <http.Request>[];
+      final references = [_reference(12, 'Ama Mensah')];
+      await pumpStaffDirectory(
+        tester,
+        requests: requests,
+        references: references,
+      );
+      await tester.tap(find.text('Nana Boateng'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit profile'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'First name'),
+        'Esi',
+      );
+      await tester.tap(find.text('Submit for approval'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose a reason for this change.'), findsOneWidget);
+      Future<void> submit() async {
+        final reason = find.byKey(const Key('staff-edit-reason'));
+        await tester.ensureVisible(reason);
+        await tester.pumpAndSettle();
+        await tester.tap(reason);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Staff request').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Submit for approval'));
+        await tester.pumpAndSettle();
+      }
 
-    expect(
-      requests.any(
-        (request) => request.url.path.contains('/employment-reference'),
-      ),
-      isFalse,
-    );
-    await tester.tap(find.text('Nana Boateng'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('References'));
-    await tester.pumpAndSettle();
-    expect(find.text('Employment references (1)'), findsOneWidget);
-    expect(find.text('Ama Mensah'), findsOneWidget);
-    expect(find.text('Former team lead'), findsOneWidget);
-    expect(find.text('3 and a half years'), findsOneWidget);
-    expect(find.text('ama@example.test'), findsOneWidget);
+      await submit();
+      expect(find.text('Esi Boateng'), findsNothing);
+      await tester.tap(find.text('References'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('staff-reference-actions-12')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove reference'));
+      await tester.pumpAndSettle();
+      await submit();
+      expect(find.text('Ama Mensah'), findsOneWidget);
+      final writes = requests.where((r) => r.method != 'GET').toList();
+      expect(writes, hasLength(2));
+      for (final write in writes) {
+        expect(write.url.path, endsWith('/profile-changes/STAFF/7'));
+        expect(jsonDecode(write.body)['reason'], 'STAFF_REQUEST');
+        expect(jsonDecode(write.body)['approverId'], 5);
+      }
+      expect(
+        jsonDecode(writes.first.body)['sections']['profile']['firstName'],
+        'Esi',
+      );
+      expect(jsonDecode(writes.last.body)['sections']['reference'], {
+        'id': 12,
+        'operation': 'remove',
+      });
+    },
+  );
 
-    await tester.tap(find.byKey(const ValueKey('staff-reference-actions-12')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Edit reference'));
-    await tester.pumpAndSettle();
-    final dialog = find.byType(AlertDialog);
-    Finder field(String label) => find.descendant(
-      of: dialog,
-      matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is TextField && widget.decoration?.labelText == label,
-      ),
-    );
-    Finder dialogText(String text) =>
-        find.descendant(of: dialog, matching: find.text(text));
-    expect(
-      tester
-          .widget<TextField>(field('Relationship details (optional)'))
-          .controller
-          ?.text,
-      'Former team lead',
-    );
-    expect(dialogText('3 and a half years'), findsOneWidget);
-    await tester.enterText(field('Full name *'), 'Ama Boateng');
-    await tester.tap(dialogText('Save reference'));
-    await tester.pumpAndSettle();
-    expect(find.text('Ama Boateng'), findsOneWidget);
-    expect(find.text('Ama Mensah'), findsNothing);
-    expect(references.single['relationshipToApplicant'], 'Former team lead');
-    expect(references.single['durationKnown'], '3 and a half years');
+  testWidgets(
+    'onboarding references can be viewed, edited, added and removed',
+    (tester) async {
+      final requests = <http.Request>[];
+      final references = [
+        _reference(
+          12,
+          'Ama Mensah',
+          relationship: 'Former team lead',
+          duration: '3 and a half years',
+        ),
+      ];
+      await pumpStaffDirectory(
+        tester,
+        requests: requests,
+        requiresApproval: false,
+        references: references,
+      );
 
-    await tester.tap(find.text('Add reference'));
-    await tester.pumpAndSettle();
-    await tester.tap(dialogText('Save reference'));
-    await tester.pumpAndSettle();
-    expect(dialogText('Full name is required.'), findsOneWidget);
-    expect(references, hasLength(1));
-    await tester.enterText(field('Full name *'), 'Kofi Mensah');
-    await tester.enterText(field('Job title *'), 'Manager');
-    await tester.enterText(field('Organization *'), 'Example Company');
-    await tester.enterText(field('Phone *'), '+233241234567');
-    await tester.enterText(field('Email *'), 'kofi@example.test');
-    final relationship = find.byKey(const ValueKey('reference-relationship-0'));
-    await tester.ensureVisible(relationship);
-    await tester.tap(relationship);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Former supervisor').last);
-    await tester.pumpAndSettle();
-    final duration = find.byKey(const ValueKey('reference-duration-0'));
-    await tester.ensureVisible(duration);
-    await tester.tap(duration);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('3 years').last);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(dialogText('No'));
-    await tester.tap(dialogText('No'));
-    await tester.pumpAndSettle();
-    await tester.tap(dialogText('Save reference'));
-    await tester.pumpAndSettle();
-    expect(find.text('Employment references (2)'), findsOneWidget);
-    expect(find.text('Kofi Mensah'), findsOneWidget);
-    expect(references.last['canBeContacted'], isFalse);
+      expect(
+        requests.any(
+          (request) => request.url.path.contains('/employment-reference'),
+        ),
+        isFalse,
+      );
+      await tester.tap(find.text('Nana Boateng'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('References'));
+      await tester.pumpAndSettle();
+      expect(find.text('Employment references (1)'), findsOneWidget);
+      expect(find.text('Ama Mensah'), findsOneWidget);
+      expect(find.text('Former team lead'), findsOneWidget);
+      expect(find.text('3 and a half years'), findsOneWidget);
+      expect(find.text('ama@example.test'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('staff-reference-actions-12')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove reference'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Remove'));
-    await tester.pumpAndSettle();
-    expect(find.text('Ama Boateng'), findsNothing);
-    expect(find.text('Employment references (1)'), findsOneWidget);
-    expect(find.text('Kofi Mensah'), findsOneWidget);
-    final mutations = requests.where(
-      (request) =>
-          request.url.path.contains('/employment-reference') &&
-          request.method != 'GET',
-    );
-    expect(mutations.map((request) => request.method), [
-      'PUT',
-      'POST',
-      'DELETE',
-    ]);
-    expect(tester.takeException(), isNull);
-  });
+      await tester.tap(
+        find.byKey(const ValueKey('staff-reference-actions-12')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit reference'));
+      await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      Finder field(String label) => find.descendant(
+        of: dialog,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.labelText == label,
+        ),
+      );
+      Finder dialogText(String text) =>
+          find.descendant(of: dialog, matching: find.text(text));
+      expect(
+        tester
+            .widget<TextField>(field('Relationship details (optional)'))
+            .controller
+            ?.text,
+        'Former team lead',
+      );
+      expect(dialogText('3 and a half years'), findsOneWidget);
+      await tester.enterText(field('Full name *'), 'Ama Boateng');
+      await tester.tap(dialogText('Save reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ama Boateng'), findsOneWidget);
+      expect(find.text('Ama Mensah'), findsNothing);
+      expect(references.single['relationshipToApplicant'], 'Former team lead');
+      expect(references.single['durationKnown'], '3 and a half years');
+
+      await tester.tap(find.text('Add reference'));
+      await tester.pumpAndSettle();
+      await tester.tap(dialogText('Save reference'));
+      await tester.pumpAndSettle();
+      expect(dialogText('Full name is required.'), findsOneWidget);
+      expect(references, hasLength(1));
+      await tester.enterText(field('Full name *'), 'Kofi Mensah');
+      await tester.enterText(field('Job title *'), 'Manager');
+      await tester.enterText(field('Organization *'), 'Example Company');
+      await tester.enterText(field('Phone *'), '+233241234567');
+      await tester.enterText(field('Email *'), 'kofi@example.test');
+      final relationship = find.byKey(
+        const ValueKey('reference-relationship-0'),
+      );
+      await tester.ensureVisible(relationship);
+      await tester.tap(relationship);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Former supervisor').last);
+      await tester.pumpAndSettle();
+      final duration = find.byKey(const ValueKey('reference-duration-0'));
+      await tester.ensureVisible(duration);
+      await tester.tap(duration);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3 years').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(dialogText('No'));
+      await tester.tap(dialogText('No'));
+      await tester.pumpAndSettle();
+      await tester.tap(dialogText('Save reference'));
+      await tester.pumpAndSettle();
+      expect(find.text('Employment references (2)'), findsOneWidget);
+      expect(find.text('Kofi Mensah'), findsOneWidget);
+      expect(references.last['canBeContacted'], isFalse);
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff-reference-actions-12')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove reference'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ama Boateng'), findsNothing);
+      expect(find.text('Employment references (1)'), findsOneWidget);
+      expect(find.text('Kofi Mensah'), findsOneWidget);
+      final mutations = requests.where(
+        (request) =>
+            request.url.path.contains('/profile-changes/') &&
+            request.method == 'POST',
+      );
+      expect(
+        mutations.map(
+          (r) => jsonDecode(r.body)['sections']['reference']['operation'],
+        ),
+        ['edit', 'add', 'remove'],
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'staff profile allows no references and retains the five reference cap',
@@ -712,7 +793,11 @@ void main() {
         for (var index = 1; index <= 5; index++)
           _reference(index, 'Reference $index'),
       ];
-      await pumpStaffDirectory(tester, references: references);
+      await pumpStaffDirectory(
+        tester,
+        references: references,
+        requiresApproval: false,
+      );
       await tester.tap(find.text('Nana Boateng'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('References'));

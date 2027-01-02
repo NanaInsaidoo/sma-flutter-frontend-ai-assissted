@@ -469,9 +469,11 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining('require another administrator’s approval'),
+        find.textContaining('No other authorized administrator is available'),
         findsOneWidget,
       );
+      expect(find.byKey(const Key('student-edit-reason')), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
       for (var step = 0; step < 6; step++) {
         expect(find.byKey(Key('admission-drawer-step-$step')), findsOneWidget);
       }
@@ -1240,6 +1242,7 @@ void main() {
         await pumpStudents(
           tester,
           repository: repository,
+          viewerRole: 'ADMINISTRATOR',
           viewportSize: Size(width, 1000),
         );
         final row = find.byKey(const Key('student-row-STU-FA1BC0-9043'));

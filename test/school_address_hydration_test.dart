@@ -99,7 +99,10 @@ void main() {
     }
 
     expectFieldValue('House number', '113');
-    expectFieldValue('Street name', '02');
+    expectFieldValue('Street name (optional)', '02');
+    final street = find.widgetWithText(TextFormField, 'Street name (optional)');
+    await tester.enterText(street, '');
+    expect(tester.state<FormFieldState<String>>(street).validate(), isTrue);
     expectFieldValue('City', 'Multan');
     expectFieldValue('District', 'Bongo');
     expect(find.text('Upper East'), findsOneWidget);

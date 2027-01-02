@@ -1247,7 +1247,10 @@ class FeePaymentMethod {
   }
 }
 
-bool canCollectFeesForRole(String? role) => const {
+bool canCollectFeesForRole(String? role) => canAccessPaymentsForRole(role);
+
+// Matches PaymentController's role check, including its reversal endpoints.
+bool canAccessPaymentsForRole(String? role) => const {
   'ADMIN',
   'ADMINISTRATOR',
   'HEAD_TEACHER',

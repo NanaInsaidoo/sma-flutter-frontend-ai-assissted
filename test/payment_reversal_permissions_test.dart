@@ -4,10 +4,75 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:school_management_app/src/dashboard/data/api_dashboard_repository.dart';
 import 'package:school_management_app/src/fees/data/fee_api_client.dart';
 import 'package:school_management_app/src/fees/presentation/payment_reversals_content.dart';
 
 void main() {
+  test(
+    'dashboard only requests reversals in an authorised workspace',
+    () async {
+      var requests = 0;
+      final repository = ApiDashboardRepository(
+        accessToken: 'demo',
+        administratorName: 'Demo',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/api/payments/schools/SCH-001/reversals')) {
+            requests++;
+            return http.Response(
+              jsonEncode([
+                {'id': 1, 'termId': 44, 'status': 'PENDING_APPROVAL'},
+              ]),
+              200,
+            );
+          }
+          if (path.endsWith('/academic-context/current')) {
+            return http.Response('{"id":44}', 200);
+          }
+          if (path.endsWith('/student-waivers') || path.endsWith('/search')) {
+            return http.Response('[]', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      Future<void> check(String role, bool allowed) async {
+        final previous = requests;
+        final dashboard = await repository.getAdministratorDashboard(
+          'SCH-001',
+          activeRole: role,
+        );
+        expect(requests - previous, allowed ? 1 : 0, reason: role);
+        expect(
+          dashboard.alerts.any((alert) => alert.title.contains('reversals')),
+          allowed,
+          reason: role,
+        );
+      }
+
+      for (final role in [
+        'SECRETARY',
+        'ASSISTANT_HEAD_TEACHER',
+        'CLASS_TEACHER',
+        'ACCOUNTANT',
+        '',
+      ]) {
+        await check(role, false);
+      }
+      for (final role in [
+        'ADMINISTRATOR',
+        'HEAD_TEACHER',
+        'HEADMASTER',
+        'ADMIN',
+        ' bursar ',
+      ]) {
+        await check(role, true);
+      }
+      await check('SECRETARY', false);
+    },
+  );
+
   Future<void> openPendingReversal(
     WidgetTester tester, {
     required int currentUserId,

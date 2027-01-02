@@ -138,6 +138,8 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   int _overviewLoadGeneration = 0;
   bool _openingRecordPaymentRequest = false;
 
+  bool get _canAccessPayments => canAccessPaymentsForRole(widget.role);
+
   bool get _canApproveFinance {
     if (SchoolAdminImpersonationScope.active(context)) return false;
     final role = widget.role?.trim().toUpperCase();
@@ -165,6 +167,9 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   @override
   void didUpdateWidget(covariant FeeManagementScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_canAccessPayments && _selectedTab == _FeeTab.reversals) {
+      _selectedTab = _FeeTab.overview;
+    }
     if (oldWidget.accessToken != widget.accessToken) {
       _api.accessToken = widget.accessToken;
     }
@@ -325,7 +330,11 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _FeeTabs(selected: _selectedTab, onChanged: _selectTab),
+                  _FeeTabs(
+                    selected: _selectedTab,
+                    canAccessPayments: _canAccessPayments,
+                    onChanged: _selectTab,
+                  ),
                   const SizedBox(height: 18),
                   _selectedContent(overview),
                 ],
@@ -349,7 +358,7 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
             : _classCollections,
         arrearsRows: _arrears.isEmpty ? overview.outstandingArrears : _arrears,
         money: _money,
-        onRecordPayment: _showRecordPaymentForm,
+        onRecordPayment: _canAccessPayments ? _showRecordPaymentForm : null,
         onOpenStudentFees: () => _selectTab(_FeeTab.studentFees),
         onOpenStructure: () => _selectTab(_FeeTab.feeStructure),
         onOpenWaivers: () => _selectTab(_FeeTab.waivers),
@@ -482,6 +491,7 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
       );
     }
     return _StudentFeesContent(
+      canAccessPayments: _canAccessPayments,
       rows: _studentFeeRows(),
       page: _studentFeesPage,
       loading: _studentFeesLoading,
@@ -1295,7 +1305,9 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   }
 
   Future<void> _showRecordPaymentForm({String? selectedStudentId}) async {
-    if (SchoolAdminImpersonationScope.active(context)) return;
+    if (!_canAccessPayments || SchoolAdminImpersonationScope.active(context)) {
+      return;
+    }
     final scopedStudentId = selectedStudentId?.trim() ?? '';
     if (scopedStudentId.isNotEmpty) {
       _studentFeeSearchDebounce?.cancel();
@@ -1440,9 +1452,14 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
 }
 
 class _FeeTabs extends StatelessWidget {
-  const _FeeTabs({required this.selected, required this.onChanged});
+  const _FeeTabs({
+    required this.selected,
+    required this.canAccessPayments,
+    required this.onChanged,
+  });
 
   final _FeeTab selected;
+  final bool canAccessPayments;
   final ValueChanged<_FeeTab> onChanged;
 
   static const _items = [
@@ -1465,6 +1482,9 @@ class _FeeTabs extends StatelessWidget {
     final inAdjustments =
         selected == _FeeTab.adjustments || selected == _FeeTab.waivers;
     final section = inAdjustments ? _FeeTab.adjustments : selected;
+    final visibleItems = _items.where(
+      (item) => canAccessPayments || item.$1 != _FeeTab.reversals,
+    );
 
     Widget tabLabel(String label, bool active, {bool dropdown = false}) {
       final color = active ? Colors.white : AppColors.muted;
@@ -1495,7 +1515,7 @@ class _FeeTabs extends StatelessWidget {
       selected: section,
       label: 'Fees section',
       selectorKey: const ValueKey('fee-section-selector'),
-      items: _items
+      items: visibleItems
           .map(
             (item) =>
                 ResponsiveSectionNavigationItem(value: item.$1, label: item.$2),
@@ -1524,7 +1544,7 @@ class _FeeTabs extends StatelessWidget {
         child: Wrap(
           spacing: 4,
           runSpacing: 4,
-          children: _items.map((item) {
+          children: visibleItems.map((item) {
             final active = item.$1 == section;
             if (item.$1 == _FeeTab.adjustments) {
               return PopupMenuButton<_FeeTab>(
@@ -1583,7 +1603,7 @@ class _FeeOverviewContent extends StatelessWidget {
   final List<FeeClassCollectionSummary> collectionRows;
   final List<FeeStudentFeeRow> arrearsRows;
   final String Function(double amount) money;
-  final VoidCallback onRecordPayment;
+  final VoidCallback? onRecordPayment;
   final VoidCallback onOpenStudentFees;
   final VoidCallback onOpenStructure;
   final VoidCallback onOpenWaivers;
@@ -2106,7 +2126,7 @@ class _QuickActionsCard extends StatelessWidget {
     required this.onOpenWaivers,
   });
 
-  final VoidCallback onRecordPayment;
+  final VoidCallback? onRecordPayment;
   final VoidCallback onOpenStudentFees;
   final VoidCallback onOpenStructure;
   final VoidCallback onOpenWaivers;
@@ -2124,13 +2144,14 @@ class _QuickActionsCard extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 14),
-            if (!SchoolAdminImpersonationScope.active(context))
+            if (onRecordPayment != null &&
+                !SchoolAdminImpersonationScope.active(context))
               _QuickActionTile(
                 icon: Icons.payments_rounded,
                 color: AppColors.green,
                 title: 'Record Payment',
                 subtitle: 'Enter a new fee payment',
-                onTap: onRecordPayment,
+                onTap: onRecordPayment!,
               ),
             _QuickActionTile(
               icon: Icons.groups_rounded,
@@ -3549,6 +3570,7 @@ class _StudentFeesContent extends StatelessWidget {
     required this.customSchoolId,
     required this.termId,
     required this.currentUserId,
+    required this.canAccessPayments,
     required this.api,
     required this.money,
     required this.onSearchChanged,
@@ -3559,6 +3581,7 @@ class _StudentFeesContent extends StatelessWidget {
     required this.onPaymentSaved,
   });
 
+  final bool canAccessPayments;
   final List<_StudentFeeRow> rows;
   final FeeStudentFeesPage? page;
   final bool loading;
@@ -3612,7 +3635,7 @@ class _StudentFeesContent extends StatelessWidget {
                 ],
               ),
             ),
-            if (!delegated)
+            if (canAccessPayments && !delegated)
               FilledButton.icon(
                 onPressed: loading
                     ? null
@@ -3673,7 +3696,8 @@ class _StudentFeesContent extends StatelessWidget {
                         const DataColumn(label: Text('')),
                       ],
                       rows: rows.map((row) {
-                        final canPay = !delegated && row.balance > 0;
+                        final canPay =
+                            canAccessPayments && !delegated && row.balance > 0;
                         return DataRow(
                           key: ValueKey(row.id),
                           onSelectChanged: (_) =>
@@ -3782,6 +3806,7 @@ class _StudentFeesContent extends StatelessWidget {
         return Align(
           alignment: Alignment.centerRight,
           child: _StudentFeeDetailPanel(
+            canAccessPayments: canAccessPayments,
             row: row,
             money: money,
             api: api,
@@ -5537,10 +5562,12 @@ class _StudentFeeDetailPanel extends StatefulWidget {
     required this.customSchoolId,
     required this.termId,
     required this.currentUserId,
+    required this.canAccessPayments,
     required this.onRecordPayment,
     required this.onPaymentChanged,
   });
 
+  final bool canAccessPayments;
   final _StudentFeeRow row;
   final String Function(double amount) money;
   final FeeApiClient api;
@@ -5802,6 +5829,7 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
                             )
                           else
                             _PaymentHistorySection(
+                              canAccessPayments: widget.canAccessPayments,
                               payments: account.payments
                                   .map(_historyFromPayment)
                                   .toList(),
@@ -5823,16 +5851,17 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     children: [
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _collectPayment,
-                          icon: const Icon(Icons.add_rounded),
-                          label: const Text('Collect Fees'),
+                      if (widget.canAccessPayments) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: _collectPayment,
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Collect Fees'),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      const SizedBox(height: 10),
+                        const SizedBox(height: 20),
+                      ],
                       Row(
                         children: [
                           Expanded(
@@ -6204,9 +6233,11 @@ class _PaymentHistorySection extends StatelessWidget {
     required this.api,
     required this.customSchoolId,
     required this.currentUserId,
+    required this.canAccessPayments,
     required this.onChanged,
   });
 
+  final bool canAccessPayments;
   final List<_StudentPaymentHistory> payments;
   final String Function(double amount) money;
   final FeeApiClient api;
@@ -6253,6 +6284,7 @@ class _PaymentHistorySection extends StatelessWidget {
             (payment) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: _PaymentHistoryTile(
+                canAccessPayments: canAccessPayments,
                 key: ValueKey(
                   'payment-history-${payment.id}-${payment.status}',
                 ),
@@ -6278,9 +6310,11 @@ class _PaymentHistoryTile extends StatefulWidget {
     required this.api,
     required this.customSchoolId,
     required this.currentUserId,
+    required this.canAccessPayments,
     required this.onChanged,
   });
 
+  final bool canAccessPayments;
   final _StudentPaymentHistory payment;
   final String Function(double amount) money;
   final FeeApiClient api;
@@ -6311,7 +6345,8 @@ class _PaymentHistoryTileState extends State<_PaymentHistoryTile> {
   @override
   void didUpdateWidget(covariant _PaymentHistoryTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.payment != widget.payment && !_updating) {
+    if (oldWidget.canAccessPayments != widget.canAccessPayments ||
+        (oldWidget.payment != widget.payment && !_updating)) {
       _status = widget.payment.status.toUpperCase();
       _statusReason = widget.payment.statusReason;
       _referenceNumber = widget.payment.receiptNumber;
@@ -6432,6 +6467,10 @@ class _PaymentHistoryTileState extends State<_PaymentHistoryTile> {
   }
 
   void _reload() {
+    if (!widget.canAccessPayments) {
+      _reversals = Future.value(const []);
+      return;
+    }
     _reversals = widget.api.getPaymentReversals(
       customSchoolId: widget.customSchoolId,
       paymentId: widget.payment.id,
@@ -6514,7 +6553,10 @@ class _PaymentHistoryTileState extends State<_PaymentHistoryTile> {
         final reversals = snapshot.data ?? const <PaymentReversal>[];
         final latest = reversals.isEmpty ? null : reversals.first;
         final canRequestReversal =
-            _status == 'COMPLETED' && !reversals.any((item) => item.isActive);
+            widget.canAccessPayments &&
+            !SchoolAdminImpersonationScope.active(context) &&
+            _status == 'COMPLETED' &&
+            !reversals.any((item) => item.isActive);
         return Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -6654,7 +6696,9 @@ class _PaymentHistoryTileState extends State<_PaymentHistoryTile> {
                   ),
                 ),
               ],
-              if (pendingCheque) ...[
+              if (pendingCheque &&
+                  widget.canAccessPayments &&
+                  !SchoolAdminImpersonationScope.active(context)) ...[
                 const SizedBox(height: 12),
                 const Text(
                   'Pending clearance · Balance unchanged',

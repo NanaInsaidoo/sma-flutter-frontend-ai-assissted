@@ -46,6 +46,51 @@ void main() {
     },
   );
 
+  testWidgets(
+    'parent submits contact details with a reason and no staff directory',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1440, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final api = _FakeGuardianApi();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GuardianPortalScreen(api: api, onLogout: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('guardian-nav-account')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit details'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Phone number'),
+        '0244111222',
+      );
+      final reason = find.byKey(const Key('parent-edit-reason'));
+      await tester.ensureVisible(reason);
+      await tester.pumpAndSettle();
+      await tester.tap(reason);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Parent request').last);
+      await tester.pumpAndSettle();
+      final button = find.text('Submit for approval');
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(
+        api.submittedProfile?['sections']['portal']['phoneNumber'],
+        '0244111222',
+      );
+      expect(api.submittedProfile?['reason'], 'PARENT_REQUEST');
+      expect(api.submittedProfile?.containsKey('approverId'), isFalse);
+      expect(
+        find.text('Your changes have been submitted for approval.'),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('parent sees a household summary and opens one child workspace', (
     tester,
   ) async {
@@ -305,6 +350,79 @@ void main() {
       reason: 'Dashboard reads: ${api.dashboardReads}',
     );
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final viewing in [true, false]) {
+    testWidgets(
+      'parent bell opens a specific child and respects view only mode $viewing',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(375, 850));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final api = _FeeNoticeGuardianApi()..viewing = viewing;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: GuardianPortalScreen(api: api, onLogout: () {}),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Notifications'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Mark all read'),
+          viewing ? findsNothing : findsOneWidget,
+        );
+        expect(find.text('Kofi Mensah · First Term'), findsOneWidget);
+        expect(find.textContaining('Sibling support'), findsNothing);
+        await tester.tap(find.text('View fees'));
+        await tester.pumpAndSettle();
+        expect(api.read, !viewing);
+        expect(api.readProfiles, isEmpty);
+        expect(find.text('Fees & payments'), findsOneWidget);
+        expect(find.text('Total payable'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets(
+    'profile decisions are separate from fee notices and open the parent profile',
+    (tester) async {
+      final api = _FeeNoticeGuardianApi()..hasProfile = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GuardianPortalScreen(api: api, onLogout: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Notifications'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 unread'), findsOneWidget);
+      await tester.tap(find.text('View profile'));
+      await tester.pumpAndSettle();
+      expect(api.readProfiles, [110]);
+      expect(api.read, isFalse);
+      expect(find.text('Profile change'), findsOneWidget);
+      expect(find.text('Your profile change was approved'), findsOneWidget);
+    },
+  );
+
+  testWidgets('parent mark all read sends only displayed profile and fee ids', (
+    tester,
+  ) async {
+    final api = _FeeNoticeGuardianApi()..hasProfile = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuardianPortalScreen(api: api, onLogout: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark all read'));
+    await tester.pumpAndSettle();
+    expect(api.readProfiles, [110]);
+    expect(api.read, isTrue);
+    expect(find.text('Mark all read'), findsNothing);
+    expect(find.text('View profile'), findsOneWidget);
   });
 
   for (final surcharge in [false, true]) {
@@ -686,24 +804,16 @@ class _FakeGuardianApi extends GuardianPortalApiClient {
   });
 
   @override
-  Future<GuardianProfile> updateProfile({
-    required String email,
-    required String phoneNumber,
-    required String residentialAddress,
-    required List<String> occupations,
-    required bool emailNotifications,
-    required bool smsNotifications,
-  }) async => GuardianProfile.fromJson({
-    'guardianName': 'Ama Mensah',
-    'email': email,
-    'phoneNumber': phoneNumber,
-    'phoneNumbers': [phoneNumber],
-    'emailAddresses': [email],
-    'residentialAddress': residentialAddress,
-    'occupations': occupations,
-    'emailNotifications': emailNotifications,
-    'smsNotifications': smsNotifications,
-  });
+  Future<Map<String, dynamic>> profileChangeContext() async => {
+    'baseVersion': 'parent-v1',
+  };
+
+  Map<String, dynamic>? submittedProfile;
+
+  @override
+  Future<void> submitProfileChange(Map<String, dynamic> request) async {
+    submittedProfile = request;
+  }
 
   @override
   Future<List<HouseholdGuardian>> householdGuardians() async => [
@@ -862,6 +972,35 @@ class _FeeNoticeGuardianApi extends _FakeGuardianApi {
   final bool surcharge;
   bool read = false;
   bool hasNotice = true;
+  bool viewing = false, hasProfile = false;
+  List<int> readProfiles = [];
+  @override
+  bool get impersonating => viewing;
+  @override
+  Future<bool> openCachedTab(String page, {String? studentId}) async => true;
+  @override
+  Future<List<GuardianProfileNotice>> profileNotifications() async => [
+    if (hasProfile)
+      GuardianProfileNotice.fromJson({
+        'id': 110,
+        'status': 'APPROVED',
+        'read': readProfiles.contains(110),
+        'createdAt': [2026, 12, 21],
+      }),
+  ];
+  @override
+  Future<void> markNotificationsRead({
+    required List<int> profiles,
+    required List<int> fees,
+  }) async {
+    expect(viewing, isFalse);
+    readProfiles = profiles;
+    if (fees.isNotEmpty) {
+      expect(fees, [7]);
+      read = true;
+    }
+  }
+
   int notificationReads = 0;
   int dashboardReads = 0;
   Map<String, dynamic> get notice => {
@@ -903,6 +1042,7 @@ class _FeeNoticeGuardianApi extends _FakeGuardianApi {
       totalBalance: 330,
       children: base.children,
       calendarEvents: base.calendarEvents,
+      profileNotifications: await profileNotifications(),
       feeNotifications: [
         if (hasNotice) GuardianFeeNotification.fromJson(notice),
       ],

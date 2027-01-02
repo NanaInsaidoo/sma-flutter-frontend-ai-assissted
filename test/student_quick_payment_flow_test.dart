@@ -182,6 +182,7 @@ void main() {
           theme: AppTheme.light,
           home: Scaffold(
             body: FeeManagementScreen(
+              role: 'BURSAR',
               customSchoolId: 'SCH-001',
               schoolName: 'Test School',
               accessToken: 'token',
@@ -398,6 +399,7 @@ void main() {
           theme: AppTheme.light,
           home: Scaffold(
             body: FeeManagementScreen(
+              role: 'BURSAR',
               customSchoolId: 'SCH-001',
               schoolName: 'Test School',
               accessToken: 'token',
@@ -582,6 +584,7 @@ void main() {
           home: Scaffold(
             body: StatefulBuilder(
               builder: (context, setState) => FeeManagementScreen(
+                role: 'BURSAR',
                 customSchoolId: 'SCH-001',
                 schoolName: 'Test School',
                 accessToken: 'token',
@@ -677,6 +680,7 @@ void main() {
           theme: AppTheme.light,
           home: Scaffold(
             body: FeeManagementScreen(
+              role: 'BURSAR',
               key: const ValueKey('general-collection-screen'),
               customSchoolId: 'SCH-001',
               schoolName: 'Test School',

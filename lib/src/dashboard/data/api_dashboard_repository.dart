@@ -101,7 +101,10 @@ class ApiDashboardRepository implements DashboardRepository {
   }
 
   @override
-  Future<DashboardSnapshot> getAdministratorDashboard(String schoolId) async {
+  Future<DashboardSnapshot> getAdministratorDashboard(
+    String schoolId, {
+    required String activeRole,
+  }) async {
     if (schoolId.trim().isEmpty) {
       throw const DashboardApiException(
         'Your account is not linked to a school yet.',
@@ -148,11 +151,19 @@ class ApiDashboardRepository implements DashboardRepository {
             ),
           ) ??
           <fee_models.FeeWaiverAssignment>[];
-      final paymentReversals =
-          await _optional<List<fee_models.PaymentReversal>>(
-            () => feeApi.getSchoolPaymentReversals(customSchoolId: schoolId),
-          ) ??
-          <fee_models.PaymentReversal>[];
+      final paymentReversals = fee_models.canAccessPaymentsForRole(activeRole)
+          ? await _optional(
+              () => feeApi.getSchoolPaymentReversals(customSchoolId: schoolId),
+            )
+          : null;
+      final pendingReversals =
+          paymentReversals
+              ?.where(
+                (item) =>
+                    item.status == 'PENDING_APPROVAL' && item.termId == term.id,
+              )
+              .length ??
+          0;
       final admissionTerm = await _optional<AdmissionTermContext>(
         () => admissionsApi.getCurrentTerm(schoolId),
       );
@@ -250,14 +261,11 @@ class ApiDashboardRepository implements DashboardRepository {
               level: _alertLevel(alert.severity),
             ),
           ),
-          if (paymentReversals.any(
-            (item) =>
-                item.status == 'PENDING_APPROVAL' && item.termId == term.id,
-          ))
+          if (pendingReversals > 0)
             SchoolAlert(
               title: 'Payment reversals awaiting approval',
               message:
-                  '${paymentReversals.where((item) => item.status == 'PENDING_APPROVAL' && item.termId == term.id).length} reversal request${paymentReversals.where((item) => item.status == 'PENDING_APPROVAL' && item.termId == term.id).length == 1 ? '' : 's'} must be reviewed.',
+                  '$pendingReversals reversal request${pendingReversals == 1 ? '' : 's'} must be reviewed.',
               context: 'Fees',
               level: AlertLevel.warning,
             ),

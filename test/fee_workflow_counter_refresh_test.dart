@@ -67,6 +67,7 @@ void main() {
           body: FeeManagementScreen(
             customSchoolId: 'SCH-001',
             schoolName: 'Test School',
+            role: 'SECRETARY',
             accessToken: 'token',
             onWorkflowChanged: () => refreshNotifications++,
             api: FeeApiClient(accessToken: 'token', client: client),
@@ -76,6 +77,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(refreshNotifications, 0);
+    expect(find.text('Student Fees'), findsOneWidget);
+    expect(find.text('Payment Reversals'), findsNothing);
+    expect(find.text('Record Payment'), findsNothing);
 
     await tester
         .widget<RefreshIndicator>(find.byType(RefreshIndicator))

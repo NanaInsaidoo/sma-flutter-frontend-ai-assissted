@@ -26,6 +26,7 @@ import '../domain/student_health_answers.dart';
 import 'admission_finance_panel.dart';
 import 'admission_approver_dialog.dart';
 import 'student_record_changes.dart';
+import '../../common/profile_change_fields.dart';
 import 'guardian_directory_search.dart';
 import '../domain/guardian_directory.dart';
 import '../domain/household_dashboard_calculations.dart';
@@ -1573,7 +1574,7 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
     if (!mounted || !saved) return;
     _reload();
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Guardian details saved.')),
+      const SnackBar(content: Text('Guardian changes submitted for approval.')),
     );
   }
 
@@ -2668,8 +2669,12 @@ class _StudentProfileScreenState extends State<_StudentProfileScreen> {
   @override
   void initState() {
     super.initState();
+    final session = AuthSession.fromJson({'accessToken': widget.api.accessToken});
     _studentsRepository = ApiStudentsRepository(
       customSchoolId: widget.customSchoolId,
+      viewerRole:
+          session.effectiveRoles.where(canAccessPaymentsForRole).firstOrNull ??
+          session.role,
       accessToken: widget.api.accessToken,
       onRefreshAccessToken: widget.api.onRefreshAccessToken,
     );
@@ -2750,11 +2755,10 @@ class _StudentProfileScreenState extends State<_StudentProfileScreen> {
             final status = data.admissionStudent.status.trim().toUpperCase();
             final canCollectFees =
                 const {'APPROVED', 'ACTIVE'}.contains(status) &&
-                AuthSession.fromJson({
-                  'accessToken': widget.api.accessToken,
-                }).effectiveRoles.any(canCollectFeesForRole);
+                canCollectFeesForRole(_studentsRepository.viewerRole);
             return StudentProfileView(
               student: data.student,
+              viewerRole: _studentsRepository.viewerRole,
               admissionsApi: widget.api,
               customSchoolId: widget.customSchoolId,
               term: data.term.term,
@@ -3574,6 +3578,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
     _AdmissionFlowKind flow, {
     AdmissionGuardian? existingGuardian,
     AdmissionStudent? existingStudent,
+    bool makePrimary = false,
   }) async {
     await showGeneralDialog<void>(
       context: context,
@@ -3591,6 +3596,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
             customSchoolId: widget.customSchoolId,
             api: widget.api,
             existingGuardian: existingGuardian,
+            makePrimary: makePrimary,
             existingStudent: existingStudent,
             onSaved: (savedHouseholdId) {
               if (_household.householdId == null && savedHouseholdId != null) {
@@ -3609,6 +3615,11 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
                   content: Text(
                     flow == _AdmissionFlowKind.student
                         ? 'Student application submitted for review.'
+                        : const {
+                            'APPROVED',
+                            'ACTIVE',
+                          }.contains(existingGuardian?.status.toUpperCase())
+                        ? 'Guardian changes submitted for approval.'
                         : 'Guardian saved to this household.',
                   ),
                 ),
@@ -3633,7 +3644,10 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
     );
   }
 
-  Future<void> _editGuardian(AdmissionGuardian guardian) async {
+  Future<void> _editGuardian(
+    AdmissionGuardian guardian, {
+    bool makePrimary = false,
+  }) async {
     if (_openingEditor) return;
     _openingEditor = true;
     try {
@@ -3654,6 +3668,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
       await _openDrawer(
         _AdmissionFlowKind.additionalGuardian,
         existingGuardian: details,
+        makePrimary: makePrimary,
       );
     } on AdmissionsApiException catch (error) {
       if (!mounted) return;
@@ -3808,6 +3823,10 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   Future<void> _setPrimaryGuardian(AdmissionGuardian guardian) async {
     final guardianKey = _guardianKey(guardian);
     if (_settingPrimaryGuardianKey != null || guardianKey.isEmpty) return;
+    if (const {'APPROVED', 'ACTIVE'}.contains(guardian.status.toUpperCase())) {
+      await _editGuardian(guardian, makePrimary: true);
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -5086,7 +5105,10 @@ class _HouseholdGuardianRow extends StatelessWidget {
                 if (value == 'delete') onDelete();
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'edit', child: Text('Edit guardian')),
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: Text('Edit guardian'),
+                ),
                 if (!isPrimary)
                   PopupMenuItem(
                     value: 'primary',
@@ -5095,10 +5117,11 @@ class _HouseholdGuardianRow extends StatelessWidget {
                       isSettingPrimary ? 'Setting primary…' : 'Set as primary',
                     ),
                   ),
-                const PopupMenuItem(
-                  value: 'delete',
-                  child: Text('Delete guardian'),
-                ),
+                if (guardian.status.toUpperCase() == 'DRAFT')
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Delete guardian'),
+                  ),
               ],
             ),
         ],
@@ -6094,6 +6117,7 @@ class _AdmissionSideDrawer extends StatefulWidget {
     required this.onSaved,
     this.householdId,
     this.existingGuardian,
+    this.makePrimary = false,
     this.existingStudent,
     this.initialStep = 0,
     this.recordContext,
@@ -6108,6 +6132,7 @@ class _AdmissionSideDrawer extends StatefulWidget {
   final ValueChanged<int?> onSaved;
   final int? householdId;
   final AdmissionGuardian? existingGuardian;
+  final bool makePrimary;
   final AdmissionStudent? existingStudent;
   final int initialStep;
   final Map<String, dynamic>? recordContext;
@@ -7020,6 +7045,19 @@ class _AddressDraft {
   }
 
   Map<String, dynamic> payload() {
+    final lat = latitude.text.trim();
+    final lon = longitude.text.trim();
+    final gpsLatitude = double.tryParse(lat);
+    final gpsLongitude = double.tryParse(lon);
+    if ((lat.isNotEmpty || lon.isNotEmpty) &&
+        (gpsLatitude == null ||
+            !gpsLatitude.isFinite ||
+            gpsLongitude == null ||
+            !gpsLongitude.isFinite)) {
+      throw const AdmissionsApiException(
+        'Enter both GPS coordinates as numbers or leave both blank.',
+      );
+    }
     return {
       'districtId': _requiredId(districtId, 'Select district.'),
       if (cityId != null) 'cityId': cityId,
@@ -7027,7 +7065,7 @@ class _AddressDraft {
         'cityName': _requiredText(cityName, 'Enter a city or town.'),
       'regionId': _requiredId(regionId, 'Select region.'),
       'houseNumber': _requiredText(houseNumber.text, 'Enter house number.'),
-      'streetName': _requiredText(streetName.text, 'Enter street name.'),
+      'streetName': streetName.text.trim(),
       'additionalDirection': _requiredText(
         additionalDirections.text,
         'Enter additional directions.',
@@ -7036,13 +7074,11 @@ class _AddressDraft {
         ghanaPostAddress.text,
         'Enter Ghana Post address.',
       ),
-      'gpsLocation': {
-        'latitude': double.tryParse(latitude.text.trim()) ?? 0,
-        'longitude': double.tryParse(longitude.text.trim()) ?? 0,
-      },
+      if (gpsLatitude != null && gpsLongitude != null)
+        'gpsLocation': {'latitude': gpsLatitude, 'longitude': gpsLongitude},
       'howLongStayedInCurrentAddress': _requiredText(
         duration,
-        'Select how long the guardian has stayed at this address.',
+        'Select how long they have lived at this address.',
       ),
     };
   }
@@ -7190,9 +7226,32 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
   bool get _isEditing =>
       widget.existingGuardian != null || widget.recordContext != null;
   bool get _editingGuardianProfile => const {
-    'APPROVED', 'ACTIVE',
+    'APPROVED',
+    'ACTIVE',
   }.contains(widget.existingGuardian?.status.toUpperCase());
-  String? _guardianEditReason;
+  final _change = ProfileChangeDraft();
+  late bool _makePrimary = widget.makePrimary;
+  final _documentChanges = <String, dynamic>{};
+  Map<String, dynamic>? _guardianContext;
+  Map<String, dynamic>? _preview;
+  Map<String, dynamic>? _proposed;
+  Map<String, dynamic>? get _approvalData =>
+      _editingGuardianProfile ? _guardianContext : widget.recordContext;
+
+  Future<void> _loadGuardianContext() async {
+    try {
+      final value = await widget.api.guardianChangeContext(
+        widget.customSchoolId,
+        widget.existingGuardian!.customGuardianId,
+      );
+      if (mounted) setState(() => _guardianContext = value);
+    } catch (error) {
+      if (mounted) setState(() => _formError = '$error');
+    }
+  }
+
+  bool get _needsApproval => _editingGuardianProfile || _placementLocked;
+
   bool get _hasFinanceSteps =>
       widget.flow == _AdmissionFlowKind.student &&
       (widget.recordContext == null || widget.editApplicationDraft);
@@ -7219,6 +7278,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     _studentDraft = _StudentAdmissionDraft();
     final guardian = widget.existingGuardian;
     if (guardian != null) _guardianDraft.hydrate(guardian);
+    if (_editingGuardianProfile) unawaited(_loadGuardianContext());
     final student = widget.existingStudent;
     if (student != null) {
       _studentDraft.hydrate(student);
@@ -7281,13 +7341,20 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       await _saveApplicationDraft(submit: true);
       return;
     }
+    if (_needsApproval) {
+      final error = _change.validate(_approvalData);
+      if (error != null) {
+        setState(() => _formError = error);
+        _contentScrollController.jumpTo(0);
+        return;
+      }
+      if (_preview != null) {
+        await _submitRecordChanges();
+        return;
+      }
+    }
     if (widget.recordContext != null) {
       await _submitRecordChanges();
-      return;
-    }
-    if (_editingGuardianProfile && _guardianEditReason == null) {
-      setState(() => _formError = 'Choose a reason for this change.');
-      _contentScrollController.jumpTo(0);
       return;
     }
     final selectedStep = _step;
@@ -7299,7 +7366,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                 index,
           ]
         : [selectedStep];
-    if (stepsToSave.isEmpty) {
+    if (stepsToSave.isEmpty && !_makePrimary) {
       setState(() => _formError = 'No guardian details have changed.');
       _contentScrollController.jumpTo(0);
       return;
@@ -7319,6 +7386,10 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       }
     }
     _step = selectedStep;
+    if (_editingGuardianProfile) {
+      await _submitRecordChanges(guardianSteps: stepsToSave);
+      return;
+    }
     setState(() {
       _saving = true;
       _formError = null;
@@ -7676,43 +7747,108 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
     );
   }
 
-  Future<void> _submitRecordChanges() async {
-    final changedSteps = _changedStudentSteps();
-    if (changedSteps.isEmpty) {
-      widget.onSaved(widget.householdId);
-      Navigator.pop(context);
-      return;
-    }
-    if (!_validateStudentSteps(changedSteps)) return;
+  Map<String, dynamic> _guardianChangeSections(List<int> steps) => {
+    if (_makePrimary) 'household-contact': {'primaryGuardian': true},
+    for (final index in steps)
+      [
+        'basic-info',
+        'contact-info',
+        'address',
+        'proof-of-id',
+        'occupation',
+      ][index]: switch (index) {
+        0 => _guardianDraft.basicInfoPayload(
+          customSchoolId: widget.customSchoolId,
+          customGuardianId: _guardianDraft.requireGuardianId(),
+          householdId: widget.householdId ?? _guardianDraft.householdId,
+          isPrimary: widget.existingGuardian!.isPrimary,
+        ),
+        1 => _guardianDraft.contactPayload(),
+        2 => _guardianDraft.addressPayload(),
+        3 => _guardianDraft.proofOfIdPayload(),
+        _ => _guardianDraft.occupationPayload(),
+      },
+  };
+
+  Future<void> _submitRecordChanges({List<int>? guardianSteps}) async {
+    final data = _approvalData!;
+    final isGuardian = _editingGuardianProfile;
+    final review = _needsApproval && _preview == null;
+    final school = widget.customSchoolId;
     setState(() {
       _saving = true;
       _formError = null;
     });
     try {
-      final sections = _studentChangeSections(changedSteps);
-      final result = await reviewStudentRecordChange(
-        context: context,
-        api: widget.api,
-        school: widget.customSchoolId,
-        student: _studentDraft.requireStudentId(),
-        recordContext: widget.recordContext!,
-        sections: sections,
+      var sections = _proposed;
+      if (sections == null) {
+        if (isGuardian) {
+          sections = _guardianChangeSections(guardianSteps!);
+        } else {
+          final changed = _changedStudentSteps();
+          if (changed.isEmpty && _documentChanges.isEmpty) {
+            setState(() => _formError = 'No student details have changed.');
+            return;
+          }
+          if (!_validateStudentSteps(changed)) return;
+          sections = {
+            ..._studentChangeSections(changed),
+            if (_documentChanges.isNotEmpty)
+              'documents': Map.of(_documentChanges),
+          };
+        }
+      }
+
+      final body = _change.request(data, sections);
+      Map<String, dynamic> result;
+      if (isGuardian) {
+        result = await widget.api.guardianChange(
+          school,
+          _guardianDraft.requireGuardianId(),
+          body,
+          preview: review,
+        );
+      } else {
+        final id = _studentDraft.requireStudentId();
+        body['reason'] = _needsApproval
+            ? _change.description
+            : 'Draft application updated';
+        if (!_needsApproval) body['draftOnly'] = true;
+        result = review
+            ? await widget.api.previewStudentRecordChange(school, id, body)
+            : await widget.api.submitStudentRecordChange(school, id, body);
+      }
+      if (!mounted) return;
+      if (review) {
+        setState(() {
+          _preview = result;
+          _proposed = sections;
+        });
+        _contentScrollController.jumpTo(0);
+        return;
+      }
+      widget.onSaved(
+        isGuardian
+            ? _guardianDraft.householdId ?? widget.householdId
+            : widget.householdId,
       );
-      if (!mounted || result == null) return;
-      widget.onSaved(widget.householdId);
-      final pending = result['status'] == 'PENDING_APPROVAL';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            pending
-                ? 'Changes submitted for approval. The existing record is unchanged.'
-                : 'Student changes saved and recorded in the audit trail.',
+      if (!isGuardian) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result['status'] == 'PENDING_APPROVAL'
+                  ? 'Changes submitted for approval. The existing record is unchanged.'
+                  : 'Student draft saved.',
+            ),
           ),
-        ),
-      );
+        );
+      }
       Navigator.pop(context);
     } catch (error) {
-      if (mounted) setState(() => _formError = '$error');
+      if (mounted) {
+        setState(() => _formError = '$error');
+        _contentScrollController.jumpTo(0);
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -7885,6 +8021,8 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
 
   void _showStep(int index) {
     setState(() {
+      _preview = null;
+      _proposed = null;
       _step = index;
       _formError = null;
       _fieldErrors.clear();
@@ -8082,9 +8220,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         if (address.houseNumber.text.trim().isEmpty) {
           errors['houseNumber'] = 'Enter the house number.';
         }
-        if (address.streetName.text.trim().isEmpty) {
-          errors['streetName'] = 'Enter the street name.';
-        }
         if (address.ghanaPostAddress.text.trim().isEmpty) {
           errors['ghanaPostAddress'] = 'Enter the Ghana Post address.';
         }
@@ -8152,7 +8287,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                 ),
               )
             : await widget.api.updateGuardianStep(
-                reason: _guardianEditReason,
                 customSchoolId: widget.customSchoolId,
                 customGuardianId: customGuardianId,
                 step: 'basic-info',
@@ -8168,7 +8302,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         _guardianDraft.applySaved(saved);
       case 1:
         await widget.api.updateGuardianStep(
-          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'contact-info',
@@ -8176,7 +8309,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         );
       case 2:
         await widget.api.updateGuardianStep(
-          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'address',
@@ -8185,7 +8317,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       case 3:
         final body = _guardianDraft.proofOfIdPayload();
         await widget.api.updateGuardianStep(
-          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: _guardianDraft.requireGuardianId(),
           step: 'proof-of-id',
@@ -8195,7 +8326,6 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       case 4:
         final guardianId = _guardianDraft.requireGuardianId();
         await widget.api.updateGuardianStep(
-          reason: _guardianEditReason,
           customSchoolId: widget.customSchoolId,
           customGuardianId: guardianId,
           step: 'occupation',
@@ -8400,26 +8530,43 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       _LookupErrorBox(message: _formError!),
                       const SizedBox(height: 12),
                     ],
-                    if (_editingGuardianProfile) ...[
-                      DropdownButtonFormField<String>(
-                        key: const Key('guardian-edit-reason'),
-                        value: _guardianEditReason,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Reason for this change',
-                          helperText: 'Saved under your staff account in the school audit log.',
+                    if (_needsApproval) ...[
+                      if (_approvalData case final data?)
+                        ProfileChangeFields(
+                          key: const Key('student-edit-approval-notice'),
+                          record: _editingGuardianProfile
+                              ? 'guardian'
+                              : 'student',
+                          draft: _change,
+                          data: data,
+                          enabled: !_saving,
+                          onChanged: () => setState(() => _formError = null),
+                        )
+                      else if (_formError == null)
+                        const LinearProgressIndicator()
+                      else
+                        TextButton(
+                          onPressed: _loadGuardianContext,
+                          child: const Text('Retry'),
                         ),
-                        items: const [
-                          DropdownMenuItem(value: 'RECORD_CORRECTION', child: Text('Record correction')),
-                          DropdownMenuItem(value: 'PARENT_REQUEST', child: Text('Parent request')),
-                          DropdownMenuItem(value: 'UPDATED_DOCUMENT', child: Text('Updated document')),
-                        ],
-                        onChanged: _saving ? null : (value) => setState(() {
-                          _guardianEditReason = value;
-                          _formError = null;
-                        }),
-                      ),
-                      const SizedBox(height: 14),
+                      if (_editingGuardianProfile &&
+                          !widget.existingGuardian!.isPrimary &&
+                          _step == 0 &&
+                          _preview == null)
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Make primary guardian'),
+                          subtitle: const Text(
+                            'This will replace the primary contact for this household after approval.',
+                          ),
+                          value: _makePrimary,
+                          onChanged: _saving
+                              ? null
+                              : (value) => setState(
+                                  () => _makePrimary = value == true,
+                                ),
+                        ),
+                      const Divider(height: 28),
                     ],
                     if (widget.recordContext?['applicationReturnNote']
                         case final String note when note.isNotEmpty) ...[
@@ -8429,35 +8576,9 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    if (widget.recordContext != null &&
-                        !widget.editApplicationDraft) ...[
-                      Container(
-                        key: const Key('student-edit-approval-notice'),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.greenSoft,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(Icons.verified_user_outlined, size: 18),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                widget.existingStudent?.status.toUpperCase() ==
-                                        'DRAFT'
-                                    ? 'Draft edits are recorded in the audit trail and other authorized administrators are notified.'
-                                    : 'Personal details, medical details and vaccinations require another administrator’s approval. The saved record stays unchanged until approved. All changes are audited.',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (widget.flow != _AdmissionFlowKind.student ||
+                    if (_preview case final preview?)
+                      RecordChangeReview(preview: preview, sections: _proposed!)
+                    else if (widget.flow != _AdmissionFlowKind.student ||
                         _step == 0 ||
                         _step == 4)
                       NotificationListener<_AdmissionDraftChanged>(
@@ -8501,18 +8622,21 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        if (widget.flow != _AdmissionFlowKind.student &&
+                        if (!_editingGuardianProfile &&
+                            widget.flow != _AdmissionFlowKind.student &&
                             _step == 3 &&
                             !_guardianDraft.hasSavedProofOfId)
                           TextButton(
                             onPressed: _saving ? null : _skipGuardianId,
                             child: const Text('Skip for now'),
                           ),
-                        if (!_isFirst)
+                        if (!_isFirst || _preview != null)
                           OutlinedButton(
                             onPressed: _saving
                                 ? null
-                                : () => _showStep(_step - 1),
+                                : () => _showStep(
+                                    _preview == null ? _step - 1 : _step,
+                                  ),
                             child: const Text('Back'),
                           ),
                         TextButton(
@@ -8565,7 +8689,9 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
                             label: Text(
                               _saving
                                   ? 'Saving...'
-                                  : widget.recordContext != null
+                                  : _preview != null
+                                  ? 'Submit for approval'
+                                  : _needsApproval
                                   ? 'Review changes'
                                   : _isEditing
                                   ? 'Save changes'
@@ -8653,6 +8779,7 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         api: widget.api,
         customSchoolId: widget.customSchoolId,
         customStudentId: _studentDraft.requireStudentId(),
+        proposed: _placementLocked ? _documentChanges : null,
       ),
       'Fees & Requirements' => _buildApplicationFinances(),
       'Review & Submit' => switch (_applicationReview) {
@@ -10050,7 +10177,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
       return 'This updates the school contact number. The parent manages their own sign-in details.';
     }
     if (data['importedGuardian'] == true) {
-      return 'Verify the primary number before saving. Changing it cancels any pending invitation and clears the previous family review. You can send a new invitation from the guardian profile.';
+      return 'Verify the primary number. Approval cancels any pending invitation and clears the previous family review. You can send a new invitation from the guardian profile.';
     }
     return 'Changing the primary number cancels any pending invitation. You can send a new one from the guardian profile.';
   }
@@ -10556,10 +10683,9 @@ class _AddressForm extends StatelessWidget {
                     errorText: errors['houseNumber'],
                   ),
                   _Field(
-                    label: 'Street name',
+                    label: 'Street name (optional)',
                     hint: 'e.g. Main Street',
                     controller: draft.streetName,
-                    errorText: errors['streetName'],
                   ),
                   _LookupSelectField(
                     label: 'Region',
@@ -13023,8 +13149,12 @@ class StudentDocumentsPanel extends StatefulWidget {
     required this.customSchoolId,
     required this.customStudentId,
     this.onChanged,
+    this.proposed,
+    this.readOnly = false,
   });
 
+  final bool readOnly;
+  final Map<String, dynamic>? proposed;
   final AdmissionsApiClient api;
   final String customSchoolId;
   final String customStudentId;
@@ -13048,6 +13178,30 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
   String? _uploadingType;
   String? _deletingType;
   String? _uploadError;
+  Completer<String?>? _draftReason;
+  String _actionTitle = '';
+  ProfileChangeDraft _reason = ProfileChangeDraft();
+
+  Future<String?> _askDraftReason(String title) {
+    final pending = Completer<String?>();
+    setState(() {
+      _draftReason = pending;
+      _actionTitle = title;
+      _reason = ProfileChangeDraft();
+    });
+    return pending.future;
+  }
+
+  void _finishDraftReason(String? value) {
+    _draftReason?.complete(value);
+    setState(() => _draftReason = null);
+  }
+
+  @override
+  void dispose() {
+    _draftReason?.complete(null);
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -13101,12 +13255,19 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
         setState(() => _uploadError = 'The selected file could not be read.');
         return;
       }
+      if (widget.proposed case final proposed?) {
+        setState(() {
+          proposed[documentType] = {
+            'action': 'upload',
+            'fileName': file.name,
+            'content': base64Encode(bytes),
+          };
+        });
+        return;
+      }
       String? reason;
       if (replacing) {
-        reason = await requestStudentChangeReason(
-          context,
-          'Replace student document',
-        );
+        reason = await _askDraftReason('Replace student document');
         if (reason == null || !mounted) return;
       }
       setState(() => _uploadingType = documentType);
@@ -13160,11 +13321,15 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
     if (_choosingFile || _deletingType != null || _uploadingType != null) {
       return;
     }
+    if (widget.proposed case final proposed?) {
+      setState(() => proposed[document.documentType] = {'action': 'remove'});
+      return;
+    }
     final isPhoto = document.documentType.toUpperCase() == 'PHOTO';
     final title = isPhoto
         ? 'Remove student photo?'
         : 'Delete ${document.fileName.isEmpty ? 'this document' : document.fileName}?';
-    final reason = await requestStudentChangeReason(context, title);
+    final reason = await _askDraftReason(title);
     if (reason == null || !mounted) return;
     setState(() => _deletingType = document.documentType);
     try {
@@ -13233,6 +13398,36 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
               _LookupErrorBox(message: error),
               const SizedBox(height: 10),
             ],
+            if (_draftReason != null) ...[
+              Text(
+                _actionTitle,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              ProfileChangeFields(
+                record: 'document',
+                draft: _reason,
+                data: const {},
+                reasonOnly: true,
+                onChanged: () => setState(() {}),
+              ),
+              Wrap(
+                spacing: 10,
+                children: [
+                  TextButton(
+                    onPressed: () => _finishDraftReason(null),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    onPressed: _reason.validate(const {}, parent: true) != null
+                        ? null
+                        : () => _finishDraftReason(_reason.description),
+                    child: const Text('Continue'),
+                  ),
+                ],
+              ),
+              const Divider(height: 24),
+            ],
             for (final spec in _documentTypes) ...[
               _StudentDocumentTile(
                 title: spec.title,
@@ -13240,17 +13435,35 @@ class _StudentDocumentsFormState extends State<StudentDocumentsPanel> {
                 document: byType[spec.type],
                 uploading: _uploadingType == spec.type,
                 deleting: _deletingType == spec.type,
-                onUpload: () => _pickAndUpload(
-                  spec.type,
-                  replacing: byType.containsKey(spec.type),
-                ),
+                onUpload: widget.readOnly || _draftReason != null
+                    ? null
+                    : () => _pickAndUpload(
+                        spec.type,
+                        replacing: byType.containsKey(spec.type),
+                      ),
                 onView: byType[spec.type] == null
                     ? null
                     : () => _viewDocument(byType[spec.type]!),
-                onRemove: byType[spec.type] == null
+                onRemove:
+                    widget.readOnly ||
+                        _draftReason != null ||
+                        byType[spec.type] == null
                     ? null
                     : () => _removeDocument(byType[spec.type]!),
               ),
+              if (widget.proposed?[spec.type] case final Map change)
+                ListTile(
+                  title: Text(
+                    change['action'] == 'remove'
+                        ? 'Removal proposed'
+                        : "Proposed file · ${change['fileName']}",
+                  ),
+                  trailing: TextButton(
+                    onPressed: () =>
+                        setState(() => widget.proposed!.remove(spec.type)),
+                    child: const Text('Undo'),
+                  ),
+                ),
               if (spec != _documentTypes.last) const SizedBox(height: 10),
             ],
           ],
@@ -13356,7 +13569,7 @@ class _StudentDocumentTile extends StatelessWidget {
   final AdmissionStudentDocument? document;
   final bool uploading;
   final bool deleting;
-  final VoidCallback onUpload;
+  final VoidCallback? onUpload;
   final VoidCallback? onView;
   final VoidCallback? onRemove;
 
@@ -13439,11 +13652,12 @@ class _StudentDocumentTile extends StatelessWidget {
               onPressed: onView,
               icon: const Icon(Icons.open_in_new_rounded),
             ),
-          OutlinedButton(
-            onPressed: onUpload,
-            child: Text(saved == null ? 'Upload' : 'Replace'),
-          ),
-          if (saved != null)
+          if (onUpload != null)
+            OutlinedButton(
+              onPressed: onUpload,
+              child: Text(saved == null ? 'Upload' : 'Replace'),
+            ),
+          if (saved != null && onRemove != null)
             if (documentType == 'PHOTO')
               TextButton(
                 onPressed: onRemove,

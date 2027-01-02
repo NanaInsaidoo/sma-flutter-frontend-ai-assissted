@@ -3092,10 +3092,11 @@ class _StepFormDialogState extends State<_StepFormDialog> {
       3 => _fields([
         _pair(
           _requiredField('House number', widget.houseNumber, 'e.g. No. 14'),
-          _requiredField(
+          _optionalField(
             'Street name',
             widget.streetName,
             'e.g. Banana Inn Road',
+            optional: true,
           ),
         ),
         _pair(

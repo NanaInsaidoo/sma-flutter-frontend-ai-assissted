@@ -13,6 +13,8 @@ class StaffAuthorisationsScreen extends StatefulWidget {
     this.onRefreshAccessToken,
     this.onBack,
     this.apiClient,
+    this.approvalId,
+    this.approvalSource,
   });
 
   final String customSchoolId;
@@ -20,6 +22,7 @@ class StaffAuthorisationsScreen extends StatefulWidget {
   final Future<String?> Function()? onRefreshAccessToken;
   final VoidCallback? onBack;
   final StaffAuthorisationApiClient? apiClient;
+  final String? approvalId, approvalSource;
 
   @override
   State<StaffAuthorisationsScreen> createState() =>
@@ -51,7 +54,11 @@ class _StaffAuthorisationsScreenState extends State<StaffAuthorisationsScreen>
           accessToken: widget.accessToken,
           onRefreshAccessToken: widget.onRefreshAccessToken,
         );
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(
+      length: 4,
+      vsync: this,
+      initialIndex: widget.approvalId == null ? 0 : 3,
+    );
     _load();
   }
 
@@ -488,7 +495,19 @@ class _StaffAuthorisationsScreenState extends State<StaffAuthorisationsScreen>
   }
 
   Widget _approvalsTab() {
-    final empty = _pendingExceptions.isEmpty && _pendingAssignments.isEmpty;
+    final assignments = _pendingAssignments.where(
+      (row) =>
+          widget.approvalId == null ||
+          (widget.approvalSource == 'AUTHORITY_ASSIGNMENT' &&
+              row.id == widget.approvalId),
+    );
+    final exceptions = _pendingExceptions.where(
+      (row) =>
+          widget.approvalId == null ||
+          (widget.approvalSource == 'PERMISSION_EXCEPTION' &&
+              row.id == widget.approvalId),
+    );
+    final empty = exceptions.isEmpty && assignments.isEmpty;
     return ListView(
       children: [
         const _TabHeader(
@@ -498,14 +517,16 @@ class _StaffAuthorisationsScreenState extends State<StaffAuthorisationsScreen>
           action: SizedBox.shrink(),
         ),
         const SizedBox(height: 14),
-        if (empty)
+        if (empty && widget.approvalId != null)
+          const Text('This request is no longer awaiting your approval.')
+        else if (empty)
           const _EmptyState(
             icon: Icons.verified_user_outlined,
             title: 'No approvals waiting',
             body:
                 'Sensitive access changes will appear here for independent review.',
           ),
-        ..._pendingAssignments.map(
+        ...assignments.map(
           (assignment) => _ApprovalCard(
             title: 'Assign ${assignment.authorityName}',
             subtitle:
@@ -514,7 +535,7 @@ class _StaffAuthorisationsScreenState extends State<StaffAuthorisationsScreen>
             onReject: () => _revokePendingAssignment(assignment),
           ),
         ),
-        ..._pendingExceptions.map(
+        ...exceptions.map(
           (rule) => _ApprovalCard(
             title:
                 '${rule.effect == 'DENY' ? 'Block' : 'Allow'} ${_label(rule.action)} · ${_label(rule.resource == '*' ? rule.module : rule.resource)}',

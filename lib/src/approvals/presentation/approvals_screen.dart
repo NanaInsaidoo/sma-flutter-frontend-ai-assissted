@@ -9,7 +9,7 @@ import '../../admissions/data/admissions_api_client.dart';
 import '../../admissions/presentation/admissions_screen.dart';
 import '../../admissions/presentation/admission_approver_dialog.dart';
 import '../../admissions/presentation/student_record_changes.dart'
-    show RecordChangeValue, StudentRecordChangeDetails;
+    show PendingStudentFiles, RecordChangeValue, StudentRecordChangeDetails;
 import '../../fees/data/fee_api_client.dart';
 import '../../expenses/data/finance_api_client.dart';
 import '../../expenses/presentation/account_file_link.dart';
@@ -202,6 +202,115 @@ Future<bool> showApprovalItemPanel({
   }
   return result?.reload == true;
 }
+
+/// Use the same detail views and actions from the approval list and the bell.
+/// The caller must resolve the key against the current user's inbox first.
+Future<void> openApprovalDetails({
+  required BuildContext context,
+  required ApprovalItem item,
+  required String schoolId,
+  required ApprovalApiClient repository,
+  required bool assignedToMe,
+  required bool fromHistory,
+  required VoidCallback onReload,
+  required ValueChanged<ApprovalInbox> onInboxChanged,
+  ValueChanged<ApprovalItem>? onOpenSource,
+  LeaveApiClient? leaveApi,
+  AdmissionsApiClient? admissionsApi,
+}) async {
+  if (opensRequisition(
+        item,
+        assignedToMe: assignedToMe,
+        fromHistory: fromHistory,
+      ) &&
+      onOpenSource != null) {
+    onOpenSource(item);
+    return;
+  }
+
+  Future<void> act(
+    ApprovalItem request,
+    String action,
+    String reason, {
+    int? receivedQuantity,
+    bool? itemsInRecipientPossession,
+  }) async {
+    final inbox = await repository.performAction(
+      schoolId: schoolId,
+      item: request,
+      action: action,
+      reason: reason,
+      itemsStillInIssuerCustody:
+          request.type == 'SHOP_STOCK_HANDOVER' && action == 'CANCEL',
+      receivedQuantity: receivedQuantity,
+      itemsInRecipientPossession: itemsInRecipientPossession,
+    );
+    if (context.mounted) onInboxChanged(inbox);
+  }
+
+  if (item.type == 'STAFF_LEAVE') {
+    await showLeaveRequestDetails(
+      context: context,
+      requestId: item.entityId,
+      api:
+          leaveApi ??
+          LeaveApiClient(
+            schoolId: schoolId,
+            accessToken: repository.accessToken,
+            onRefreshAccessToken: repository.onRefreshAccessToken,
+          ),
+      readOnly: fromHistory,
+      onChanged: () {
+        if (context.mounted) onReload();
+      },
+    );
+    if (context.mounted && !fromHistory) onReload();
+    return;
+  }
+  await showApprovalItemPanel(
+    context: context,
+    item: item,
+    onOpenSource: fromHistory && item.type == 'FEE_ADJUSTMENT'
+        ? () => showFeeAdjustmentRecord(
+            context,
+            FeeApiClient(
+              accessToken: repository.accessToken,
+              onRefreshAccessToken: repository.onRefreshAccessToken,
+            ),
+            schoolId,
+            item.entityId,
+          )
+        : onOpenSource == null
+        ? null
+        : () => onOpenSource(item),
+    onAction: (action, reason) => act(item, action, reason),
+    onConfirmStockReceipt: (quantity) => act(
+      item,
+      'ACCEPT',
+      '',
+      receivedQuantity: quantity,
+      itemsInRecipientPossession: true,
+    ),
+    onReload: onReload,
+    correctionRepository: repository,
+    schoolId: schoolId,
+    admissionsApi: admissionsApi,
+    canManageCorrection: !fromHistory && assignedToMe,
+    fromHistory: fromHistory,
+  );
+}
+
+bool opensRequisition(
+  ApprovalItem item, {
+  required bool assignedToMe,
+  required bool fromHistory,
+}) =>
+    !fromHistory &&
+    assignedToMe &&
+    item.type == 'FINANCE_REQUISITION' &&
+    item.sourcePage == 'expenses' &&
+    item.entityId > 0 &&
+    (item.status == 'PENDING_APPROVAL' || item.status == 'PENDING');
 
 class ApprovalsScreen extends StatefulWidget {
   const ApprovalsScreen({
@@ -626,12 +735,11 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
 
   Future<void> _openItem(BuildContext context, ApprovalItem item) async {
     if (_openingItem) return;
-    if (!_showHistory &&
-        _myApprovals &&
-        item.type == 'FINANCE_REQUISITION' &&
-        item.sourcePage == 'expenses' &&
-        item.entityId > 0 &&
-        (item.status == 'PENDING_APPROVAL' || item.status == 'PENDING') &&
+    if (opensRequisition(
+          item,
+          assignedToMe: _myApprovals,
+          fromHistory: _showHistory,
+        ) &&
         widget.onOpenSource != null) {
       // The destination checks the assignment. Skip the inbox refresh scheduled by this tap.
       _markRefreshStarted();
@@ -717,55 +825,18 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
         if (!mounted || !context.mounted) return;
         setState(() => _checkingItem = false);
       }
-      if (item.type == 'STAFF_LEAVE') {
-        await showLeaveRequestDetails(
-          context: context,
-          requestId: item.entityId,
-          api:
-              widget.leaveApi ??
-              LeaveApiClient(
-                schoolId: widget.schoolId,
-                accessToken: widget.repository.accessToken,
-                onRefreshAccessToken: widget.repository.onRefreshAccessToken,
-              ),
-          readOnly: _showHistory,
-          onChanged: () {
-            if (mounted) _refresh();
-          },
-        );
-        if (mounted && !_showHistory) _refresh();
-        return;
-      }
-      await showApprovalItemPanel(
+      await openApprovalDetails(
         context: context,
         item: item,
-        onOpenSource: _showHistory && item.type == 'FEE_ADJUSTMENT'
-            ? () => showFeeAdjustmentRecord(
-                context,
-                FeeApiClient(
-                  accessToken: widget.repository.accessToken,
-                  onRefreshAccessToken: widget.repository.onRefreshAccessToken,
-                ),
-                widget.schoolId,
-                item.entityId,
-              )
-            : widget.onOpenSource == null
-            ? null
-            : () => widget.onOpenSource!.call(item),
-        onAction: (action, reason) => _act(item, action, reason),
-        onConfirmStockReceipt: (quantity) => _act(
-          item,
-          'ACCEPT',
-          '',
-          receivedQuantity: quantity,
-          itemsInRecipientPossession: true,
-        ),
-        onReload: _refresh,
-        correctionRepository: widget.repository,
-        schoolId: widget.schoolId,
+        schoolId: schoolId,
+        repository: widget.repository,
+        assignedToMe: _myApprovals,
+        fromHistory: fromHistory,
+        leaveApi: widget.leaveApi,
         admissionsApi: widget.admissionsApi,
-        canManageCorrection: !_showHistory && _myApprovals,
-        fromHistory: _showHistory,
+        onOpenSource: widget.onOpenSource,
+        onReload: _refresh,
+        onInboxChanged: _applyInbox,
       );
     } finally {
       if (mounted) {
@@ -900,8 +971,6 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     String action,
     String reason, {
     int? approverId,
-    int? receivedQuantity,
-    bool? itemsInRecipientPossession,
   }) async {
     final inbox = await widget.repository.performAction(
       schoolId: widget.schoolId,
@@ -909,11 +978,11 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
       action: action,
       reason: reason,
       approverId: approverId,
-      itemsStillInIssuerCustody:
-          item.type == 'SHOP_STOCK_HANDOVER' && action == 'CANCEL',
-      receivedQuantity: receivedQuantity,
-      itemsInRecipientPossession: itemsInRecipientPossession,
     );
+    _applyInbox(inbox);
+  }
+
+  void _applyInbox(ApprovalInbox inbox) {
     if (!mounted) return;
     ++_inboxLoad;
     setState(() {
@@ -2148,13 +2217,18 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
   @override
   Widget build(BuildContext context) {
     final item = _item;
-    final isStudentRecordChange = item.type == 'STUDENT_RECORD_CHANGE';
+    final profileTitle = switch (item.type) {
+      'STUDENT_RECORD_CHANGE' => 'Student record change',
+      'GUARDIAN_RECORD_CHANGE' => 'Guardian record change',
+      'STAFF_RECORD_CHANGE' => 'Staff record change',
+      _ => null,
+    };
     final isStudentTransfer = item.type == 'STUDENT_TRANSFER';
     final isQuantityChange = item.type == 'STUDENT_ITEM_QUANTITY_ADJUSTMENT';
     final isRequisition = item.type == 'FINANCE_REQUISITION';
     final isMovement = item.type == 'SCHOOL_MOVEMENT';
     final compactDialog = isStudentTransfer || isQuantityChange;
-    final compactDecision = isStudentRecordChange || compactDialog;
+    final compactDecision = profileTitle != null || compactDialog;
     final decisionSections = item.detailSections.where(
       (section) =>
           section.title == 'Decision history' ||
@@ -2189,23 +2263,22 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                             ? 'Item exemption'
                             : isQuantityChange
                             ? 'Item quantity adjustment'
-                            : isStudentRecordChange
-                            ? 'Student record change'
-                            : isStudentTransfer
-                            ? 'Grade change request'
-                            : item.type == 'SHOP_STOCK_HANDOVER'
-                            ? 'Stock handover'
-                            : item.type == 'SHOP_RECONCILIATION'
-                            ? 'Reconciliation review'
-                            : item.type == 'FINANCE_EXPENSE_REVERSAL'
-                            ? 'Expense reversal'
-                            : isRequisition
-                            ? 'Requisition details'
-                            : isMovement
-                            ? item.title
-                            : _isReportCorrection(item)
-                            ? 'Report correction'
-                            : 'Approval details',
+                            : profileTitle ??
+                                  (isStudentTransfer
+                                      ? 'Grade change request'
+                                      : item.type == 'SHOP_STOCK_HANDOVER'
+                                      ? 'Stock handover'
+                                      : item.type == 'SHOP_RECONCILIATION'
+                                      ? 'Reconciliation review'
+                                      : item.type == 'FINANCE_EXPENSE_REVERSAL'
+                                      ? 'Expense reversal'
+                                      : isRequisition
+                                      ? 'Requisition details'
+                                      : isMovement
+                                      ? item.title
+                                      : _isReportCorrection(item)
+                                      ? 'Report correction'
+                                      : 'Approval details'),
                         style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w800,
@@ -2232,9 +2305,25 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
                       if (item.type == 'STUDENT_ITEM_EXEMPTION' ||
                           isQuantityChange)
                         _StudentItemChangeRequest(item: item)
-                      else if (isStudentRecordChange)
-                        _StudentRecordChangeRequest(item: item)
-                      else if (isStudentTransfer)
+                      else if (profileTitle != null) ...[
+                        _ProfileChangeRequest(item: item),
+                        if (item.pendingDocuments.isNotEmpty &&
+                            widget.correctionRepository != null &&
+                            widget.schoolId != null)
+                          PendingStudentFiles(
+                            api: AdmissionsApiClient(
+                              accessToken:
+                                  widget.correctionRepository!.accessToken,
+                              onRefreshAccessToken: widget
+                                  .correctionRepository!
+                                  .onRefreshAccessToken,
+                            ),
+                            school: widget.schoolId!,
+                            student: item.linkedStudentId,
+                            changeId: item.entityId,
+                            files: item.pendingDocuments,
+                          ),
+                      ] else if (isStudentTransfer)
                         _StudentTransferRequest(item: item)
                       else if (item.type == 'SHOP_STOCK_HANDOVER')
                         _StockHandoverRequest(
@@ -3911,8 +4000,8 @@ class _DecisionDetails extends StatelessWidget {
   }
 }
 
-class _StudentRecordChangeRequest extends StatelessWidget {
-  const _StudentRecordChangeRequest({required this.item});
+class _ProfileChangeRequest extends StatelessWidget {
+  const _ProfileChangeRequest({required this.item});
   final ApprovalItem item;
 
   @override
@@ -3931,7 +4020,10 @@ class _StudentRecordChangeRequest extends StatelessWidget {
           _StatusPill(status: item.status),
           const SizedBox(height: 12),
           Text(
-            item.title.replaceFirst(RegExp(r'^Record change\s*·\s*'), ''),
+            item.title.replaceFirst(
+              RegExp(r'^(?:Record|Profile) change\s*·\s*'),
+              '',
+            ),
             style: const TextStyle(
               fontSize: 21,
               fontWeight: FontWeight.w800,
@@ -3965,7 +4057,11 @@ class _StudentRecordChangeRequest extends StatelessWidget {
               ),
               children: [
                 for (final detail in <String, String>{
-                  'Student ID': item.subtitle,
+                  (switch (item.type) {
+                    'GUARDIAN_RECORD_CHANGE' => 'Guardian ID',
+                    'STAFF_RECORD_CHANGE' => 'Staff account',
+                    _ => 'Student ID',
+                  }): item.subtitle,
                   'Requested by': item.requesterName,
                   'Approver': item.approverName,
                   'Submitted': _dateText(item.submittedAt ?? item.createdAt),
@@ -5434,6 +5530,8 @@ String _sourceActionLabel(ApprovalItem item) {
     'finalreports' when title.contains('progression') => 'View progression',
     'finalreports' => 'View report details',
     'students' => 'View student record',
+    'staff' => 'View staff directory',
+    'households' => 'View households',
     'fees' => 'View fee record',
     'expenses' when item.type == 'FINANCE_REQUISITION' =>
       'Open in Expenses & Petty Cash',

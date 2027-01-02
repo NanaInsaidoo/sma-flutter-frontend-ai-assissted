@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:school_management_app/src/common/impersonation_bar.dart';
-import 'package:school_management_app/src/common/approver_picker.dart';
 import 'package:school_management_app/src/guardian/data/guardian_portal_api_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -81,7 +80,7 @@ class HouseholdMock {
   };
   final sessionRequests = <String>[];
   final parentEndings = <Map<String, dynamic>>[];
-  String? editReason;
+  final proposals = <Map<String, dynamic>>[];
   int remainingSeconds = 1800;
 
   Future<http.Response> send(http.Request req) async {
@@ -204,20 +203,23 @@ class HouseholdMock {
           },
       });
     }
-    if (req.method == 'PUT' && path.endsWith('/guardians/G1/contact-info')) {
-      expectSync(req.headers['Authorization'], 'Bearer test');
-      expectSync(
-        path,
-        endsWith('/api/v1/guardians/schools/MAPLE/guardians/G1/contact-info'),
-      );
-      editReason = req.url.queryParameters['reason'];
-      saves['G1'] = jsonDecode(req.body) as Map<String, dynamic>;
-      members.first['complete'] = true;
-      return json(guardian);
+    if (path.endsWith('/profile-changes/GUARDIAN/G1/preview')) {
+      return json({'requiresApproval': true, 'detailSections': []});
     }
-    if (req.method == 'PUT' && path.endsWith('/guardians/G1/occupation')) {
-      saves['occupation'] = jsonDecode(req.body) as Map<String, dynamic>;
-      return json(guardian);
+    if (path.endsWith('/profile-changes/GUARDIAN/G1')) {
+      expectSync(req.headers['Authorization'], 'Bearer test');
+      if (req.method == 'GET') {
+        return json({
+          'baseVersion': 'guardian-v1',
+          'requiresApproval': true,
+          'approvers': [
+            {'id': 2, 'name': 'Admin Two'},
+          ],
+        });
+      }
+      expectSync(req.method, 'POST');
+      proposals.add(jsonDecode(req.body) as Map<String, dynamic>);
+      return json({'status': 'PENDING_APPROVAL'});
     }
     if (path.endsWith('/record-changes/context')) {
       final id = req.url.pathSegments.reversed.elementAt(2);
@@ -418,14 +420,11 @@ void main() {
         denied,
       );
       await expectLater(
-        portal.updateProfile(
-          email: 'example@example.test',
-          phoneNumber: '123',
-          residentialAddress: 'Home',
-          occupations: [],
-          emailNotifications: false,
-          smsNotifications: false,
-        ),
+        portal.submitProfileChange({
+          'sections': {
+            'portal': {'phoneNumber': '123'},
+          },
+        }),
         denied,
       );
       await expectLater(portal.markFeeNotificationRead(1), denied);
@@ -544,7 +543,7 @@ void main() {
   );
 
   testWidgets(
-    'School staff can edit guardian contact details directly with a reason',
+    'Guardian phone and email changes wait for another administrator’s approval',
     (tester) async {
       final school = HouseholdMock();
       await start(tester, school);
@@ -565,14 +564,21 @@ void main() {
         field('Primary email address'),
         'test@example.test',
       );
-      await tap(tester, find.text('Save changes'));
+      await tap(tester, find.text('Review changes'));
       expect(find.text('Choose a reason for this change.'), findsOneWidget);
       expect(school.saves, isEmpty);
       await chooseReason(tester);
-      await tap(tester, find.text('Save changes'));
-      expect(school.saves['G1']?['email'], 'test@example.test');
-      expect(school.saves['G1']?['personalPhoneNumber'], ['0244000001']);
-      expect(school.editReason, 'PARENT_REQUEST');
+      await tap(tester, find.text('Review changes'));
+      expect(school.proposals, isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tap(tester, find.text('Submit for approval'));
+      final request = school.proposals.single;
+      final contact = request['sections']['contact-info'];
+      expect(contact['email'], 'test@example.test');
+      expect(contact['personalPhoneNumber'], ['0244000001']);
+      expect(request['reason'], 'PARENT_REQUEST');
+      expect(request['approverId'], 2);
+      expect(school.saves, isEmpty);
       expect(school.sessionRequests, isEmpty);
       expect(school.endings, isEmpty);
       expect(find.text('Guardian profile'), findsOneWidget);
@@ -829,10 +835,14 @@ void main() {
       expect(find.text('0244000000'), findsOneWidget);
       final email = field('Primary email address');
       await tester.enterText(email, 'akosua@example.test');
-      await tap(tester, find.text('Save changes'));
-      expect(school.saves['G1']?['email'], 'akosua@example.test');
-      expect(find.text('1 of 1 complete'), findsOneWidget);
-      expect(action('G1', 'Edit profile'), findsOneWidget);
+      await tap(tester, find.text('Review changes'));
+      await tap(tester, find.text('Submit for approval'));
+      expect(
+        school.proposals.single['sections']['contact-info']['email'],
+        'akosua@example.test',
+      );
+      expect(action('G1', 'Complete profile'), findsOneWidget);
+      school.members.first['complete'] = true;
 
       // A change applied by the reviewer is reflected as soon as we return.
       for (final id in ['S1', 'S2']) {
@@ -880,8 +890,12 @@ void main() {
       await chooseReason(tester);
       await tap(tester, find.byKey(const Key('admission-drawer-step-4')));
       await tap(tester, find.text('Farmer'));
-      await tap(tester, find.text('Save changes'));
-      expect(school.saves['occupation']?['occupations'], ['Nurse', 'Farmer']);
+      await tap(tester, find.text('Review changes'));
+      await tap(tester, find.text('Submit for approval'));
+      expect(school.proposals.last['sections']['occupation']['occupations'], [
+        'Nurse',
+        'Farmer',
+      ]);
       expect(find.text('Edit Guardian'), findsNothing);
       await leaveUnchecked(tester);
     },
@@ -896,19 +910,15 @@ void main() {
       await tap(tester, find.text('Assist household'));
       await tap(tester, action('S1', 'Complete profile'));
       await tester.enterText(field('First name'), 'Abena Ama');
+      await tap(tester, find.byKey(const Key('student-edit-reason')));
+      await tap(tester, find.text('Parent request').last);
       await tap(tester, find.text('Review changes'));
-      await tester.enterText(
-        field('Reason for this change'),
-        'Verified with parent',
-      );
-      await tester.pump();
-      await tap(tester, find.text('Continue'));
-      await tap(tester, find.byType(ApproverFormField<int>));
-      await tap(tester, find.widgetWithText(RadioListTile<int>, 'Admin Two'));
+      expect(find.byType(AlertDialog), findsNothing);
       await tap(tester, find.text('Submit for approval'));
       final change = school.saves['S1']!;
       expect(change['approverId'], 2);
       expect(change['baseVersion'], 'v1');
+      expect(change['reason'], 'Parent request');
       expect(change['sections']['basic']['firstName'], 'Abena Ama');
       expect(change['sections']['basic'], isNot(contains('streamId')));
       expect(find.text('0 of 2 complete'), findsOneWidget);

@@ -248,6 +248,8 @@ void main() {
             final payload = jsonDecode(r.body) as Map;
             expect(payload['children'].single['reviewed'], true);
             expect(payload['confirmed'], true);
+            expect(payload['reason'], 'PARENT_REQUEST');
+            expect(payload['baseVersion'], 'family-v1');
             confirmed = true;
           }
           return response({
@@ -256,6 +258,7 @@ void main() {
             'phone': '233201300049',
             'confirmed': confirmed,
             'guardianDob': '1980-03-20',
+            'baseVersion': 'family-v1',
             'address': 'Accra',
             'revision': 0,
             'children': [
@@ -283,6 +286,21 @@ void main() {
     expect(find.text('Confirm your family details'), findsOneWidget);
     expect(find.text('Home'), findsNothing);
     await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('family-edit-reason')), findsNothing);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Residential address'),
+      'New address',
+    );
+    await tester.pumpAndSettle();
+    final reason = find.byKey(const Key('family-edit-reason'));
+    await tester.ensureVisible(reason);
+    await tester.pumpAndSettle();
+    await tester.tap(reason);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Parent request').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Confirm family details'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm family details'));
     await tester.pumpAndSettle();

@@ -47,6 +47,21 @@ class GuardianPortalApiClient {
         _map(_decode(await _send('/api/v1/guardian-portal/me'))),
       );
 
+  Future<List<GuardianProfileNotice>> profileNotifications() async => _list(
+    _decode(await _send('/api/v1/guardian-portal/profile-notifications')),
+  ).map((item) => GuardianProfileNotice.fromJson(_map(item))).toList();
+
+  Future<void> markNotificationsRead({
+    required List<int> profiles,
+    required List<int> fees,
+  }) async {
+    await _send(
+      '/api/v1/guardian-portal/notifications/read',
+      method: 'POST',
+      body: {'profiles': profiles, 'fees': fees},
+    );
+  }
+
   Future<List<GuardianFeeNotification>> feeNotifications() async => _list(
     _decode(await _send('/api/v1/guardian-portal/fee-notifications')),
   ).map((item) => GuardianFeeNotification.fromJson(_map(item))).toList();
@@ -146,31 +161,19 @@ class GuardianPortalApiClient {
     _map(_decode(await _send('/api/v1/guardian-portal/profile'))),
   );
 
-  Future<GuardianProfile> updateProfile({
-    required String email,
-    required String phoneNumber,
-    required String residentialAddress,
-    required List<String> occupations,
-    required bool emailNotifications,
-    required bool smsNotifications,
-  }) async => GuardianProfile.fromJson(
-    _map(
-      _decode(
-        await _send(
-          '/api/v1/guardian-portal/profile',
-          method: 'PUT',
-          body: {
-            'email': email,
-            'phoneNumber': phoneNumber,
-            'residentialAddress': residentialAddress,
-            'occupations': occupations,
-            'emailNotifications': emailNotifications,
-            'smsNotifications': smsNotifications,
-          },
-        ),
-      ),
-    ),
+  Future<Map<String, dynamic>> profileChangeContext() async => _map(
+    _decode(await _send('/api/v1/guardian-portal/profile/change-context')),
   );
+
+  Future<void> submitProfileChange(Map<String, dynamic> request) async {
+    _decode(
+      await _send(
+        '/api/v1/guardian-portal/profile',
+        method: 'PUT',
+        body: request,
+      ),
+    );
+  }
 
   Future<Map<String, dynamic>> mergeGuardianAccounts({
     required String otherUsername,

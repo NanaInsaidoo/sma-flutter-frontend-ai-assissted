@@ -50,6 +50,19 @@ class AdmissionsApiClient {
       '/api/v1/guardians/schools/$school/guardians/$guardian';
 
   static const String baseUrl = ApiConfig.baseUrl;
+  Future<Uint8List> pendingDocument(
+    String school,
+    String student,
+    int id,
+    String type,
+  ) async {
+    final response = await _send(
+      'GET',
+      '${_recordChanges(school, student)}/$id/documents/${Uri.encodeComponent(type)}',
+    );
+    return response.bodyBytes;
+  }
+
   static const studentDocumentMimeTypes = {
     'pdf': 'application/pdf',
     'jpg': 'image/jpeg',
@@ -281,9 +294,29 @@ class AdmissionsApiClient {
     String school,
     String student,
   ) async => _decodeMap(
+    await _send('GET', '${_recordChanges(school, student)}/context'),
+  );
+
+  Future<Map<String, dynamic>> guardianChangeContext(
+    String school,
+    String guardian,
+  ) async => _decodeMap(
     await _send(
       'GET',
-      '${_recordChanges(school, student)}/context',
+      '/api/schools/$school/profile-changes/GUARDIAN/$guardian',
+    ),
+  );
+
+  Future<Map<String, dynamic>> guardianChange(
+    String school,
+    String guardian,
+    Map<String, dynamic> body, {
+    bool preview = false,
+  }) async => _decodeMap(
+    await _send(
+      'POST',
+      '/api/schools/$school/profile-changes/GUARDIAN/$guardian${preview ? '/preview' : ''}',
+      body: body,
     ),
   );
 

@@ -212,6 +212,9 @@ void main() {
           if (path.endsWith('/record-changes/context')) {
             return json({
               'baseVersion': 'v1',
+              'approvers': [
+                {'id': 2, 'name': 'Head Teacher'},
+              ],
               'student': {
                 'customStudentId': 'STU-1',
                 'householdId': 10,
@@ -294,16 +297,17 @@ void main() {
       expect(selected('vaccination-1', 'No'), isFalse);
       expect(find.text('Add comment'), findsNothing);
 
+      final reason = find.byKey(const Key('student-edit-reason'));
+      await tester.ensureVisible(reason);
+      await tester.pumpAndSettle();
+      await tester.tap(reason);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Parent request').last);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Review changes'));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
-        'Family confirmed the available answers.',
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(preview?['approverId'], 2);
       expect(preview, isNotNull);
       final sections = preview!['sections'] as Map;
       expect(sections['medical']['medicalConditions'], [
@@ -472,15 +476,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(selectedGroup(), 7);
 
-    await tester.tap(find.text('Review changes'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.descendant(of: dialog, matching: find.byType(TextField)),
-      'Correct blood group from medical record',
-    );
-    await tester.pump();
-    await tester.tap(find.text('Continue'));
-    await tester.pumpAndSettle();
+    expect(find.text('Reason for this change'), findsNothing);
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(submitted?['sections']['medical']['bloodGroupId'], 7);
@@ -2113,15 +2109,7 @@ void main() {
       expect(tile.groupValue, isNull);
       await tester.tap(find.byKey(ValueKey('household-address-$count')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Review changes'));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
-        'Use selected household address',
-      );
-      await tester.pump();
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
+      expect(find.text('Reason for this change'), findsNothing);
       await tester.tap(find.text('Save changes'));
       await tester.pumpAndSettle();
       expect(submitted?['sections']['address'], {
@@ -2184,24 +2172,22 @@ void main() {
       }),
     );
     await editor(tester, api);
+    final street = find.widgetWithText(TextField, 'Street name (optional)');
+    await tester.ensureVisible(street);
+    await tester.enterText(street, '   ');
     final city = find.widgetWithText(TextField, 'City / town');
     await tester.ensureVisible(city);
     await tester.enterText(city, 'My New Town');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Review changes'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Reason for this change'),
-      'Correct town spelling',
-    );
-    await tester.pump();
-    await tester.tap(find.text('Continue'));
-    await tester.pumpAndSettle();
+    expect(find.text('Reason for this change'), findsNothing);
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     final payload = Map<String, dynamic>.from(
       submitted?['sections']['address'],
     );
+    expect(payload['streetName'], '');
+    expect(payload.containsKey('gpsLatitude'), isFalse);
+    expect(payload.containsKey('gpsLongitude'), isFalse);
     expect(payload['cityName'], 'My New Town');
     expect(payload.containsKey('cityId'), false);
     savedAddress.remove('cityId');
@@ -2301,7 +2287,7 @@ void main() {
     await tester.tap(find.text('Basic 2').last);
     await tester.pumpAndSettle();
     expect(find.text('Basic 1 - Section 1'), findsNothing);
-    await tester.tap(find.text('Review changes'));
+    await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
     expect(find.text('Select a section in the chosen grade.'), findsWidgets);
     expect(find.text('Reason for this change'), findsNothing);
@@ -2332,15 +2318,7 @@ void main() {
       find.widgetWithText(TextField, 'Please specify *'),
       'Neighbourhood banner',
     );
-    await tester.tap(find.text('Review changes'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Reason for this change'),
-      'Record the admission source',
-    );
-    await tester.pump();
-    await tester.tap(find.text('Continue'));
-    await tester.pumpAndSettle();
+    expect(find.text('Reason for this change'), findsNothing);
     await tester.tap(find.text('Save changes'));
     await tester.pumpAndSettle();
 
@@ -2553,6 +2531,79 @@ void main() {
   );
 
   testWidgets(
+    'active student document removal is one pending request, with undo',
+    (tester) async {
+      final posts = <Map<String, dynamic>>[];
+      final api = AdmissionsApiClient(
+        accessToken: 'test',
+        client: MockClient((request) async {
+          final path = request.url.path;
+          expect(request.method, isNot('DELETE'));
+          if (path.endsWith('/context')) {
+            return json({
+              'student': {
+                'customStudentId': 'STU-1',
+                'householdId': 10,
+                'status': 'ACTIVE',
+              },
+              'baseVersion': 'v1',
+              'approvers': [
+                {'id': 9, 'name': 'Head Teacher'},
+              ],
+            });
+          }
+          if (request.method == 'POST') {
+            posts.add(jsonDecode(request.body));
+            if (path.endsWith('/preview')) {
+              return json({'requiresApproval': true, 'before': {}});
+            }
+            expect(path, endsWith('/record-changes'));
+            return json({'status': 'PENDING_APPROVAL'});
+          }
+          return json({
+            'documents': [
+              {
+                'documentId': 'D1',
+                'documentType': 'PHOTO',
+                'fileName': 'student.jpg',
+                'fileUrl': 'existing',
+                'status': 'ACTIVE',
+              },
+            ],
+          });
+        }),
+      );
+      await editor(tester, api, initialStep: 5);
+      await tester.tap(find.text('Remove photo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Removal proposed'), findsOneWidget);
+      expect(find.text('student.jpg'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(find.text('Removal proposed'), findsNothing);
+      expect(posts, isEmpty);
+      await tester.tap(find.text('Remove photo'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('student-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Updated document').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Review changes'));
+      await tester.pumpAndSettle();
+      expect(posts, hasLength(1));
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('Submit for approval'));
+      await tester.pumpAndSettle();
+      expect(posts, hasLength(2));
+      expect(posts.last, posts.first);
+      expect(posts.last['sections']['documents']['PHOTO'], {
+        'action': 'remove',
+      });
+      expect(posts.last['approverId'], 9);
+    },
+  );
+
+  testWidgets(
     'draft admission asks for a reason only when replacing or removing a document',
     (tester) async {
       var uploaded = false;
@@ -2618,11 +2669,16 @@ void main() {
 
       await tester.tap(find.text('Replace'));
       await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byKey(const Key('document-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
+        find.widgetWithText(TextField, 'Describe the reason'),
         'Upload a clearer copy',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(uploads, hasLength(2));
@@ -2632,15 +2688,20 @@ void main() {
       await tester.tap(find.byTooltip('Remove document'));
       await tester.pumpAndSettle();
       expect(uploaded, isTrue);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byKey(const Key('document-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
+        find.widgetWithText(TextField, 'Describe the reason'),
         'Remove the wrong certificate',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(uploaded, isFalse);
-      expect(removalReason, 'Remove the wrong certificate');
+      expect(removalReason, 'Other — Remove the wrong certificate');
       expect(find.text('draft-certificate.pdf'), findsNothing);
     },
   );
@@ -2723,11 +2784,16 @@ void main() {
       expect(find.text('certificate.pdf'), findsOneWidget);
       await tester.tap(find.text('Replace'));
       await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byKey(const Key('document-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
+        find.widgetWithText(TextField, 'Describe the reason'),
         'Replace clearer copy',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(uploads, 2);
@@ -2742,11 +2808,16 @@ void main() {
       await tester.tap(find.byTooltip('Remove document'));
       await tester.pumpAndSettle();
       expect(find.text('Delete certificate.pdf?'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byKey(const Key('document-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
+        find.widgetWithText(TextField, 'Describe the reason'),
         'Remove outdated document',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(deletes, 1);
@@ -2772,7 +2843,7 @@ void main() {
             expect(request.url.queryParameters['fileUrl'], 'stored-photo');
             expect(
               request.url.queryParameters['changeReason'],
-              'Remove the outdated student photo',
+              'Other — Remove the outdated student photo',
             );
             photoRemoved = true;
             return json({});
@@ -2816,11 +2887,16 @@ void main() {
       await tester.tap(find.text('Remove photo'));
       await tester.pumpAndSettle();
       expect(find.text('Remove student photo?'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.byKey(const Key('document-edit-reason')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other').last);
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, 'Reason for this change'),
+        find.widgetWithText(TextField, 'Describe the reason'),
         'Remove the outdated student photo',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(photoRemoved, isTrue);

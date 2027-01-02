@@ -17,9 +17,32 @@ class SchoolNotificationApiClient {
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
 
-  Future<SchoolNotificationInbox> getInbox(String schoolId) async {
-    final response = await _send('GET', '/api/schools/$schoolId/notifications');
+  Future<SchoolNotificationInbox> getInbox(
+    String schoolId, {
+    int? beforeId,
+    bool unread = false,
+  }) async {
+    final query = Uri(
+      queryParameters: {
+        if (beforeId != null) 'beforeId': '$beforeId',
+        if (unread) 'unread': 'true',
+      },
+    ).query;
+    final response = await _send(
+      'GET',
+      '/api/schools/$schoolId/notifications${query.isEmpty ? '' : '?$query'}',
+    );
     return SchoolNotificationInbox.fromJson(_map(response));
+  }
+
+  Future<void> markAllRead({
+    required String schoolId,
+    required int throughId,
+  }) async {
+    await _send(
+      'POST',
+      '/api/schools/$schoolId/notifications/read-all?throughId=$throughId',
+    );
   }
 
   Future<SchoolNotificationItem> markRead({

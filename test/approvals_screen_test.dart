@@ -657,6 +657,65 @@ void main() {
     }
   });
 
+  for (final kind in ['Guardian', 'Staff']) {
+    testWidgets('$kind approval shows the reason and both values', (
+      tester,
+    ) async {
+      final item = ApprovalItem.fromJson({
+        'key': '${kind.toUpperCase()}_RECORD_CHANGE:19',
+        'type': '${kind.toUpperCase()}_RECORD_CHANGE',
+        'entityId': 19,
+        'title': 'Profile change · Ama Example',
+        'category': '$kind records',
+        'subtitle': '17',
+        'status': 'PENDING_APPROVAL',
+        'requesterNote': 'Record correction',
+        'canApprove': true,
+        'canReject': true,
+        'detailSections': [
+          {
+            'title': 'Contact info',
+            'entries': [
+              {
+                'title': 'Phone number',
+                'fields': [
+                  {'label': 'Before', 'value': '0244000000'},
+                  {'label': 'Proposed', 'value': '0244000111'},
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ApprovalsScreen(
+              schoolId: 'SCH-1',
+              repository: _SingleApprovalApiClient(item),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item.title));
+      await tester.pumpAndSettle();
+      expect(find.text('$kind record change'), findsOneWidget);
+      expect(find.text('Ama Example'), findsOneWidget);
+      for (final text in [
+        'Before',
+        '0244000000',
+        'Proposed',
+        '0244000111',
+        'Record correction',
+        'Approve',
+        'Reject',
+      ]) {
+        expect(find.text(text), findsWidgets);
+      }
+    });
+  }
+
   for (final width in [1200.0, 360.0]) {
     testWidgets(
       'quantity adjustment shows current and proposed quantities at width $width',

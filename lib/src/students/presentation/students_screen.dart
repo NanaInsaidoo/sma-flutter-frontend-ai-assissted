@@ -1722,7 +1722,7 @@ class _StudentProfileViewState extends State<StudentProfileView> {
     if (mounted) await _refreshRecord();
   }
 
-  Future<void> _editRecord() async {
+  Future<void> _editRecord({int initialStep = 0}) async {
     if (_editingRecord ||
         widget.admissionsApi == null ||
         widget.customSchoolId == null) {
@@ -1735,6 +1735,7 @@ class _StudentProfileViewState extends State<StudentProfileView> {
         api: widget.admissionsApi!,
         school: widget.customSchoolId!,
         studentId: _student.id,
+        initialStep: initialStep,
       );
       if (!mounted) return;
       await _refreshRecord();
@@ -1951,6 +1952,8 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                   ),
                   _StudentProfileTab.fees => _FeesTab(
                     student: _student,
+                    canRequestReversals:
+                        !readOnly && canAccessPaymentsForRole(widget.viewerRole),
                     term: widget.term,
                     academicYear: widget.academicYear,
                     repository: widget.repository,
@@ -1994,7 +1997,7 @@ class _StudentProfileViewState extends State<StudentProfileView> {
                     student: _student,
                     api: widget.admissionsApi,
                     school: widget.customSchoolId,
-                    onChanged: _refreshRecord,
+                    onEdit: () => _editRecord(initialStep: 5),
                   ),
                 },
               ],
@@ -3345,6 +3348,7 @@ class _AttendanceTab extends StatelessWidget {
 class _FeesTab extends StatefulWidget {
   const _FeesTab({
     required this.student,
+    required this.canRequestReversals,
     required this.term,
     required this.academicYear,
     this.repository,
@@ -3356,6 +3360,7 @@ class _FeesTab extends StatefulWidget {
   final String academicYear;
   final StudentsRepository? repository;
   final Future<void> Function()? onPaymentChanged;
+  final bool canRequestReversals;
 
   @override
   State<_FeesTab> createState() => _FeesTabState();
@@ -3670,7 +3675,8 @@ class _FeesTabState extends State<_FeesTab> {
             onPressed: () => Navigator.pop(context),
             child: const Text('Close'),
           ),
-          if (widget.repository != null &&
+          if (widget.canRequestReversals &&
+              widget.repository != null &&
               _canRequestReversal(student, payment))
             OutlinedButton(
               onPressed: () => Navigator.pop(context, true),
@@ -3684,7 +3690,11 @@ class _FeesTabState extends State<_FeesTab> {
 
   Future<void> _requestPaymentReversal(StudentPayment payment) async {
     final repository = widget.repository;
-    if (repository == null || !_canRequestReversal(student, payment)) return;
+    if (!widget.canRequestReversals ||
+        repository == null ||
+        !_canRequestReversal(student, payment)) {
+      return;
+    }
     final changed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -3806,9 +3816,10 @@ class _FeesTabState extends State<_FeesTab> {
             onViewBreakdown: _showFeeBreakdown,
             onOpenFee: _showFeeDetails,
             onOpenPayment: _showPaymentDetails,
-            onRequestPaymentReversal: widget.repository == null
-                ? null
-                : _requestPaymentReversal,
+            onRequestPaymentReversal:
+                widget.canRequestReversals && widget.repository != null
+                ? _requestPaymentReversal
+                : null,
             onCreateAdjustment: _openAdjustmentForm,
             onOpenAdjustment: _openAdjustmentForm,
             onAdjustmentAction: _handleAdjustmentAction,
@@ -7584,18 +7595,21 @@ class _DocumentsTab extends StatelessWidget {
     required this.student,
     this.api,
     this.school,
-    this.onChanged,
+    this.onEdit,
   });
 
   final EnrolledStudent student;
   final AdmissionsApiClient? api;
   final String? school;
-  final VoidCallback? onChanged;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
     return _SectionCard(
       title: 'Student documents',
+      action: api == null || school == null
+          ? null
+          : TextButton(onPressed: onEdit, child: const Text('Edit documents')),
       icon: Icons.folder_copy_outlined,
       child: api != null && school != null
           ? StudentDocumentsPanel(
@@ -7603,7 +7617,7 @@ class _DocumentsTab extends StatelessWidget {
               api: api!,
               customSchoolId: school!,
               customStudentId: student.id,
-              onChanged: onChanged,
+              readOnly: true,
             )
           : Column(
               children: student.documents
