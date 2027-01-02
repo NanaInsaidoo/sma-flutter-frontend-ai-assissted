@@ -8,14 +8,10 @@ class FamilyConfirmation extends StatefulWidget {
     required this.load,
     required this.save,
     required this.onComplete,
-    this.assisted = false,
-    this.resolve,
   });
   final Future<FamilyRecord> Function() load;
   final Future<FamilyRecord> Function(FamilyRecord) save;
-  final Future<FamilyRecord> Function(FamilyRecord)? resolve;
   final VoidCallback onComplete;
-  final bool assisted;
   @override
   State<FamilyConfirmation> createState() => _FamilyConfirmationState();
 }
@@ -33,13 +29,11 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
   }
 
   FamilyRecord? family;
-  String channel = 'PHONE';
   final email = TextEditingController();
   final address = TextEditingController();
   final date = TextEditingController();
   final checks = <String, FamilyRecord>{};
   bool busy = true;
-  bool verified = false;
   String? error;
   bool get confirmed => family?['confirmed'] == true;
 
@@ -66,9 +60,6 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
       email.text = source['email'] ?? '';
       address.text = source['address'] ?? '';
       date.text = source['guardianDob'] ?? '';
-      if (['PHONE', 'OFFICE'].contains(source['channel'])) {
-        channel = source['channel'];
-      }
       checks.clear();
       for (final child in List<FamilyRecord>.from(
         current['children'] as List,
@@ -98,7 +89,7 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
     try {
       final saved = await widget.save({
         'revision': family!['revision'],
-        'channel': widget.assisted ? channel : 'PORTAL',
+        'channel': 'PORTAL',
         'email': email.text,
         'guardianDob': date.text,
         'address': address.text,
@@ -114,68 +105,6 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
           context,
         ).showSnackBar(const SnackBar(content: Text('Family draft saved')));
       }
-    } catch (e) {
-      if (mounted) setState(() => error = e.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> resolve(FamilyRecord child, String category) async {
-    final controller = TextEditingController();
-    final note = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          category == 'BALANCE'
-              ? 'Resolve balance query'
-              : 'Resolve correction',
-        ),
-        content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                category == 'BALANCE'
-                    ? 'Check the account with the bursar and post any adjustment in Fees first.'
-                    : 'Check the student record and complete any necessary correction through Students.',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                maxLines: 3,
-                maxLength: 500,
-                decoration: const InputDecoration(labelText: 'Resolution'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('Record resolution'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (note == null || !mounted) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      final result = await widget.resolve!({
-        'childId': child['id'],
-        'category': category,
-        'note': note,
-      });
-      if (mounted) setState(() => family = result);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     } finally {
@@ -223,37 +152,6 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
                     _ => 'parent portal',
                   }}',
                 ),
-              if (widget.assisted && !confirmed) ...[
-                DropdownButtonFormField<String>(
-                  value: channel,
-                  decoration: const InputDecoration(
-                    labelText: 'How are you helping this guardian?',
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'PHONE', child: Text('By phone')),
-                    DropdownMenuItem(
-                      value: 'OFFICE',
-                      child: Text('At the school office'),
-                    ),
-                  ],
-                  onChanged: busy
-                      ? null
-                      : (v) => setState(() {
-                          channel = v!;
-                          verified = false;
-                        }),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: verified,
-                  onChanged: busy
-                      ? null
-                      : (v) => setState(() => verified = v ?? false),
-                  title: const Text(
-                    'I verified the guardian’s identity and reviewed the answers with them.',
-                  ),
-                ),
-              ],
               for (final field in [
                 (date, 'Guardian date of birth (YYYY-MM-DD)'),
                 (address, 'Residential address'),
@@ -286,9 +184,7 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
                       child: const Text('Save draft'),
                     ),
                     FilledButton(
-                      onPressed: busy || widget.assisted && !verified
-                          ? null
-                          : () => submit(true),
+                      onPressed: busy ? null : () => submit(true),
                       child: const Text('Confirm family details'),
                     ),
                   ],
@@ -356,15 +252,7 @@ class _FamilyConfirmationState extends State<FamilyConfirmation> {
                 if (child[item.$1] != null) ...[
                   Text('${item.$3} · ${child[item.$1]}'),
                   if (child['${item.$1}Resolution'] != null)
-                    Text('Resolved · ${child['${item.$1}Resolution']}')
-                  else if (widget.resolve != null)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        onPressed: busy ? null : () => resolve(child, item.$2),
-                        child: const Text('Record resolution'),
-                      ),
-                    ),
+                    Text('Resolved · ${child['${item.$1}Resolution']}'),
                 ],
           ],
         ),

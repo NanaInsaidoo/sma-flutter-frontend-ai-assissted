@@ -19,6 +19,7 @@ Map<String, dynamic> directoryJson(int count) => {
       'householdId': i ~/ 2 + 1,
       'householdName': 'Household ${(i ~/ 2 + 1).toString().padLeft(5, '0')}',
       'isPrimary': i.isEven,
+      'createdAt': DateTime(2026, 1, 1).add(Duration(days: i ~/ 2)).toIso8601String(),
       'status': 'ACTIVE',
       'phoneNumbers': ['020${i.toString().padLeft(7, '0')}'],
     },
@@ -132,6 +133,9 @@ void main() {
     expect(badge(3, 'Awaiting approval'), findsOneWidget);
     expect(badge(4, 'Details incomplete'), findsOneWidget);
     expect(badge(5, 'Needs attention'), findsOneWidget);
+    expect(find.text('No household linked'), findsNothing);
+    await tester.tap(find.text('Browse all households'));
+    await tester.pumpAndSettle();
     expect(find.text('No household linked'), findsOneWidget);
 
     final filter = find.byKey(const Key('guardian-setup-filter'));
@@ -281,10 +285,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(requests.length, 1);
-      expect(
-        find.byKey(const ValueKey('directory-row-household-500')),
-        findsNothing,
-      );
+      expect(find.text('Recent households'), findsOneWidget);
+      expect(find.byKey(const ValueKey('directory-row-household-500')), findsOneWidget);
+      expect(find.byKey(const ValueKey('directory-row-household-490')), findsNothing);
+      await tester.enterText(find.byType(TextField), 'G-1');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('directory-row-household-1')), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'G-999');
       await tester.pumpAndSettle();
       expect(

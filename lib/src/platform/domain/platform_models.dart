@@ -62,6 +62,26 @@ extension SchoolStatusDetails on SchoolStatus {
 
 enum PlatformRole { accountManager, superAccountManager, superAdmin }
 
+typedef SchoolAdminCandidate = ({int id, String name, String username});
+
+/// In-memory only. A delegation cannot be refreshed or restored as a login.
+class SchoolAdminSession {
+  const SchoolAdminSession({
+    required this.id,
+    required this.accessToken,
+    required this.duration,
+    required this.schoolId,
+    required this.schoolName,
+    required this.adminId,
+    required this.adminName,
+    required this.role,
+  });
+
+  final String id, accessToken, schoolId, schoolName, adminName, role;
+  final int adminId;
+  final Duration duration;
+}
+
 PlatformRole platformRoleFromApiRole(
   String? value, {
   bool isAccountManager = false,

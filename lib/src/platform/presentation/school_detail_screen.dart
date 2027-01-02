@@ -21,6 +21,7 @@ class SchoolDetailScreen extends StatefulWidget {
     required this.onSchoolUpdated,
     required this.onBack,
     required this.onViewAccountManager,
+    required this.onImpersonate,
     required this.canViewAccountManagerDetails,
     required this.canManageSchoolLifecycle,
   });
@@ -32,6 +33,7 @@ class SchoolDetailScreen extends StatefulWidget {
   final VoidCallback onSchoolUpdated;
   final VoidCallback onBack;
   final ValueChanged<String> onViewAccountManager;
+  final ValueChanged<ManagedSchool> onImpersonate;
   final bool canViewAccountManagerDetails;
   final bool canManageSchoolLifecycle;
 
@@ -421,6 +423,14 @@ class _SchoolDetailScreenState extends State<SchoolDetailScreen> {
             statusLabel: status.$1,
             statusColor: status.$2,
             actions: [
+              if (school.status.isApproved)
+                FilledButton.icon(
+                  onPressed: actionsDisabled
+                      ? null
+                      : () => widget.onImpersonate(school),
+                  icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+                  label: const Text('Impersonate school admin'),
+                ),
               if (widget.canManageSchoolLifecycle &&
                   school.status == SchoolStatus.pendingApproval)
                 FilledButton.icon(

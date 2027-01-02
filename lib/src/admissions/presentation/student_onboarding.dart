@@ -8,7 +8,13 @@ import 'imported_families.dart';
 typedef RecordMap = Map<String, dynamic>;
 
 class StudentOnboarding extends StatefulWidget {
-  const StudentOnboarding({super.key, required this.school, required this.api});
+  const StudentOnboarding({
+    super.key,
+    required this.school,
+    required this.api,
+    this.onOpenHousehold,
+  });
+  final OpenProfileHousehold? onOpenHousehold;
   final String school;
   final AdmissionsApiClient api;
 
@@ -211,7 +217,11 @@ class _StudentOnboardingState extends State<StudentOnboarding> {
 
   void families() => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => ImportedFamilies(api: api, school: school),
+      builder: (_) => ImportedFamilies(
+        api: api,
+        school: school,
+        onOpenHousehold: widget.onOpenHousehold,
+      ),
     ),
   );
 

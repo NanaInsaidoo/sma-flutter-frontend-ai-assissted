@@ -14,6 +14,21 @@ const _mockOnboardingSteps = [
 ];
 
 class FakePlatformRepository implements PlatformRepository {
+  @override
+  Future<List<SchoolAdminCandidate>> getEligibleSchoolAdmins(
+    String schoolId,
+  ) async => [];
+
+  @override
+  Future<SchoolAdminSession> startAdminSession(String schoolId, int adminId) =>
+      throw UnsupportedError('No school admin session configured');
+
+  @override
+  Future<bool> isAdminSessionActive(SchoolAdminSession session) async => false;
+
+  @override
+  Future<void> endAdminSession(String sessionId) async {}
+
   final List<AccountManagerProfile> _accountManagers = [
     const AccountManagerProfile(
       id: '4',

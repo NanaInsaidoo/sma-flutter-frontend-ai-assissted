@@ -59,7 +59,7 @@ class PlatformAdminShell extends StatefulWidget {
   final String? schoolCode;
   final String? initialManagerName;
   final ValueChanged<String> onNavigatePath;
-  final VoidCallback onOpenSchoolAdministrator;
+  final void Function([ManagedSchool? school]) onOpenSchoolAdministrator;
   final VoidCallback onLogout;
 
   @override
@@ -325,6 +325,7 @@ class _PlatformAdminShellState extends State<PlatformAdminShell> {
                 : routeSchool != null
                 ? SchoolDetailScreen(
                     school: routeSchool,
+                    onImpersonate: widget.onOpenSchoolAdministrator,
                     repository: widget.repository,
                     accessToken: widget.accessToken,
                     onRefreshAccessToken: widget.onRefreshAccessToken,
@@ -5195,40 +5196,38 @@ class _PlatformSidebar extends StatelessWidget {
               padding: const EdgeInsets.all(10),
               child: Column(
                 children: [
-                  if (role.canManageAccountManagers) ...[
-                    Material(
-                      color: const Color(0x22FFFFFF),
+                  Material(
+                    color: const Color(0x22FFFFFF),
+                    borderRadius: BorderRadius.circular(9),
+                    child: InkWell(
+                      onTap: onOpenSchoolAdministrator,
                       borderRadius: BorderRadius.circular(9),
-                      child: InkWell(
-                        onTap: onOpenSchoolAdministrator,
-                        borderRadius: BorderRadius.circular(9),
-                        child: const Padding(
-                          padding: EdgeInsets.all(10),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.swap_horiz_rounded,
-                                color: Colors.white,
-                                size: 18,
-                              ),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Preview school admin',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.swap_horiz_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Impersonate school admin',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 10),
-                  ],
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       const CircleAvatar(

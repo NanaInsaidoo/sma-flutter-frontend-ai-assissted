@@ -5,30 +5,540 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../data/admissions_api_client.dart';
+import '../../theme/app_theme.dart';
 import 'family_confirmation.dart';
+import '../../common/impersonation_bar.dart';
+import 'household_assistance.dart';
+
+typedef OpenProfileHousehold =
+    Future<void> Function(
+      BuildContext context,
+      FamilyRecord family,
+      bool assist,
+    );
 
 class ImportedFamilies extends StatefulWidget {
-  const ImportedFamilies({super.key, required this.api, required this.school});
+  const ImportedFamilies({
+    super.key,
+    required this.api,
+    required this.school,
+    this.importedOnly = true,
+    this.onOpenHousehold,
+  });
+  final OpenProfileHousehold? onOpenHousehold;
+  static const title = 'Family onboarding';
+  static const allTitle = 'Household profiles';
   final AdmissionsApiClient api;
   final String school;
+  final bool importedOnly;
   @override
   State<ImportedFamilies> createState() => _ImportedFamiliesState();
 }
 
 class _ImportedFamiliesState extends State<ImportedFamilies> {
-  late Future<List<FamilyRecord>> families = widget.api.registerList(
-    widget.school,
-    'families',
-  );
+  late Future<List<FamilyRecord>> families = fetch();
   String search = '';
-  bool pendingOnly = false, busy = false;
-
+  bool pendingOnly = false;
+  Future<List<FamilyRecord>> fetch() => widget.api.registerList(
+    widget.school,
+    widget.importedOnly ? 'households?importedOnly=true' : 'households',
+  );
   void refresh() {
-    if (mounted) {
-      setState(
-        () => families = widget.api.registerList(widget.school, 'families'),
-      );
-    }
+    if (!mounted) return;
+    final updated = fetch();
+    setState(() {
+      families = updated;
+    });
+  }
+
+  Future<void> open(FamilyRecord family, bool assist) async {
+    await widget.onOpenHousehold?.call(context, family, assist);
+    refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(
+        widget.importedOnly
+            ? ImportedFamilies.title
+            : ImportedFamilies.allTitle,
+      ),
+      actions: [
+        IconButton(
+          onPressed: refresh,
+          icon: const Icon(Icons.refresh),
+          tooltip: 'Refresh',
+        ),
+      ],
+    ),
+    body: FutureBuilder<List<FamilyRecord>>(
+      future: families,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(child: Text(snapshot.error.toString()));
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final all = snapshot.data!;
+        final visible = all
+            .where(
+              (f) =>
+                  (!pendingOnly || f['confirmed'] != true) &&
+                  [
+                    f['name'],
+                    f['householdName'],
+                    f['reference'],
+                    f['id'],
+                    f['publicId'],
+                    f['phone'],
+                  ].whereType<String>().any(
+                    (v) => v.toLowerCase().replaceAll('-', '').contains(search),
+                  ),
+            )
+            .toList();
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1460),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final compact = box.maxWidth < 1090;
+                return ListView.builder(
+                  padding: EdgeInsets.all(box.maxWidth < 650 ? 12 : 26),
+                  itemCount: visible.length + 1,
+                  itemBuilder: (context, index) {
+                    if (index == 0) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 10,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 370,
+                                child: TextField(
+                                  onChanged: (value) => setState(
+                                    () => search = value
+                                        .trim()
+                                        .toLowerCase()
+                                        .replaceAll('-', ''),
+                                  ),
+                                  decoration: const InputDecoration(
+                                    prefixIcon: Icon(Icons.search),
+                                    hintText: 'Search guardian, phone or ID',
+                                  ),
+                                ),
+                              ),
+                              if (widget.importedOnly)
+                                FilterChip(
+                                  selected: pendingOnly,
+                                  onSelected: (v) =>
+                                      setState(() => pendingOnly = v),
+                                  label: Text(
+                                    "Awaiting confirmation (${all.where((f) => f['confirmed'] != true).length})",
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+                          if (snapshot.connectionState ==
+                              ConnectionState.waiting)
+                            const LinearProgressIndicator(),
+                          if (visible.isEmpty)
+                            const Text('No matching families.')
+                          else if (!compact)
+                            const _HouseholdProgressRow(),
+                        ],
+                      );
+                    }
+                    final f = visible[index - 1];
+                    return _HouseholdProgressRow(
+                      family: f,
+                      compact: compact,
+                      showConfirmation: widget.importedOnly,
+                      onView: widget.onOpenHousehold == null
+                          ? null
+                          : () => open(f, false),
+                      onAssist: widget.onOpenHousehold == null
+                          ? null
+                          : () => open(f, true),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _HouseholdProgressRow extends StatelessWidget {
+  const _HouseholdProgressRow({
+    this.family,
+    this.onView,
+    this.onAssist,
+    this.compact = false,
+    this.showConfirmation = false,
+  });
+  final FamilyRecord? family;
+  final VoidCallback? onView, onAssist;
+  final bool compact, showConfirmation;
+  static const headings = [
+    'Primary guardian',
+    'Guardian profile',
+    'Children’s profiles',
+    'Portal access',
+    'Last login',
+    'Action',
+  ];
+  static const widths = [26, 15, 15, 19, 13, 21];
+
+  @override
+  Widget build(BuildContext context) {
+    final f = family;
+    final name = (f?['name'] ?? '').toString();
+    final count = f?['children'] ?? 0;
+    final cells = f == null
+        ? [
+            for (final heading in headings)
+              Text(
+                heading,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.muted,
+                ),
+              ),
+          ]
+        : <Widget>[
+            Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: AppColors.greenSoft,
+                  foregroundColor: AppColors.green,
+                  child: Text(
+                    name
+                        .split(' ')
+                        .where((s) => s.isNotEmpty)
+                        .take(2)
+                        .map((s) => s.characters.first)
+                        .join()
+                        .toUpperCase(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        "$count ${count == 1 ? 'child' : 'children'}",
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                      if (showConfirmation)
+                        Text(
+                          f['confirmed'] == true
+                              ? 'Family confirmed'
+                              : 'Awaiting confirmation',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      if ((f['disputes'] ?? 0) > 0 ||
+                          (f['corrections'] ?? 0) > 0)
+                        Text(
+                          "${f['disputes']} balance queries · ${f['corrections']} corrections to review",
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.amber,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            ProfileCompletion(f['guardianComplete'] == true),
+            if (count == 0)
+              const Text('—')
+            else
+              ProfileCompletion(f['childrenComplete'] == true),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: PortalStage(f['portalStatus']),
+            ),
+            Text(lastPortalLogin(context, f)),
+            if (SchoolAdminImpersonationScope.active(context))
+              const SizedBox.shrink()
+            else
+              OutlinedButton.icon(
+                key: ValueKey("impersonate-parent-${f['householdId']}"),
+                onPressed:
+                    const {
+                      'INACTIVE',
+                      'SUSPENDED',
+                      'BLOCKED',
+                      'APPROVAL_PENDING',
+                      'CHECK_ACCESS',
+                      'SETUP_PENDING',
+                    }.contains(f['portalStatus'])
+                    ? null
+                    : onAssist,
+                icon: const Icon(Icons.manage_accounts_outlined, size: 18),
+                label: const Text('Impersonate parent'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+              ),
+          ];
+    return Padding(
+      padding: EdgeInsets.only(bottom: compact ? 12 : 0),
+      child: Material(
+        color: f == null ? const Color(0xFFF6F9FA) : Colors.white,
+        shape: compact
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: AppColors.border),
+              )
+            : const Border(bottom: BorderSide(color: AppColors.border)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onView,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: f == null ? 13 : 18,
+            ),
+            child: compact
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      cells.first,
+                      const Divider(height: 22),
+                      for (int i = 1; i < cells.length - 1; i++)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                headings[i],
+                                style: const TextStyle(color: AppColors.muted),
+                              ),
+                              if (i == 3)
+                                PortalStage(f?['portalStatus'])
+                              else
+                                cells[i],
+                            ],
+                          ),
+                        ),
+                      cells.last,
+                    ],
+                  )
+                : Row(
+                    children: [
+                      for (int i = 0; i < cells.length; i++)
+                        Expanded(
+                          flex: widths[i],
+                          child: Align(
+                            alignment: i == cells.length - 1
+                                ? Alignment.center
+                                : Alignment.centerLeft,
+                            child: cells[i],
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Only open the outstanding issues raised through the parent portal. Staff
+// edit the actual profiles and balances through their usual workflows.
+Future<void> showFamilyQueries(
+  BuildContext context,
+  AdmissionsApiClient api,
+  String school,
+  String id,
+) async {
+  final path = 'families/$id';
+  final load = api.registerRequest(school, path);
+  final notes = <String, String>{};
+  FamilyRecord? updated;
+  bool saving = false;
+  String? error;
+  await showDialog<void>(
+    context: context,
+    builder: (dialog) => StatefulBuilder(
+      builder: (context, refresh) {
+        Future<void> resolve(String child, String category) async {
+          if (saving) return;
+          final note = notes['$child/$category']?.trim() ?? '';
+          if (note.isEmpty) {
+            refresh(() => error = 'Enter a resolution first.');
+            return;
+          }
+          refresh(() {
+            saving = true;
+            error = null;
+          });
+          try {
+            updated = await api.registerRequest(
+              school,
+              '$path/resolve',
+              method: 'POST',
+              body: {'childId': child, 'category': category, 'note': note},
+            );
+          } catch (e) {
+            error = e.toString();
+          } finally {
+            if (context.mounted) refresh(() => saving = false);
+          }
+        }
+
+        return PopScope<void>(
+          canPop: !saving,
+          child: AlertDialog(
+            scrollable: true,
+            title: const Text('Family queries'),
+            content: SizedBox(
+              width: 470,
+              child: FutureBuilder<FamilyRecord>(
+                future: load,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) return Text(snapshot.error.toString());
+                  final family = updated ?? snapshot.data;
+                  if (family == null) return const LinearProgressIndicator();
+                  final queries = [
+                    for (final child in List<FamilyRecord>.from(
+                      family['children'],
+                    ))
+                      for (final (field, category, title) in [
+                        ('correction', 'DETAILS', 'Correction'),
+                        ('dispute', 'BALANCE', 'Balance query'),
+                      ])
+                        if (child[field] != null &&
+                            child['${field}Resolution'] == null)
+                          ExpansionTile(
+                            key: ValueKey('${child['id']}/$category'),
+                            tilePadding: EdgeInsets.zero,
+                            title: Text("${child['name']} · $title"),
+                            subtitle: Text(child[field]),
+                            children: [
+                              Text(
+                                category == 'BALANCE'
+                                    ? 'Check with the bursar and record any adjustment in Fees first.'
+                                    : 'Make any necessary changes in the student profile first.',
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                initialValue: notes['${child['id']}/$category'],
+                                enabled: !saving,
+                                maxLines: 2,
+                                maxLength: 500,
+                                decoration: const InputDecoration(
+                                  labelText: 'Resolution',
+                                ),
+                                onChanged: (value) =>
+                                    notes['${child['id']}/$category'] = value,
+                              ),
+                              TextButton(
+                                onPressed: saving
+                                    ? null
+                                    : () => resolve(child['id'], category),
+                                child: const Text('Record resolution'),
+                              ),
+                            ],
+                          ),
+                  ];
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (queries.isEmpty)
+                        const Text('No outstanding queries.'),
+                      ...queries,
+                      if (saving) const LinearProgressIndicator(),
+                      if (error != null)
+                        Text(
+                          error!,
+                          style: const TextStyle(color: AppColors.red),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(dialog),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+String _invitation(FamilyRecord f) => f['linked'] == true
+    ? 'Account linked'
+    : switch (f['invitation']) {
+        'FAILED' => 'SMS delivery failed',
+        'CODE_SENT' => 'Verification pending',
+        'VERIFIED' => 'Password setup pending',
+        'EXPIRED' => 'Invitation expired',
+        'CANCELLED' => 'Invitation cancelled',
+        'DISPUTED' => 'Check the guardian’s identity',
+        _ => 'Invitation needed',
+      };
+
+class ImportedGuardianAccess extends StatefulWidget {
+  const ImportedGuardianAccess({
+    super.key,
+    required this.api,
+    required this.school,
+    required this.family,
+    required this.refresh,
+    this.onAssist,
+  });
+  final AdmissionsApiClient api;
+  final String school;
+  final FamilyRecord family;
+  final VoidCallback refresh;
+  final Future<void> Function()? onAssist;
+
+  @override
+  State<ImportedGuardianAccess> createState() => _ImportedGuardianAccessState();
+}
+
+class _ImportedGuardianAccessState extends State<ImportedGuardianAccess> {
+  bool busy = false;
+  void refresh() {
+    if (mounted) widget.refresh();
   }
 
   Future<void> run(Future<void> Function() action) async {
@@ -80,16 +590,17 @@ class _ImportedFamiliesState extends State<ImportedFamilies> {
       ),
     );
     if (yes != true || !mounted) return;
+    FamilyRecord? letter;
     await run(() async {
-      final letter = await request(family, '/invite', method: 'POST');
-      if (!mounted) return;
-      refresh();
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => _Letter(letter: letter),
-      );
+      letter = await request(family, '/invite', method: 'POST');
     });
+    if (!mounted || letter == null) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _Letter(letter: letter!),
+    );
+    refresh();
   }
 
   Future<void> changePhone(FamilyRecord family) async {
@@ -151,168 +662,85 @@ class _ImportedFamiliesState extends State<ImportedFamilies> {
     });
   }
 
-  Future<void> review(FamilyRecord family) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('Household review')),
-          body: FamilyConfirmation(
-            assisted: true,
-            load: () => request(family, ''),
-            save: (input) => request(family, '', method: 'PUT', body: input),
-            resolve: (input) =>
-                request(family, '/resolve', method: 'POST', body: input),
-            onComplete: () => Navigator.of(context).pop(),
-          ),
-        ),
-      ),
-    );
-    refresh();
+  Future<void> viewQueries(FamilyRecord family) async {
+    await showFamilyQueries(context, widget.api, widget.school, family['id']);
+    if (mounted) refresh();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Imported families'),
-      actions: [
-        IconButton(
-          onPressed: refresh,
-          icon: const Icon(Icons.refresh),
-          tooltip: 'Refresh',
-        ),
-      ],
-    ),
-    body: FutureBuilder<List<FamilyRecord>>(
-      future: families,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(child: Text(snapshot.error.toString()));
-        }
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final all = snapshot.data!;
-        final visible = all
-            .where(
-              (f) =>
-                  (!pendingOnly || f['confirmed'] != true) &&
-                  [f['name'], f['reference'], f['phone']].any(
-                    (v) => v.toString().toLowerCase().contains(
-                      search.toLowerCase(),
-                    ),
-                  ),
-            )
-            .toList();
-        return ListView(
-          padding: const EdgeInsets.all(18),
-          children: [
-            if (busy) const LinearProgressIndicator(),
-            Wrap(
-              spacing: 14,
-              runSpacing: 10,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SizedBox(
-                  width: 370,
-                  child: TextField(
-                    onChanged: (value) => setState(() => search = value.trim()),
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Search guardian, phone or ID',
-                    ),
-                  ),
-                ),
-                FilterChip(
-                  selected: pendingOnly,
-                  onSelected: (v) => setState(() => pendingOnly = v),
-                  label: Text(
-                    'Awaiting confirmation (${all.where((f) => f['confirmed'] != true).length})',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (visible.isEmpty) const Text('No matching imported families.'),
-            for (final f in visible) card(f),
-          ],
-        );
-      },
-    ),
-  );
-
-  Widget card(FamilyRecord f) {
+  Widget build(BuildContext context) {
+    final f = widget.family;
     final linked = f['linked'] == true;
     final status = f['invitation'];
-    final invitation = linked
-        ? 'Account linked'
-        : switch (status) {
-            'FAILED' => 'SMS delivery failed',
-            'CODE_SENT' => 'Invitation sent',
-            'VERIFIED' => 'Verified, awaiting account setup',
-            'EXPIRED' => 'Invitation expired',
-            'CANCELLED' => 'Invitation cancelled',
-            'DISPUTED' => 'Check the guardian’s identity',
-            _ => 'Invitation pending',
-          };
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${f['name']} · ${f['reference']}',
+              'Parent portal access',
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text(
-              '+${f['phone']} · ${f['children']} ${f['children'] == 1 ? 'student' : 'students'} · $invitation',
-            ),
+            const SizedBox(height: 6),
+            Text('+${f['phone']} · ${_invitation(f)}'),
             Text(
               f['confirmed'] == true
                   ? 'Family confirmed'
-                  : 'Awaiting confirmation',
+                  : 'Awaiting family confirmation',
             ),
             if (f['disputes'] != 0 || f['corrections'] != 0)
               Text(
                 '${f['disputes']} balance queries · ${f['corrections']} corrections to review',
               ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                OutlinedButton(
-                  onPressed: busy ? null : () => review(f),
-                  child: Text(
-                    f['confirmed'] == true ? 'View details' : 'Help confirm',
-                  ),
-                ),
-                if (!linked) ...[
-                  FilledButton(
-                    onPressed: busy ? null : () => send(f),
-                    child: Text(
-                      status == 'PENDING'
-                          ? 'Send invitation'
-                          : 'Send new invitation',
+            if (busy) const LinearProgressIndicator(),
+            if (!SchoolAdminImpersonationScope.active(context)) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  if (widget.onAssist != null)
+                    OutlinedButton.icon(
+                      icon: const Icon(
+                        Icons.manage_accounts_outlined,
+                        size: 18,
+                      ),
+                      onPressed: busy ? null : () => run(widget.onAssist!),
+                      label: const Text('Impersonate parent'),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: busy ? null : () => changePhone(f),
-                    child: const Text('Correct phone'),
-                  ),
-                  if (['CODE_SENT', 'VERIFIED', 'FAILED'].contains(status))
+                  if (hasFamilyQueries(f))
+                    OutlinedButton(
+                      onPressed: busy ? null : () => viewQueries(f),
+                      child: const Text('View family queries'),
+                    ),
+                  if (!linked) ...[
+                    FilledButton(
+                      onPressed: busy ? null : () => send(f),
+                      child: Text(
+                        status == 'PENDING'
+                            ? 'Invite parent'
+                            : 'Send new invitation',
+                      ),
+                    ),
                     TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => run(() async {
-                              await request(f, '/invite', method: 'DELETE');
-                              refresh();
-                            }),
-                      child: const Text('Cancel invitation'),
+                      onPressed: busy ? null : () => changePhone(f),
+                      child: const Text('Correct phone'),
                     ),
+                    if (['CODE_SENT', 'VERIFIED', 'FAILED'].contains(status))
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                await request(f, '/invite', method: 'DELETE');
+                                refresh();
+                              }),
+                        child: const Text('Cancel invitation'),
+                      ),
+                  ],
                 ],
-              ],
-            ),
+              ),
+            ],
           ],
         ),
       ),

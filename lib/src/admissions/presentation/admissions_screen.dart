@@ -14,6 +14,10 @@ import 'package:file_picker/file_picker.dart';
 import '../../auth/data/auth_api_client.dart';
 import '../data/admissions_api_client.dart';
 import 'student_onboarding.dart';
+import 'family_confirmation.dart' show FamilyRecord;
+import 'imported_families.dart';
+import 'household_assistance.dart';
+import 'parent_impersonation.dart';
 import '../domain/admission_finances.dart';
 import '../domain/admission_medical_vitals.dart';
 import '../domain/guardian_birth_date.dart';
@@ -33,6 +37,101 @@ import '../../students/presentation/students_screen.dart';
 import '../../theme/app_theme.dart';
 
 const _allClassesFilter = 'All classes';
+
+bool _canAssist(String? role) => const {
+  'ADMINISTRATOR',
+  'ADMIN',
+  'HEAD_TEACHER',
+  'HEADMASTER',
+}.contains(role?.trim().toUpperCase());
+
+Future<void> _impersonateParent(
+  BuildContext context, AdmissionsApiClient staff, String school,
+  int householdId, String guardianId,
+) => Navigator.of(context).push(MaterialPageRoute<void>(
+  builder: (_) => ParentImpersonation(
+    staff: staff,
+    school: school,
+    householdId: householdId,
+    guardianId: guardianId,
+    editProfile: (inner, editor, home, studentId) async {
+      if (studentId != null) {
+        return showStudentRecordEditor(
+          context: inner,
+          api: editor,
+          school: school,
+          activeHouseholdId: householdId,
+          studentId: studentId,
+        );
+      }
+      final guardian = await editor.getGuardianDetails(
+        customSchoolId: school, customGuardianId: guardianId,
+      );
+      if (!inner.mounted) return false;
+      if (guardian.customGuardianId != guardianId ||
+          guardian.householdId != householdId ||
+          guardian.status.toUpperCase() != 'APPROVED') {
+        throw const AdmissionsApiException('Guardian no longer available.', statusCode: 403);
+      }
+      var saved = false;
+      await showGeneralDialog<void>(
+        context: inner,
+        useRootNavigator: false,
+        barrierDismissible: false,
+        barrierLabel: 'Close guardian editor',
+        pageBuilder: (_, _, _) => Align(
+          alignment: Alignment.centerRight,
+          child: _AdmissionSideDrawer(
+            flow: _AdmissionFlowKind.additionalGuardian,
+            householdName: home.summary['householdName'],
+            householdId: householdId,
+            customSchoolId: school,
+            api: editor,
+            existingGuardian: guardian,
+            onSaved: (_) => saved = true,
+          ),
+        ),
+      );
+      return saved;
+    },
+  ),
+));
+
+Future<void> openProfileHousehold(
+  BuildContext context,
+  AdmissionsApiClient api,
+  String school,
+  Map<String, dynamic> family,
+  bool impersonate, {
+  String? viewerRole,
+}) async {
+  if (impersonate) {
+    return _impersonateParent(context, api, school, family['householdId'], family['id']);
+  }
+  final primary = GuardianDirectoryEntry.fromJson({
+    'customGuardianId': family['id'],
+    'firstName': family['name'],
+    'householdId': family['householdId'],
+    'householdName': family['householdName'],
+    'householdPublicId': family['publicId'],
+    'isPrimary': true,
+    'status': 'APPROVED',
+    'phoneNumbers': [if (family['phone'] != null) family['phone']],
+  });
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => _HouseholdDashboardScreen(
+        api: api,
+        customSchoolId: school,
+        viewerRole: viewerRole,
+        fromProfiles: true,
+        household: _householdFromDirectory(
+          GuardianDirectoryHousehold([primary], family['children'] ?? 0),
+        ),
+      ),
+    ),
+  );
+}
 
 class _AdmissionDraftChanged extends Notification {
   const _AdmissionDraftChanged();
@@ -134,6 +233,7 @@ Future<bool> showStudentRecordEditor({
   required AdmissionsApiClient api,
   required String school,
   required String studentId,
+  int? activeHouseholdId,
   int initialStep = 0,
   bool editApplication = false,
   Map<String, dynamic>? resumeNavigation,
@@ -143,6 +243,13 @@ Future<bool> showStudentRecordEditor({
   final student = AdmissionStudent.fromJson(
     Map<String, dynamic>.from(recordContext['student'] as Map),
   );
+  if (activeHouseholdId != null &&
+      (student.householdId != activeHouseholdId ||
+          student.status.toUpperCase() != 'ACTIVE')) {
+    throw const AdmissionsApiException(
+      'This student is no longer active in this household.',
+    );
+  }
   if (recordContext['canEditApplication'] == false) {
     throw AdmissionsApiException(
       student.status.toUpperCase() == 'DRAFT'
@@ -199,6 +306,7 @@ Future<bool> showStudentRecordEditor({
   await showGeneralDialog<void>(
     context: context,
     barrierDismissible: false,
+    useRootNavigator: !api.impersonating,
     barrierLabel: 'Close student editor',
     barrierColor: Colors.black.withValues(alpha: 0.48),
     pageBuilder: (context, _, _) => Align(
@@ -426,6 +534,36 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
     });
   }
 
+  Future<void> _openHousehold(
+    BuildContext context,
+    FamilyRecord family,
+    bool impersonate,
+  ) => openProfileHousehold(context, _api, widget.customSchoolId, family, impersonate);
+
+  void _showFamilyOnboarding() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ImportedFamilies(
+          api: _api,
+          school: widget.customSchoolId,
+          onOpenHousehold: _openHousehold,
+        ),
+      ),
+    );
+  }
+
+  void _showStudentImport() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => StudentOnboarding(
+          api: _api,
+          school: widget.customSchoolId,
+          onOpenHousehold: _openHousehold,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<_StudentApplication>>(
@@ -443,15 +581,25 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
                   _AdmissionsHeader(
                     title: 'Admissions',
                     subtitle: 'Student applications for the current term.',
-                    primaryAction: 'Start Admission',
-                    onPrimaryAction: _showStartAdmissionSheet,
-                    secondary: widget.canImport ? OutlinedButton.icon(
-                      icon: const Icon(Icons.upload_file_outlined),
-                      label: const Text('Import existing students'),
-                      onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => StudentOnboarding(api: _api, school: widget.customSchoolId),
-                      )),
-                    ) : null,
+                    actions: [
+                      if (widget.canImport) ...[
+                        OutlinedButton.icon(
+                          onPressed: _showFamilyOnboarding,
+                          icon: const Icon(Icons.groups_outlined),
+                          label: const Text(ImportedFamilies.title),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _showStudentImport,
+                          icon: const Icon(Icons.upload_file_outlined),
+                          label: const Text('Import existing students'),
+                        ),
+                      ],
+                      FilledButton.icon(
+                        onPressed: _showStartAdmissionSheet,
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('Start Admission'),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 18),
                   _StatusTabs(
@@ -537,12 +685,14 @@ class HouseholdsGuardiansScreen extends StatefulWidget {
     this.accessToken,
     this.onRefreshAccessToken,
     this.api,
+    this.viewerRole,
   });
 
   final String customSchoolId;
   final String? accessToken;
   final Future<String?> Function()? onRefreshAccessToken;
   final AdmissionsApiClient? api;
+  final String? viewerRole;
 
   @override
   State<HouseholdsGuardiansScreen> createState() =>
@@ -551,7 +701,9 @@ class HouseholdsGuardiansScreen extends StatefulWidget {
 
 class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
   String _search = '';
+  bool _browseAll = false;
   GuardianSetupStatus? _setupFilter;
+  bool get _filtering => _search.trim().isNotEmpty || _setupFilter != null;
   late final AdmissionsApiClient _api;
   late Future<List<_HouseholdRecord>> _householdsFuture;
 
@@ -574,6 +726,17 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
 
   List<_HouseholdRecord> _visibleHouseholds(List<_HouseholdRecord> households) {
     final query = _search.trim().toLowerCase();
+    if (!_browseAll && !_filtering) {
+      final recent = households.where((household) => household.householdId != null).toList();
+      recent.sort((a, b) {
+        final first = DateTime.tryParse(a.directoryHousehold!.primary.createdAt);
+        final second = DateTime.tryParse(b.directoryHousehold!.primary.createdAt);
+        final byDate = (second?.microsecondsSinceEpoch ?? 0)
+            .compareTo(first?.microsecondsSinceEpoch ?? 0);
+        return byDate != 0 ? byDate : b.householdId!.compareTo(a.householdId!);
+      });
+      return recent.take(10).toList();
+    }
     return households.where((household) {
       if (_setupFilter != null && household.directoryHousehold?.guardianSetup != _setupFilter) {
         return false;
@@ -591,6 +754,21 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
     setState(() {
       _householdsFuture = nextHouseholds;
     });
+  }
+
+  Future<void> _showProfiles() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => ImportedFamilies(
+        importedOnly: false,
+        api: _api,
+        school: widget.customSchoolId,
+        onOpenHousehold: (context, family, assist) => openProfileHousehold(
+          context, _api, widget.customSchoolId, family, assist,
+          viewerRole: widget.viewerRole,
+        ),
+      ),
+    ));
+    if (mounted) _reloadHouseholds();
   }
 
   @override
@@ -612,6 +790,14 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                       children: [
                         _AdmissionsHeader(
                           title: 'Households & Guardians',
+                          actions: [
+                            if (_canAssist(widget.viewerRole))
+                              OutlinedButton.icon(
+                                onPressed: _showProfiles,
+                                icon: const Icon(Icons.manage_accounts_outlined),
+                                label: const Text(ImportedFamilies.allTitle),
+                              ),
+                          ],
                           subtitle:
                               'Find existing households, manage guardians, and continue unfinished guardian onboarding.',
                         ),
@@ -625,6 +811,24 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                               setState(() => _search = value),
                         ),
                         const SizedBox(height: 12),
+                        if (snapshot.hasData)
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 16,
+                            children: [
+                              Text(
+                                _filtering ? 'Matching households' :
+                                  _browseAll ? 'All households' : 'Recent households',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              if (!_filtering)
+                                TextButton(
+                                  onPressed: () => setState(() => _browseAll = !_browseAll),
+                                  child: Text(_browseAll ? 'Back to recent households' : 'Browse all households'),
+                                ),
+                            ],
+                          ),
                         if (snapshot.connectionState == ConnectionState.waiting)
                           const _AdmissionsLoadingCard()
                         else if (snapshot.hasError)
@@ -641,6 +845,7 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(padding, 0, padding, padding),
                     sliver: _HouseholdsTable(
+                      viewerRole: widget.viewerRole,
                       households: _visibleHouseholds(households),
                       customSchoolId: widget.customSchoolId,
                       api: _api,
@@ -661,43 +866,38 @@ class _AdmissionsHeader extends StatelessWidget {
   const _AdmissionsHeader({
     required this.title,
     required this.subtitle,
-    this.primaryAction,
-    this.onPrimaryAction,
-    this.secondary,
+    required this.actions,
   });
 
   final String title;
   final String subtitle;
-  final String? primaryAction;
-  final VoidCallback? onPrimaryAction;
-  final Widget? secondary;
+  final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 16,
-      runSpacing: 14,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        SizedBox(
-          width: 620,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 4),
-              Text(subtitle, style: const TextStyle(color: AppColors.muted)),
-            ],
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 16,
+        runSpacing: 14,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.headlineSmall),
+                const SizedBox(height: 4),
+                Text(subtitle, style: const TextStyle(color: AppColors.muted)),
+              ],
+            ),
           ),
-        ),
-        if (secondary != null) secondary!,
-        if (primaryAction != null)
-          FilledButton.icon(
-            onPressed: onPrimaryAction ?? () {},
-            icon: const Icon(Icons.add_rounded),
-            label: Text(primaryAction!),
-          ),
-      ],
+          if (actions.isNotEmpty)
+            Wrap(spacing: 12, runSpacing: 8, children: actions),
+        ],
+      ),
     );
   }
 }
@@ -867,9 +1067,9 @@ class _HouseholdSummaryCards extends StatelessWidget {
           color: AppColors.green,
         ),
         _SummaryCard(
-          title: 'Incomplete',
+          title: 'Guardian setup incomplete',
           value: incomplete.toString(),
-          subtitle: 'Need setup work',
+          subtitle: 'Unfinished admissions',
           color: AppColors.amber,
         ),
         _SummaryCard(
@@ -1146,6 +1346,7 @@ class _HouseholdsTable extends StatelessWidget {
     required this.households,
     required this.customSchoolId,
     required this.api,
+    this.viewerRole,
     required this.onChanged,
     this.searchQuery = '',
   });
@@ -1153,6 +1354,7 @@ class _HouseholdsTable extends StatelessWidget {
   final List<_HouseholdRecord> households;
   final String customSchoolId;
   final AdmissionsApiClient api;
+  final String? viewerRole;
   final VoidCallback onChanged;
   final String searchQuery;
 
@@ -1186,6 +1388,7 @@ class _HouseholdsTable extends StatelessWidget {
           ),
           color: Colors.white,
           child: _HouseholdRow(
+            viewerRole: viewerRole,
             household: household,
             customSchoolId: customSchoolId,
             api: api,
@@ -1374,6 +1577,7 @@ class _ApplicationRow extends StatelessWidget {
 
 class _GuardianDetailScreen extends StatefulWidget {
   const _GuardianDetailScreen({
+    this.inAssistedSession = false,
     required this.guardian,
     required this.householdId,
     required this.customSchoolId,
@@ -1382,6 +1586,7 @@ class _GuardianDetailScreen extends StatefulWidget {
   });
 
   final AdmissionGuardian guardian;
+  final bool inAssistedSession;
   final int? householdId;
   final String customSchoolId;
   final AdmissionsApiClient admissionsApi;
@@ -1394,6 +1599,14 @@ class _GuardianDetailScreen extends StatefulWidget {
 class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
   late Future<_GuardianDetailData> _detailFuture;
   bool _reviewing = false;
+
+  Future<void> _assistHousehold(int id) async {
+    await _impersonateParent(
+      context, widget.admissionsApi, widget.customSchoolId,
+      id, widget.guardian.customGuardianId,
+    );
+    if (mounted) _reload();
+  }
 
   @override
   void initState() {
@@ -1717,6 +1930,18 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                   final data = snapshot.data!;
                   return _GuardianDetailOverview(
                     data: data,
+                    importedFamily: data.guardian.rawJson['importedFamily'] is Map<String, dynamic>
+                        ? ImportedGuardianAccess(
+                            api: widget.admissionsApi,
+                            school: widget.customSchoolId,
+                            onAssist: widget.inAssistedSession || data.guardian.householdId == null ||
+                                    data.guardian.isPrimary != true
+                                ? null
+                                : () => _assistHousehold(data.guardian.householdId!),
+                            family: data.guardian.rawJson['importedFamily'] as Map<String, dynamic>,
+                            refresh: _reload,
+                          )
+                        : null,
                     reviewing: _reviewing,
                     onApprove: () =>
                         _decideGuardianReview(data.guardian, approve: true),
@@ -1752,6 +1977,7 @@ class _GuardianDetailData {
 class _GuardianDetailOverview extends StatelessWidget {
   const _GuardianDetailOverview({
     required this.data,
+    required this.importedFamily,
     required this.onOpenStudent,
     required this.onEnableParentAccess,
     required this.onApprove,
@@ -1760,6 +1986,7 @@ class _GuardianDetailOverview extends StatelessWidget {
   });
 
   final _GuardianDetailData data;
+  final Widget? importedFamily;
   final ValueChanged<AdmissionStudent> onOpenStudent;
   final VoidCallback onEnableParentAccess;
   final VoidCallback onApprove;
@@ -1812,12 +2039,15 @@ class _GuardianDetailOverview extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 16),
-              _GuardianPortalAccessCard(
-                approved: guardian.status.trim().toUpperCase() == 'APPROVED',
-                enabled:
-                    raw['portalAccessEnabled'] == true || raw['userId'] != null,
-                onEnable: onEnableParentAccess,
-              ),
+              if (importedFamily != null)
+                importedFamily!
+              else if (raw['importedGuardian'] != true)
+                _GuardianPortalAccessCard(
+                  approved: guardian.status.trim().toUpperCase() == 'APPROVED',
+                  enabled:
+                      raw['portalAccessEnabled'] == true || raw['userId'] != null,
+                  onEnable: onEnableParentAccess,
+                ),
               const SizedBox(height: 16),
               _GuardianDetailSection(
                 title: 'Personal information',
@@ -2672,6 +2902,7 @@ class _HouseholdRow extends StatelessWidget {
     required this.household,
     required this.customSchoolId,
     required this.api,
+    this.viewerRole,
     required this.onChanged,
     this.searchQuery = '',
   });
@@ -2679,6 +2910,7 @@ class _HouseholdRow extends StatelessWidget {
   final _HouseholdRecord household;
   final String customSchoolId;
   final AdmissionsApiClient api;
+  final String? viewerRole;
   final VoidCallback onChanged;
   final String searchQuery;
 
@@ -2693,14 +2925,16 @@ class _HouseholdRow extends StatelessWidget {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) =>
-                _directoryDestination(household, customSchoolId, api),
+                _directoryDestination(household, customSchoolId, api, viewerRole: viewerRole),
           ),
         );
         onChanged();
       },
       child: _ResponsiveRow(
         leadingTitle: household.householdName,
-        leadingSubtitle: household.phone,
+        leadingSubtitle: household.householdId == null
+            ? household.phone
+            : '${household.displayReference} · ${household.phone}',
         leadingBadge: pending > 0
             ? _StatusPill(
                 label: _pendingReviewLabel(pending),
@@ -3031,11 +3265,16 @@ class _HouseholdDashboardScreen extends StatefulWidget {
     required this.household,
     required this.customSchoolId,
     required this.api,
+    this.viewerRole,
+    this.fromProfiles = false,
   });
+
+  final bool fromProfiles;
 
   final _HouseholdRecord household;
   final String customSchoolId;
   final AdmissionsApiClient api;
+  final String? viewerRole;
 
   @override
   State<_HouseholdDashboardScreen> createState() =>
@@ -3050,6 +3289,113 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   String? _settingPrimaryGuardianKey;
   bool _deletingHousehold = false;
   int _dashboardLoadGeneration = 0;
+  bool _assisting = false;
+  bool _endingSession = false;
+  bool _openingEditor = false;
+  String _channel = 'PHONE';
+  HouseholdProfiles? _profiles;
+
+  Future<void> _loadProfiles(int id, int generation) async {
+    if (!widget.fromProfiles && !_canAssist(widget.viewerRole)) return;
+    try {
+      final response = await widget.api.registerRequest(
+        widget.customSchoolId,
+        'households/$id/profiles',
+      );
+      if (mounted && generation == _dashboardLoadGeneration) {
+        if (response['summary'] == null &&
+            (_assisting || widget.fromProfiles)) {
+          throw const AdmissionsApiException(
+            'This household is no longer available for assistance.',
+          );
+        }
+        _profiles = response['summary'] == null
+            ? null
+            : HouseholdProfiles(response);
+      }
+    } on AdmissionsApiException {
+      if (widget.fromProfiles || _assisting) rethrow;
+      // A draft household may have no approved guardian yet.
+      if (generation == _dashboardLoadGeneration) _profiles = null;
+    }
+  }
+
+  Future<void> _editStudent(AdmissionStudent student) async {
+    if (_openingEditor) return;
+    _openingEditor = true;
+    try {
+      await showStudentRecordEditor(
+        context: context,
+        api: widget.api,
+        school: widget.customSchoolId,
+        studentId: student.customStudentId,
+        activeHouseholdId: _household.householdId,
+      );
+    } on AdmissionsApiException catch (error) {
+      if (mounted) _showHouseholdMessage(error.message);
+    } finally {
+      _openingEditor = false;
+    }
+    if (mounted) _reloadDashboard();
+  }
+
+  Future<void> _showFamilyQueries() async {
+    await showFamilyQueries(
+      context,
+      widget.api,
+      widget.customSchoolId,
+      _profiles!.summary['id'],
+    );
+    if (mounted) _reloadDashboard();
+  }
+
+  Future<void> _endSession() async {
+    final profiles = _profiles;
+    if (_endingSession) return;
+    if (profiles == null) {
+      Navigator.pop(context);
+      return;
+    }
+    _endingSession = true;
+    try {
+      final ended = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => EndAssistanceDialog(
+          family: profiles.summary,
+          channel: _channel,
+          onEnd: (confirm) async {
+            try {
+              await widget.api.registerRequest(
+                widget.customSchoolId,
+                'households/${_household.householdId}/end-assistance',
+                method: 'POST',
+                body: {
+                  'guardianId': profiles.summary['id'],
+                  'channel': _channel,
+                  'confirm': confirm,
+                  if (confirm)
+                    'studentIds': [
+                      for (final member in profiles.members.values)
+                        if (member['student'] == true) member['id'],
+                    ],
+                },
+              );
+            } catch (_) {
+              if (confirm) rethrow;
+              // Leaving without confirmation must still work when offline.
+              if (mounted) {
+                _showHouseholdMessage('Session ended. Could not record it in the activity log.');
+              }
+            }
+          },
+        ),
+      );
+      if (mounted && ended == true) Navigator.pop(context);
+    } finally {
+      _endingSession = false;
+    }
+  }
 
   @override
   void initState() {
@@ -3082,6 +3428,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
         customSchoolId: widget.customSchoolId,
         householdId: householdId,
       ),
+      _loadProfiles(householdId, generation),
     ]);
     final guardians = results[0] as List<AdmissionGuardian>;
     final studentSummaries = results[1] as List<AdmissionStudent>;
@@ -3122,7 +3469,9 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
             ? 'Pending review'
             : incompleteGuardians > 0
             ? 'Guardian incomplete'
-            : 'Ready for student',
+            : students.isEmpty
+            ? 'Ready for student'
+            : 'Active',
         statusColor: pendingReview
             ? AppColors.blue
             : incompleteGuardians > 0
@@ -3263,12 +3612,23 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   }
 
   Future<void> _editGuardian(AdmissionGuardian guardian) async {
+    if (_openingEditor) return;
+    _openingEditor = true;
     try {
       final details = await widget.api.getGuardianDetails(
         customSchoolId: widget.customSchoolId,
         customGuardianId: guardian.customGuardianId,
       );
       if (!mounted) return;
+      if (_assisting &&
+          (details.householdId != _household.householdId ||
+              details.status.toUpperCase() != 'APPROVED')) {
+        _reloadDashboard();
+        _showHouseholdMessage(
+          'This guardian is no longer available for assistance.',
+        );
+        return;
+      }
       await _openDrawer(
         _AdmissionFlowKind.additionalGuardian,
         existingGuardian: details,
@@ -3276,6 +3636,8 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
     } on AdmissionsApiException catch (error) {
       if (!mounted) return;
       _showHouseholdMessage(error.message);
+    } finally {
+      _openingEditor = false;
     }
   }
 
@@ -3284,6 +3646,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
       MaterialPageRoute<void>(
         builder: (_) => _GuardianDetailScreen(
           guardian: guardian,
+          inAssistedSession: _assisting,
           householdId: guardian.householdId ?? _household.householdId,
           customSchoolId: widget.customSchoolId,
           admissionsApi: widget.api,
@@ -3528,9 +3891,18 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    canPop: !_assisting,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _assisting) _endSession();
+    },
+    child: _buildDashboard(context),
+  );
+
+  Widget _buildDashboard(BuildContext context) {
     return ActiveViewRefresh(
       onRefresh: _refreshVisibleHousehold,
+      enabled: !_assisting,
       child: Scaffold(
         backgroundColor: const Color(0xFFF5F8F7),
         body: SafeArea(
@@ -3538,7 +3910,7 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
             children: [
               _AdmissionFlowTopBar(
                 title: 'Household dashboard',
-                onClose: () => Navigator.pop(context),
+                onClose: () => Navigator.maybePop(context),
               ),
               Expanded(
                 child: FutureBuilder<_HouseholdDashboardData>(
@@ -3569,6 +3941,14 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
                           financeMessage: 'Household data is not available.',
                         );
                     return _HouseholdWorkspace(
+                      profiles: _profiles,
+                      assisting: _assisting,
+                      onAssist: () => setState(() => _assisting = true),
+                      onEndSession: _endSession,
+                      channel: _channel,
+                      onChannel: (value) => setState(() => _channel = value),
+                      onEditStudent: _editStudent,
+                      onFamilyQueries: _showFamilyQueries,
                       household: _household,
                       dashboard: dashboard,
                       primaryGuardianKey: _primaryGuardianKey,
@@ -3615,6 +3995,14 @@ class _HouseholdDashboardScreenState extends State<_HouseholdDashboardScreen> {
 
 class _HouseholdWorkspace extends StatelessWidget {
   const _HouseholdWorkspace({
+    required this.profiles,
+    required this.assisting,
+    required this.onAssist,
+    required this.onEndSession,
+    required this.channel,
+    required this.onChannel,
+    required this.onEditStudent,
+    required this.onFamilyQueries,
     required this.household,
     required this.dashboard,
     required this.primaryGuardianKey,
@@ -3634,6 +4022,14 @@ class _HouseholdWorkspace extends StatelessWidget {
 
   final _HouseholdRecord household;
   final _HouseholdDashboardData dashboard;
+  final HouseholdProfiles? profiles;
+  final bool assisting;
+  final VoidCallback onAssist;
+  final VoidCallback onEndSession;
+  final String channel;
+  final ValueChanged<String> onChannel;
+  final ValueChanged<AdmissionStudent> onEditStudent;
+  final VoidCallback onFamilyQueries;
   final String? primaryGuardianKey;
   final String? settingPrimaryGuardianKey;
   final ValueChanged<AdmissionGuardian> onSetPrimaryGuardian;
@@ -3649,9 +4045,58 @@ class _HouseholdWorkspace extends StatelessWidget {
   final ValueChanged<AdmissionStudent?> onReceivePayment;
 
   List<AdmissionGuardian> get guardians => dashboard.guardians;
-  List<AdmissionStudent> get students => dashboard.students;
+  List<AdmissionStudent> get students => dashboard.students
+      .where(
+        (student) => showInHousehold(
+          student.status,
+          dashboard.feeAccounts[student.customStudentId],
+        ),
+      )
+      .toList();
+  int get activeChildren =>
+      students.where((s) => s.status.toUpperCase() == 'ACTIVE').length;
   bool get _hasGuardian => dashboard.guardians.isNotEmpty;
   bool get _hasStudent => dashboard.students.isNotEmpty;
+
+  Widget _assistedRow(
+    String id,
+    String name,
+    String subtitle,
+    VoidCallback open,
+  ) {
+    final profile = profiles?.members[id];
+    if (profile == null) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(name),
+        subtitle: Text(subtitle),
+        trailing: const Text(
+          'Unavailable',
+          style: TextStyle(color: AppColors.muted),
+        ),
+      );
+    }
+    final complete = profile['complete'] == true;
+    return _HouseholdProfileRow(
+      rowKey: ValueKey('assist-$id'),
+      name: name,
+      subtitle: subtitle,
+      status: ProfileCompletion(complete),
+      onOpen: open,
+      actions: TextButton.icon(
+        onPressed: open,
+        icon: const Icon(Icons.edit_outlined, size: 17),
+        label: Text(complete ? 'Edit profile' : 'Complete profile'),
+      ),
+    );
+  }
+
+  Widget? _completion(String id) {
+    final profile = profiles?.members[id];
+    return profile == null
+        ? null
+        : ProfileCompletion(profile['complete'] == true);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3687,11 +4132,8 @@ class _HouseholdWorkspace extends StatelessWidget {
           children: [
             _HouseholdProfileSection(
               title: 'Children',
-              subtitle: 'School records, current class and account position',
+              subtitle: profiles?.progress(true) ?? '$activeChildren active',
               count: students.length,
-              actionLabel: 'Add child',
-              actionIcon: Icons.add_rounded,
-              onAction: _hasGuardian ? onAddStudent : null,
               child: students.isEmpty
                   ? _HouseholdEmptySection(
                       icon: Icons.child_care_rounded,
@@ -3705,14 +4147,25 @@ class _HouseholdWorkspace extends StatelessWidget {
                   : Column(
                       children: students
                           .map(
-                            (student) => _HouseholdChildProfileCard(
-                              student: student,
-                              feeAccount: dashboard
-                                  .feeAccounts[student.customStudentId],
-                              onOpen: () => onOpenStudent(student),
-                              onDelete: () => onDeleteStudent(student),
-                              onPayment: () => onReceivePayment(student),
-                            ),
+                            (student) => assisting
+                                ? _assistedRow(
+                                    student.customStudentId,
+                                    student.displayName,
+                                    student.classAndSectionLabel,
+                                    () => onEditStudent(student),
+                                  )
+                                : _HouseholdChildProfileRow(
+                                    key: ValueKey(student.customStudentId),
+                                    profileStatus: _completion(
+                                      student.customStudentId,
+                                    ),
+                                    student: student,
+                                    feeAccount: dashboard
+                                        .feeAccounts[student.customStudentId],
+                                    onOpen: () => onOpenStudent(student),
+                                    onDelete: () => onDeleteStudent(student),
+                                    onPayment: () => onReceivePayment(student),
+                                  ),
                           )
                           .toList(),
                     ),
@@ -3720,11 +4173,8 @@ class _HouseholdWorkspace extends StatelessWidget {
             const SizedBox(height: 16),
             _HouseholdProfileSection(
               title: 'Guardians',
-              subtitle: 'Contacts and household access',
+              subtitle: profiles?.progress(false),
               count: guardians.length,
-              actionLabel: 'Add guardian',
-              actionIcon: Icons.person_add_alt_1_rounded,
-              onAction: onAddGuardian,
               child: guardians.isEmpty
                   ? const _HouseholdEmptySection(
                       icon: Icons.supervisor_account_rounded,
@@ -3736,7 +4186,16 @@ class _HouseholdWorkspace extends StatelessWidget {
                         final isPrimary = primaryGuardianKey == null
                             ? guardian.isPrimary
                             : _guardianKey(guardian) == primaryGuardianKey;
-                        return _HouseholdGuardianContactCard(
+                        if (assisting) {
+                          return _assistedRow(
+                            guardian.customGuardianId,
+                            guardian.displayName,
+                            isPrimary ? 'Primary guardian' : 'Guardian',
+                            () => onEditGuardian(guardian),
+                          );
+                        }
+                        return _HouseholdGuardianRow(
+                          profileStatus: _completion(guardian.customGuardianId),
                           guardian: guardian,
                           isPrimary: isPrimary,
                           isSettingPrimary:
@@ -3753,36 +4212,60 @@ class _HouseholdWorkspace extends StatelessWidget {
           ],
         );
 
+        final contact = guardians
+            .where((g) => g.customGuardianId == profiles?.summary['id'])
+            .firstOrNull;
         final side = Column(
           children: [
-            _HouseholdAttentionCard(
-              financeAvailable: dashboard.financeAvailable,
-              financeMessage: dashboard.financeMessage,
-              unassessedStudents: dashboard.unassessedStudents,
-              pendingAdmissionFees: dashboard.pendingAdmissionFees,
-              outstanding: dashboard.totalOutstanding,
-              nextDueDate: dashboard.nextDueDate,
-              hasStudents: _hasStudent,
-              onPayment: () => onReceivePayment(null),
-            ),
-            const SizedBox(height: 16),
-            _HouseholdRecentActivityCard(items: dashboard.recentActivity),
+            if (profiles != null && contact != null) ...[
+              HouseholdPortalCard(
+                family: profiles!.summary,
+                onGuardian: () => onOpenGuardian(contact),
+                onFollowUp: onFamilyQueries,
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (!assisting) ...[
+              _HouseholdAttentionCard(
+                financeAvailable: dashboard.financeAvailable,
+                financeMessage: dashboard.financeMessage,
+                unassessedStudents: dashboard.unassessedStudents,
+                pendingAdmissionFees: dashboard.pendingAdmissionFees,
+                outstanding: dashboard.totalOutstanding,
+                nextDueDate: dashboard.nextDueDate,
+                hasStudents: _hasStudent,
+                onPayment: () => onReceivePayment(null),
+              ),
+              const SizedBox(height: 16),
+              _HouseholdRecentActivityCard(items: dashboard.recentActivity),
+            ],
           ],
         );
 
         return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
           child: Column(
             children: [
               _HouseholdProfileHeader(
+                assisting: assisting,
+                onAssist: profiles == null ? null : onAssist,
+                onEndSession: onEndSession,
                 household: household,
                 guardians: guardians.length,
                 students: students.length,
                 onAddGuardian: onAddGuardian,
                 onAddStudent: _hasGuardian ? onAddStudent : null,
               ),
-              const SizedBox(height: 16),
-              if (hasUnapprovedStudent) ...[
+              const SizedBox(height: 12),
+              if (assisting) ...[
+                AssistanceBanner(
+                  name: profiles!.summary['name'],
+                  channel: channel,
+                  onChanged: onChannel,
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (!assisting && hasUnapprovedStudent) ...[
                 const _LookupMessageBox(
                   icon: Icons.info_outline_rounded,
                   color: AppColors.amber,
@@ -3791,7 +4274,9 @@ class _HouseholdWorkspace extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
               ],
-              if (household.householdId != null && pending.isNotEmpty) ...[
+              if (!assisting &&
+                  household.householdId != null &&
+                  pending.isNotEmpty) ...[
                 SizedBox(
                   width: double.infinity,
                   child: _SideCard(
@@ -3824,7 +4309,7 @@ class _HouseholdWorkspace extends StatelessWidget {
                 pendingAdmissionFees: dashboard.pendingAdmissionFees,
                 latestPayment: dashboard.latestPayment,
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               if (wide)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3849,6 +4334,9 @@ class _HouseholdWorkspace extends StatelessWidget {
 
 class _HouseholdProfileHeader extends StatelessWidget {
   const _HouseholdProfileHeader({
+    required this.assisting,
+    required this.onAssist,
+    required this.onEndSession,
     required this.household,
     required this.guardians,
     required this.students,
@@ -3859,6 +4347,9 @@ class _HouseholdProfileHeader extends StatelessWidget {
   final _HouseholdRecord household;
   final int guardians;
   final int students;
+  final bool assisting;
+  final VoidCallback? onAssist;
+  final VoidCallback onEndSession;
   final VoidCallback onAddGuardian;
   final VoidCallback? onAddStudent;
 
@@ -3866,10 +4357,12 @@ class _HouseholdProfileHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final compact = constraints.maxWidth < 760;
+            final compact =
+                constraints.maxWidth <
+                (onAssist != null && !assisting ? 1130 : 760);
             final identity = Row(
               children: [
                 Container(
@@ -3937,16 +4430,33 @@ class _HouseholdProfileHeader extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton.icon(
-                  onPressed: onAddGuardian,
-                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                  label: const Text('Add guardian'),
-                ),
-                FilledButton.icon(
-                  onPressed: onAddStudent,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add child'),
-                ),
+                if (assisting)
+                  OutlinedButton.icon(
+                    onPressed: onEndSession,
+                    icon: const Icon(Icons.logout_rounded, size: 18),
+                    label: const Text('End session'),
+                  )
+                else ...[
+                  OutlinedButton.icon(
+                    onPressed: onAddGuardian,
+                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                    label: const Text('Add guardian'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: onAddStudent,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Add child'),
+                  ),
+                  if (onAssist != null)
+                    FilledButton.icon(
+                      onPressed: onAssist,
+                      icon: const Icon(
+                        Icons.manage_accounts_outlined,
+                        size: 18,
+                      ),
+                      label: const Text('Assist household'),
+                    ),
+                ],
               ],
             );
             if (compact) {
@@ -4174,77 +4684,52 @@ class _HouseholdProfileSection extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.count,
-    required this.actionLabel,
-    required this.actionIcon,
-    required this.onAction,
     required this.child,
   });
 
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final int count;
-  final String actionLabel;
-  final IconData actionIcon;
-  final VoidCallback? onAction;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final heading = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          title,
-                          style: const TextStyle(
-                            color: AppColors.text,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        _CountPill(count: count),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
                     Text(
-                      subtitle,
-                      style: const TextStyle(color: AppColors.muted),
+                      title,
+                      style: const TextStyle(
+                        color: AppColors.text,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
+                    _CountPill(count: count),
                   ],
-                );
-                final action = OutlinedButton.icon(
-                  onPressed: onAction,
-                  icon: Icon(actionIcon, size: 18),
-                  label: Text(actionLabel),
-                );
-                if (constraints.maxWidth < 460) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [heading, const SizedBox(height: 8), action],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(child: heading),
-                    const SizedBox(width: 8),
-                    action,
-                  ],
-                );
-              },
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle!,
+                    style: const TextStyle(color: AppColors.muted),
+                  ),
+              ],
             ),
-            const SizedBox(height: 16),
+            SizedBox(height: count == 0 ? 16 : 2),
             child,
           ],
         ),
@@ -4253,8 +4738,122 @@ class _HouseholdProfileSection extends StatelessWidget {
   }
 }
 
-class _HouseholdChildProfileCard extends StatelessWidget {
-  const _HouseholdChildProfileCard({
+/// The dashboard and staff assistance use the same member rows. Only the
+/// actions change when the staff member starts or ends a session.
+class _HouseholdProfileRow extends StatelessWidget {
+  const _HouseholdProfileRow({
+    required this.rowKey,
+    required this.name,
+    required this.subtitle,
+    required this.status,
+    required this.actions,
+    required this.onOpen,
+    this.reference,
+    this.details,
+  });
+
+  final Key rowKey;
+  final String name, subtitle;
+  final String? reference;
+  final Widget? status, details;
+  final Widget actions;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final identity = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          name,
+          style: const TextStyle(
+            color: AppColors.text,
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+          ),
+        ),
+        const SizedBox(height: 2),
+        DefaultTextStyle.merge(
+          style: const TextStyle(color: AppColors.muted, fontSize: 13),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 2,
+            children: [
+              if (subtitle.isNotEmpty) Text(subtitle),
+              if (reference != null) Text(reference!),
+            ],
+          ),
+        ),
+      ],
+    );
+    return Column(
+      children: [
+        const Divider(height: 12),
+        InkWell(
+          key: rowKey,
+          onTap: onOpen,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LayoutBuilder(
+                  builder: (context, box) {
+                    if (box.maxWidth < 650) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          identity,
+                          const SizedBox(height: 5),
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 12,
+                            runSpacing: 4,
+                            children: [if (status != null) status!, actions],
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(flex: 4, child: identity),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: status ?? const SizedBox.shrink(),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 4,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: actions,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                if (details != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: details,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HouseholdChildProfileRow extends StatefulWidget {
+  const _HouseholdChildProfileRow({
+    super.key,
+    this.profileStatus,
     required this.student,
     required this.feeAccount,
     required this.onOpen,
@@ -4263,11 +4862,21 @@ class _HouseholdChildProfileCard extends StatelessWidget {
   });
 
   final AdmissionStudent student;
+  final Widget? profileStatus;
   final FeeStudentAccount? feeAccount;
   final VoidCallback onOpen;
   final VoidCallback onDelete;
   final VoidCallback onPayment;
 
+  @override
+  State<_HouseholdChildProfileRow> createState() =>
+      _HouseholdChildProfileRowState();
+}
+
+class _HouseholdChildProfileRowState extends State<_HouseholdChildProfileRow> {
+  bool expanded = false;
+  AdmissionStudent get student => widget.student;
+  FeeStudentAccount? get feeAccount => widget.feeAccount;
   Widget _feeDetails(bool pending) {
     const style = TextStyle(color: AppColors.muted, fontSize: 12);
     final account = feeAccount;
@@ -4287,7 +4896,7 @@ class _HouseholdChildProfileCard extends StatelessWidget {
       spacing: 10,
       runSpacing: 2,
       children: [
-        Text('Term fees ${_guardianMoney(account.totalFees)}', style: style),
+        Text('Assessed ${_guardianMoney(account.totalFees)}', style: style),
         if (breakdown.surcharge > 0)
           Text(
             'Surcharge ${_guardianMoney(breakdown.surcharge)}',
@@ -4307,8 +4916,9 @@ class _HouseholdChildProfileCard extends StatelessWidget {
     final draft = student.status.toUpperCase() == 'DRAFT';
     final pending = _isSubmittedAdmission(student.status);
     final rejected =
+        student.status.toUpperCase() != 'WITHDRAWN' &&
         _studentStatusFromApi(student.status) ==
-        StudentApplicationStatus.rejected;
+            StudentApplicationStatus.rejected;
     final feeState = householdFeeState(feeAccount);
     final accountColor = switch (feeState) {
       HouseholdFeeState.unavailable => AppColors.muted,
@@ -4328,185 +4938,80 @@ class _HouseholdChildProfileCard extends StatelessWidget {
             ? 'Paid in full'
             : 'No balance due',
     };
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Material(
-        color: const Color(0xFFF8FAFB),
-        shape: RoundedRectangleBorder(
-          side: const BorderSide(color: AppColors.border),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: Key('open-student-${student.customStudentId}'),
-          onTap: onOpen,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final compact = constraints.maxWidth < 620;
-                final profile = Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: AppColors.blue.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        _initialsForText(student.displayName),
-                        style: const TextStyle(
-                          color: AppColors.blue,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 5,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                student.displayName,
-                                style: const TextStyle(
-                                  color: AppColors.text,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                              _StatusPill(
-                                label: _studentStatusLabel(student.status),
-                                color: _studentStatusColor(student.status),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            student.classAndSectionLabel,
-                            style: const TextStyle(
-                              color: AppColors.text,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            student.customStudentId.isEmpty
-                                ? 'Student ID pending'
-                                : displayPublicId(student.customStudentId),
-                            style: const TextStyle(
-                              color: AppColors.muted,
-                              fontSize: 12,
-                            ),
-                          ),
-                          if (!draft) ...[
-                            const SizedBox(height: 5),
-                            _feeDetails(pending),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-                final account = Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: accountColor.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'TERM BALANCE',
-                        style: TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        accountValue,
-                        style: TextStyle(
-                          color: accountColor,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-                final actions = Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 4,
-                  children: [
-                    if (draft || pending || rejected)
-                      TextButton(
-                        onPressed: onOpen,
-                        child: Text(
-                          draft ? 'Continue application' : 'View application',
-                        ),
-                      ),
-                    if (!draft &&
-                        !pending &&
-                        !rejected &&
-                        feeState == HouseholdFeeState.due)
-                      OutlinedButton(
-                        key: ValueKey('pay-student-${student.customStudentId}'),
-                        onPressed: onPayment,
-                        child: const Text('Pay'),
-                      ),
-                    if (!rejected && !pending)
-                      PopupMenuButton<String>(
-                        tooltip: 'More child actions',
-                        onSelected: (_) => onDelete(),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('Delete student application'),
-                          ),
-                        ],
-                      ),
-                  ],
-                );
-                if (compact) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      profile,
-                      const SizedBox(height: 12),
-                      account,
-                      Align(alignment: Alignment.centerRight, child: actions),
-                    ],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(child: profile),
-                    account,
-                    const SizedBox(width: 8),
-                    actions,
-                  ],
-                );
-              },
-            ),
+    final showApplication = draft || pending || rejected;
+    final canExpand = !draft && feeAccount != null;
+    return _HouseholdProfileRow(
+      rowKey: Key('open-student-${student.customStudentId}'),
+      name: student.displayName,
+      subtitle: student.classAndSectionLabel,
+      reference: student.customStudentId.isEmpty
+          ? 'Student ID pending'
+          : displayPublicId(student.customStudentId),
+      status:
+          widget.profileStatus ??
+          _StatusPill(
+            label: _studentStatusLabel(student.status),
+            color: _studentStatusColor(student.status),
           ),
-        ),
+      onOpen: widget.onOpen,
+      details: expanded && canExpand ? _feeDetails(pending) : null,
+      actions: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          if (canExpand)
+            Tooltip(
+              message: expanded ? 'Hide fee details' : 'Show fee details',
+              child: TextButton.icon(
+                key: ValueKey('fee-details-${student.customStudentId}'),
+                onPressed: () => setState(() => expanded = !expanded),
+                style: TextButton.styleFrom(
+                  foregroundColor: accountColor,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                iconAlignment: IconAlignment.end,
+                icon: Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                ),
+                label: Text(accountValue),
+              ),
+            )
+          else
+            Text(accountValue, style: TextStyle(color: accountColor)),
+          if (showApplication)
+            TextButton(
+              onPressed: widget.onOpen,
+              child: Text(draft ? 'Continue application' : 'View application'),
+            )
+          else if (feeState == HouseholdFeeState.due)
+            OutlinedButton(
+              key: ValueKey('pay-student-${student.customStudentId}'),
+              onPressed: widget.onPayment,
+              child: const Text('Pay'),
+            ),
+          if (draft)
+            PopupMenuButton<String>(
+              tooltip: 'More child actions',
+              onSelected: (_) => widget.onDelete(),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete student application'),
+                ),
+              ],
+            ),
+        ],
       ),
     );
   }
 }
 
-class _HouseholdGuardianContactCard extends StatelessWidget {
-  const _HouseholdGuardianContactCard({
+class _HouseholdGuardianRow extends StatelessWidget {
+  const _HouseholdGuardianRow({
+    this.profileStatus,
     required this.guardian,
     required this.isPrimary,
     required this.isSettingPrimary,
@@ -4517,6 +5022,7 @@ class _HouseholdGuardianContactCard extends StatelessWidget {
   });
 
   final AdmissionGuardian guardian;
+  final Widget? profileStatus;
   final bool isPrimary;
   final bool isSettingPrimary;
   final VoidCallback onSetPrimary;
@@ -4526,85 +5032,28 @@ class _HouseholdGuardianContactCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: isPrimary ? AppColors.greenSoft : const Color(0xFFF8FAFB),
-        border: Border.all(
-          color: isPrimary
-              ? AppColors.green.withValues(alpha: 0.24)
-              : AppColors.border,
-        ),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
+    final pending = _isSubmittedAdmission(guardian.status);
+    return _HouseholdProfileRow(
+      rowKey: ValueKey('open-guardian-${guardian.customGuardianId}'),
+      name: guardian.displayName,
+      subtitle: isPrimary ? 'Primary guardian' : 'Guardian',
+      reference: guardian.phone.isNotEmpty
+          ? guardian.phone
+          : guardian.email.isNotEmpty
+          ? guardian.email
+          : null,
+      status: pending
+          ? const _StatusPill(label: 'Pending review', color: AppColors.blue)
+          : profileStatus,
+      onOpen: onOpen,
+      actions: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          CircleAvatar(
-            radius: 23,
-            backgroundColor: AppColors.green,
-            child: Text(
-              _initialsForText(guardian.displayName),
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 7,
-                  runSpacing: 5,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      guardian.displayName,
-                      style: const TextStyle(
-                        color: AppColors.text,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    if (isPrimary)
-                      const _MiniBadge(
-                        label: 'Primary contact',
-                        color: AppColors.green,
-                        filled: true,
-                      ),
-                    if (_isSubmittedAdmission(guardian.status))
-                      const _StatusPill(
-                        label: 'Pending review',
-                        color: AppColors.blue,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  '${guardian.phone.isEmpty ? 'No phone yet' : guardian.phone}  ·  ${guardian.email.isEmpty ? 'No email yet' : guardian.email}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppColors.muted),
-                ),
-              ],
-            ),
-          ),
           TextButton(
             onPressed: onOpen,
-            child: Text(
-              _isSubmittedAdmission(guardian.status)
-                  ? 'Review profile'
-                  : 'View profile',
-            ),
+            child: Text(pending ? 'Review profile' : 'View profile'),
           ),
-          if (!isPrimary)
-            TextButton.icon(
-              onPressed: isSettingPrimary ? null : onSetPrimary,
-              icon: const Icon(Icons.star_outline, size: 18),
-              label: Text(isSettingPrimary ? 'Updating…' : 'Make primary'),
-            ),
           PopupMenuButton<String>(
             tooltip: 'More guardian actions',
             onSelected: (value) {
@@ -6697,7 +7146,8 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
       const _AdmissionFormStep('Medical', 'Health conditions and allergies'),
       const _AdmissionFormStep('Vaccinations', 'Vaccination records'),
       const _AdmissionFormStep('School History', 'Previous school details'),
-      const _AdmissionFormStep('Documents', 'Required documents'),
+      if (!widget.api.impersonating)
+        const _AdmissionFormStep('Documents', 'Required documents'),
       if (_hasFinanceSteps) ...const [
         _AdmissionFormStep(
           'Fees & Requirements',
@@ -7703,10 +8153,12 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
           step: 'occupation',
           body: _guardianDraft.occupationPayload(),
         );
-        await widget.api.completeGuardianReview(
-          customSchoolId: widget.customSchoolId,
-          customGuardianId: guardianId,
-        );
+        if (widget.existingGuardian?.status.toUpperCase() != 'APPROVED') {
+          await widget.api.completeGuardianReview(
+            customSchoolId: widget.customSchoolId,
+            customGuardianId: guardianId,
+          );
+        }
     }
   }
 
@@ -8077,6 +8529,8 @@ class _AdmissionSideDrawerState extends State<_AdmissionSideDrawer> {
         api: widget.api,
         customSchoolId: widget.customSchoolId,
         draft: _guardianDraft,
+        showInvitationNote:
+            widget.existingGuardian?.status.toUpperCase() != 'APPROVED',
         errors: _fieldErrors,
       ),
       'Guardian contact' => _GuardianContactForm(
@@ -9320,12 +9774,14 @@ class _GuardianBasicInfoForm extends StatefulWidget {
     required this.api,
     required this.customSchoolId,
     required this.draft,
+    this.showInvitationNote = true,
     this.errors = const {},
   });
 
   final AdmissionsApiClient api;
   final String customSchoolId;
   final _GuardianAdmissionDraft draft;
+  final bool showInvitationNote;
   final Map<String, String> errors;
 
   @override
@@ -9363,19 +9819,16 @@ class _GuardianBasicInfoFormState extends State<_GuardianBasicInfoForm> {
     final draft = widget.draft;
     return Column(
       children: [
-        _DrawerFormSection(
-          title: 'Parent portal invitation',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'After this guardian record is completed, SMA sends a restricted SMS invitation. The guardian—not the school—will verify the details and choose whether to reuse a proven guardian account or create separate access.',
-                style: TextStyle(color: AppColors.muted, height: 1.4),
-              ),
-            ],
+        if (widget.showInvitationNote) ...[
+          const _DrawerFormSection(
+            title: 'Parent portal invitation',
+            child: Text(
+              'After this guardian record is completed, SMA sends a restricted SMS invitation. The guardian—not the school—will verify the details and choose whether to reuse a proven guardian account or create separate access.',
+              style: TextStyle(color: AppColors.muted, height: 1.4),
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         _DrawerFormSection(
           title: 'Personal Information',
           child: _ResponsiveFormGrid(
@@ -9581,6 +10034,7 @@ class _GuardianContactFormState extends State<_GuardianContactForm> {
               ) ...[
                 _PhoneNetworkRow(
                   controller: draft.phoneNumbers[index].number,
+                  readOnly: index == 0 && widget.api.impersonating,
                   network: draft.phoneNumbers[index].network,
                   index: index,
                   networks: _networks,
@@ -9713,7 +10167,7 @@ class _GuardianAddressFormState extends State<_GuardianAddressForm> {
   }
 
   Future<List<AdmissionGuardian>> _load() async {
-    if (widget.householdId == null) return [];
+    if (widget.householdId == null || widget.api.impersonating) return [];
     final members = await widget.api.getGuardians(
       customSchoolId: widget.school,
       householdId: widget.householdId,
@@ -11549,6 +12003,7 @@ class _FormGroupLabel extends StatelessWidget {
 
 class _PhoneNetworkRow extends StatelessWidget {
   const _PhoneNetworkRow({
+    this.readOnly = false,
     required this.controller,
     required this.network,
     required this.networks,
@@ -11559,6 +12014,7 @@ class _PhoneNetworkRow extends StatelessWidget {
     this.errorText,
   });
 
+  final bool readOnly;
   final TextEditingController controller;
   final String network;
   final List<String> networks;
@@ -11575,6 +12031,7 @@ class _PhoneNetworkRow extends StatelessWidget {
     final phone = _Field(
       label: phoneLabel,
       hint: '+233 24 000 0000',
+      readOnly: readOnly,
       controller: controller,
       keyboardType: TextInputType.phone,
       errorText: errorText,
@@ -12983,6 +13440,7 @@ class _ResponsiveFormGrid extends StatelessWidget {
 
 class _Field extends StatelessWidget {
   const _Field({
+    this.readOnly = false,
     required this.label,
     required this.hint,
     this.maxLines = 1,
@@ -12991,6 +13449,7 @@ class _Field extends StatelessWidget {
     this.errorText,
   });
 
+  final bool readOnly;
   final String label;
   final String hint;
   final int maxLines;
@@ -13001,6 +13460,7 @@ class _Field extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TextField(
+      readOnly: readOnly,
       controller: controller,
       maxLines: maxLines,
       keyboardType: keyboardType,
@@ -13234,9 +13694,11 @@ class _AdmissionsLoadingCard extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2.4),
             ),
             SizedBox(width: 14),
-            Text(
-              'Loading admissions data...',
-              style: TextStyle(color: AppColors.muted),
+            Flexible(
+              child: Text(
+                'Loading admissions data...',
+                style: TextStyle(color: AppColors.muted),
+              ),
             ),
           ],
         ),
@@ -15269,9 +15731,11 @@ class _HouseholdDashboardData {
 
   double get totalOutstanding => householdOutstandingTotal(feeAccounts.values);
 
-  int get unassessedStudents => feeAccounts.values
-      .where((account) => !householdHasAssessedFees(account))
-      .length;
+  int get unassessedStudents => students.where((student) {
+    final account = feeAccounts[student.customStudentId];
+    return account != null && showInHousehold(student.status, account) &&
+        !householdHasAssessedFees(account);
+  }).length;
 
   int get pendingAdmissionFees => students.where((student) {
     final account = feeAccounts[student.customStudentId];
@@ -15450,8 +15914,9 @@ _HouseholdRecord _householdFromDirectory(GuardianDirectoryHousehold household) {
 Widget _directoryDestination(
   _HouseholdRecord household,
   String school,
-  AdmissionsApiClient api,
-) {
+  AdmissionsApiClient api, {
+  String? viewerRole,
+}) {
   if (household.householdId == null && household.directoryHousehold != null) {
     final entry = household.directoryHousehold!.primary;
     return _GuardianDetailScreen(
@@ -15469,6 +15934,7 @@ Widget _directoryDestination(
     );
   }
   return _HouseholdDashboardScreen(
+    viewerRole: viewerRole,
     household: household,
     customSchoolId: school,
     api: api,

@@ -3,6 +3,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../common/impersonation_bar.dart';
+
 import '../../common/active_view_refresh.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
@@ -314,6 +316,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   }
 
   Future<bool> _loadPayrollAccess() async {
+    if (SchoolAdminImpersonationScope.active(context)) return false;
     if (_schoolId.isEmpty || widget.accessToken?.isNotEmpty != true) {
       return false;
     }
@@ -404,6 +407,7 @@ class _AdministratorDashboardState extends State<AdministratorDashboard> {
   }
 
   Future<FeeWorkflowSummary?> _loadFeeWorkflowSummary() async {
+    if (SchoolAdminImpersonationScope.active(context)) return null;
     if (_schoolId.isEmpty || !_canSeeFinancialNotices(_activeRole)) return null;
     try {
       final api = FeeApiClient(
@@ -1081,11 +1085,13 @@ class _DashboardBody extends StatelessWidget {
   }
 
   Widget _content(BuildContext context) {
+    final delegated = SchoolAdminImpersonationScope.active(context);
     if (selectedPage == _SchoolAdminPage.admissions) {
       return AdmissionsScreen(
         customSchoolId: schoolId,
-        canImport: const {'ADMINISTRATOR', 'ADMIN', 'HEAD_TEACHER', 'HEADMASTER'}
-            .contains(role?.trim().toUpperCase()),
+        canImport: !delegated &&
+            const {'ADMINISTRATOR', 'ADMIN', 'HEAD_TEACHER', 'HEADMASTER'}
+                .contains(role?.trim().toUpperCase()),
         accessToken: accessToken,
         onRefreshAccessToken: onRefreshAccessToken,
         openStartAdmissionOnLoad: openStartAdmissionOnNextAdmissions,
@@ -1163,6 +1169,7 @@ class _DashboardBody extends StatelessWidget {
 
     if (selectedPage == _SchoolAdminPage.households) {
       return HouseholdsGuardiansScreen(
+        viewerRole: role,
         customSchoolId: schoolId,
         accessToken: accessToken,
         onRefreshAccessToken: onRefreshAccessToken,
@@ -1188,7 +1195,7 @@ class _DashboardBody extends StatelessWidget {
           onRefreshAccessToken: onRefreshAccessToken,
         ),
         onOpenHousehold: () => onSelectPage(_SchoolAdminPage.households),
-        onCollectPayment: canCollectFeesForRole(role)
+        onCollectPayment: !delegated && canCollectFeesForRole(role)
             ? onCollectStudentPayment
             : null,
         onApprovalChanged: onFeeWorkflowChanged,
@@ -1207,7 +1214,7 @@ class _DashboardBody extends StatelessWidget {
           onRefreshAccessToken: onRefreshAccessToken,
         ),
         onOpenCalendar: () => onSelectPage(_SchoolAdminPage.calendar),
-        canAcknowledge: _canAcknowledgeAttendance(role),
+        canAcknowledge: !delegated && _canAcknowledgeAttendance(role),
       );
     }
 
@@ -1604,7 +1611,7 @@ class _DashboardBody extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (data.termClosed && _canManageTermClosure(role)) ...[
+                if (!SchoolAdminImpersonationScope.active(context) && data.termClosed && _canManageTermClosure(role)) ...[
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(16),
@@ -1639,6 +1646,7 @@ class _DashboardBody extends StatelessWidget {
                         role: role,
                         inbox: snapshot.data,
                         onFindStudent: onFindStudent,
+                        onOpenClasses: () => onSelectPage(_SchoolAdminPage.classes),
                         onRecordPayment: onRecordPayment,
                         onRecordExpense: onRecordExpense,
                         onOpenApprovals: () =>
@@ -3132,6 +3140,7 @@ class _QuickActionsCard extends StatelessWidget {
     required this.role,
     required this.inbox,
     required this.onFindStudent,
+    required this.onOpenClasses,
     required this.onRecordExpense,
     required this.onOpenApprovals,
     required this.onOpenFees,
@@ -3144,6 +3153,7 @@ class _QuickActionsCard extends StatelessWidget {
   final String? role;
   final ApprovalInbox? inbox;
   final VoidCallback onFindStudent;
+  final VoidCallback onOpenClasses;
   final VoidCallback onRecordExpense;
   final VoidCallback onOpenApprovals;
   final VoidCallback onOpenFees;
@@ -3156,7 +3166,8 @@ class _QuickActionsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final normalizedRole = role?.trim().toUpperCase() ?? '';
     final financialRole = _canSeeFinancialNotices(normalizedRole);
-    final managesSchool = const {
+    final delegated = SchoolAdminImpersonationScope.active(context);
+    final managesSchool = !delegated && const {
       'ADMINISTRATOR',
       'ADMIN',
       'HEAD_TEACHER',
@@ -3170,7 +3181,15 @@ class _QuickActionsCard extends StatelessWidget {
         color: AppColors.green,
         onTap: onFindStudent,
       ),
-      if (financialRole)
+      if (delegated)
+        _DashboardQuickAction(
+          icon: Icons.account_tree_outlined,
+          label: 'Classes & Sections',
+          description: 'Set up classes and sections',
+          color: AppColors.blue,
+          onTap: onOpenClasses,
+        ),
+      if (financialRole && !delegated)
         _DashboardQuickAction(
           icon: Icons.payments_rounded,
           label: 'Record payment',
@@ -3178,7 +3197,7 @@ class _QuickActionsCard extends StatelessWidget {
           color: AppColors.blue,
           onTap: onRecordPayment,
         ),
-      if (financialRole)
+      if (financialRole && !delegated)
         _DashboardQuickAction(
           icon: Icons.receipt_long_rounded,
           label: 'Record expense',
@@ -3593,7 +3612,8 @@ class _SchoolCalendarPageState extends State<_SchoolCalendarPage> {
   bool _eventActionBusy = false;
   bool _openingAddEventRequest = false;
 
-  bool get _canManage => _canManageCalendar(widget.role);
+  bool get _canManage =>
+      !SchoolAdminImpersonationScope.active(context) && _canManageCalendar(widget.role);
 
   @override
   void initState() {
@@ -7060,15 +7080,16 @@ class _Sidebar extends StatelessWidget {
                 onSelectPage: onSelectPage,
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: _SidebarButton(
-                icon: Icons.logout_rounded,
-                label: 'Log out',
-                collapsed: collapsed,
-                onTap: onLogout,
+            if (!SchoolAdminImpersonationScope.active(context))
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: _SidebarButton(
+                  icon: Icons.logout_rounded,
+                  label: 'Log out',
+                  collapsed: collapsed,
+                  onTap: onLogout,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -7208,6 +7229,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
     final role = widget.role;
     final isBursar = _isBursar;
     final isTeacher = _isTeachingRole(role);
+    final delegated = SchoolAdminImpersonationScope.active(context);
     final selectedSection = _sectionForPage(widget.selectedPage);
 
     return ListView(
@@ -7232,11 +7254,12 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
           label: 'School Calendar',
           page: _SchoolAdminPage.calendar,
         ),
-        _navButton(
-          icon: Icons.event_note_outlined,
-          label: 'My Leave',
-          page: _SchoolAdminPage.myLeave,
-        ),
+        if (!delegated)
+          _navButton(
+            icon: Icons.event_note_outlined,
+            label: 'My Leave',
+            page: _SchoolAdminPage.myLeave,
+          ),
         if (!isBursar && !isTeacher || _canManageLeave(role))
           _SidebarSection(
             key: const ValueKey('sidebar-section-people'),
@@ -7352,7 +7375,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                   page: _SchoolAdminPage.finalReports,
                 ),
               ],
-              if (!_standaloneTermClosure)
+              if (!delegated && !_standaloneTermClosure)
                 _navButton(
                   icon: Icons.event_available_outlined,
                   label: isTeacher ? 'Term Review' : 'Term Closure',
@@ -7415,7 +7438,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
                 label: 'Finance term closure',
                 page: _SchoolAdminPage.termReview,
               ),
-            if (const {
+            if (!delegated && const {
               'ADMIN',
               'ADMINISTRATOR',
               'SUPER_ADMIN',
@@ -7430,7 +7453,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
               ),
           ],
         ),
-        if (_standaloneTermClosure)
+        if (!delegated && _standaloneTermClosure)
           _navButton(
             icon: Icons.event_available_outlined,
             label: 'Term Closure',
@@ -7472,7 +7495,7 @@ class _SidebarNavigationState extends State<_SidebarNavigation> {
               ),
           ],
         ),
-        if (!isBursar && !isTeacher)
+        if (!delegated && !isBursar && !isTeacher)
           _navButton(
             icon: Icons.admin_panel_settings_rounded,
             label: 'Settings',

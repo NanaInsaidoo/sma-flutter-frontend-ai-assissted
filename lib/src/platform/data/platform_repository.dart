@@ -1,6 +1,11 @@
 import '../domain/platform_models.dart';
 
 abstract interface class PlatformRepository {
+  Future<List<SchoolAdminCandidate>> getEligibleSchoolAdmins(String schoolId);
+  Future<SchoolAdminSession> startAdminSession(String schoolId, int adminId);
+  Future<bool> isAdminSessionActive(SchoolAdminSession session);
+  Future<void> endAdminSession(String sessionId);
+
   /// Future backend route: GET /api/v1/account-managers/me/dashboard
   Future<AccountManagerSnapshot> getAccountManagerDashboard();
 

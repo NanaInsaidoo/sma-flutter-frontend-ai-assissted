@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/admissions/data/admissions_api_client.dart';
 import 'package:school_management_app/src/assessments/presentation/assessment_workflow_screen.dart';
+import 'package:school_management_app/src/common/impersonation_bar.dart';
 import 'package:school_management_app/src/dashboard/data/dashboard_repository.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_dashboard_summary.dart';
 import 'package:school_management_app/src/dashboard/data/teacher_workspace_api_client.dart';
@@ -318,6 +319,43 @@ void main() {
     );
     expect(find.textContaining('0 approvals'), findsWidgets);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('impersonation hides sensitive shortcuts and keeps class setup', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: SchoolAdminImpersonationScope(
+          child: AdministratorDashboard(
+            repository: _EmptyDashboardRepository(),
+            schoolId: 'SCH-001',
+            schoolName: 'Test School',
+            userDisplayName: 'Eric',
+            role: 'ADMINISTRATOR',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Find student'), findsOneWidget);
+    expect(find.text('Classes & Sections'), findsWidgets);
+    expect(find.text('Record payment'), findsNothing);
+    expect(find.text('Record expense'), findsNothing);
+    expect(find.text('Set up fees'), findsNothing);
+    expect(find.text('My Leave'), findsNothing);
+    expect(find.text('Settings'), findsNothing);
+    expect(find.text('Term Closure'), findsNothing);
+    expect(find.text('Log out'), findsNothing);
+    await tester.tap(find.text('More actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add staff'), findsNothing);
+    expect(find.text('Start admission'), findsNothing);
   });
 
   testWidgets('renders honest empty states when dashboard lists are empty', (

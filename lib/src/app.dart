@@ -17,7 +17,7 @@ import 'platform/data/live_platform_repository.dart';
 import 'platform/data/platform_repository.dart';
 import 'platform/domain/platform_models.dart';
 import 'platform/presentation/platform_admin_shell.dart';
-import 'platform/presentation/school_administrator_preview_screen.dart';
+import 'platform/presentation/school_admin_impersonation_screen.dart';
 import 'theme/app_theme.dart';
 import 'readiness/data/school_readiness_repository.dart';
 
@@ -186,20 +186,45 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
         ),
         GoRoute(
           path: '/school-admin',
-          builder: (context, state) => _selectable(
-            _session != null && _isPlatformRole(_session!)
-                ? SchoolAdministratorPreviewScreen(
-                    repository: _currentPlatformRepository,
-                    onExit: () => _router.go(_routeForSession(_session)),
-                    schoolBuilder: (school) => _schoolStaffDashboard(
-                      initialPage: state.uri.queryParameters['page'],
-                      previewSchool: school,
+          builder: (context, state) {
+            final manager = _session;
+            final initialPage = state.uri.queryParameters['page'];
+            if (manager == null || !_isPlatformRole(manager)) {
+              return _selectable(
+                _schoolStaffDashboard(initialPage: initialPage),
+              );
+            }
+            final school = switch (state.extra) {
+              {'code': String code, 'name': String name} => (
+                code: code,
+                name: name,
+              ),
+              _ => null,
+            };
+            return _selectable(
+              SchoolAdminImpersonationScreen(
+                key: ValueKey((manager.userId, manager.role, school?.code)),
+                repository: _currentPlatformRepository,
+                managerName: manager.displayName,
+                initialSchool: school,
+                onExit: () {
+                  final base = _routeForSession(_session);
+                  _router.go(
+                    school == null
+                        ? base
+                        : '$base/schools/${Uri.encodeComponent(school.code)}',
+                  );
+                },
+                schoolBuilder: (session, checkAccess, endSession) =>
+                    _schoolStaffDashboard(
+                      initialPage: initialPage,
+                      delegation: session,
+                      checkAccess: checkAccess,
+                      endSession: endSession,
                     ),
-                  )
-                : _schoolStaffDashboard(
-                    initialPage: state.uri.queryParameters['page'],
-                  ),
-          ),
+              ),
+            );
+          },
         ),
         GoRoute(
           path: '/guardian',
@@ -420,37 +445,48 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
           : Uri.decodeComponent(managerName),
       onNavigatePath: _router.go,
       onLogout: _logout,
-      onOpenSchoolAdministrator: () {
-        _router.go('/school-admin');
-      },
+      onOpenSchoolAdministrator: ([school]) => _router.go(
+        '/school-admin',
+        extra: school == null
+            ? null
+            : {'code': school.code, 'name': school.name},
+      ),
     );
   }
 
   Widget _schoolStaffDashboard({
     String? initialPage,
-    ManagedSchool? previewSchool,
+    SchoolAdminSession? delegation,
+    Future<String?> Function()? checkAccess,
+    VoidCallback? endSession,
   }) {
     final session = _session;
+    final token = delegation?.accessToken ?? session?.accessToken;
+    final name = delegation?.adminName ?? session?.displayName;
+    final school = delegation?.schoolName ?? session?.schoolName;
+    final refresh = delegation == null ? _refreshAccessToken : checkAccess;
     return AdministratorDashboard(
-      key: previewSchool == null ? null : ValueKey(previewSchool.code),
+      key: delegation == null ? null : ValueKey(delegation.id),
       repository: ApiDashboardRepository(
-        accessToken: session?.accessToken,
-        administratorName: session?.displayName ?? '',
-        schoolName: previewSchool?.name ?? session?.schoolName,
-        onRefreshAccessToken: _refreshAccessToken,
+        accessToken: token,
+        administratorName: name ?? '',
+        schoolName: school,
+        onRefreshAccessToken: refresh,
       ),
-      schoolId: previewSchool?.code ?? session?.customSchoolId,
-      schoolName: previewSchool?.name ?? session?.schoolName,
-      userDisplayName: session?.displayName,
-      role: session?.role,
-      roles: session?.effectiveRoles ?? const [],
-      userId: session?.userId,
-      accessToken: session?.accessToken,
-      onRefreshAccessToken: _refreshAccessToken,
-      onLogout: _logout,
+      schoolId: delegation?.schoolId ?? session?.customSchoolId,
+      schoolName: school,
+      userDisplayName: name,
+      role: delegation?.role ?? session?.role,
+      roles: delegation == null
+          ? session?.effectiveRoles ?? const []
+          : [delegation.role],
+      userId: delegation?.adminId ?? session?.userId,
+      accessToken: token,
+      onRefreshAccessToken: refresh,
+      onLogout: delegation == null ? _logout : endSession,
       readinessRepository: ApiSchoolReadinessRepository(
-        accessToken: session?.accessToken,
-        onRefreshAccessToken: _refreshAccessToken,
+        accessToken: token,
+        onRefreshAccessToken: refresh,
       ),
       initialPage: initialPage,
     );

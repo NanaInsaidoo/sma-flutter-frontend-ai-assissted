@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../attendance/domain/attendance_models.dart';
+import '../../common/impersonation_bar.dart';
 import '../../theme/app_theme.dart';
 import '../data/classes_api_client.dart';
 import '../domain/class_models.dart';
@@ -593,6 +594,7 @@ class _ClassSubjectConfigurationScreenState
         ),
       );
     }
+    final delegated = SchoolAdminImpersonationScope.active(context);
     final selectedGrade = _selectedGrade;
     final selectedStreamId = _selectedStreamId;
     if (selectedGrade != null && selectedStreamId != null) {
@@ -625,7 +627,9 @@ class _ClassSubjectConfigurationScreenState
           repository: _repository,
           onClassTeachersChanged: () => _load(showLoading: false),
           onRenameSection: () => _renameSection(selectedGrade, selectedStream),
-          onDeleteSection: () => _deleteSection(selectedGrade, selectedStream),
+          onDeleteSection: delegated
+              ? null
+              : () => _deleteSection(selectedGrade, selectedStream),
           onBack: () => setState(() => _selectedStreamId = null),
         );
       }
@@ -635,7 +639,7 @@ class _ClassSubjectConfigurationScreenState
         grade: selectedGrade,
         onBack:
             widget.onBack ?? () => setState(() => _selectedGradeLevelId = null),
-        onActiveChanged: _updatingStatus
+        onActiveChanged: delegated || _updatingStatus
             ? null
             : (value) => _toggle(selectedGrade, value),
         onAddSection: selectedGrade.active && !_updatingStatus
@@ -645,7 +649,7 @@ class _ClassSubjectConfigurationScreenState
             setState(() => _selectedStreamId = stream.id),
         onRenameSection: (stream) => _renameSection(selectedGrade, stream),
         onDeleteSection: (stream) => _deleteSection(selectedGrade, stream),
-        onEdit: selectedGrade.custom
+        onEdit: !delegated && selectedGrade.custom
             ? () => _editCustomClass(selectedGrade)
             : null,
       );
@@ -1230,8 +1234,8 @@ class _WorkspaceSectionRow extends StatelessWidget {
                         onDelete();
                     }
                   },
-                  itemBuilder: (context) => const [
-                    PopupMenuItem(
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
                       value: _SectionAction.rename,
                       child: Row(
                         children: [
@@ -1241,24 +1245,28 @@ class _WorkspaceSectionRow extends StatelessWidget {
                         ],
                       ),
                     ),
-                    PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: _SectionAction.delete,
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.delete_outline_rounded,
-                            size: 18,
-                            color: AppColors.red,
-                          ),
-                          SizedBox(width: 10),
-                          Text(
-                            'Delete section',
-                            style: TextStyle(color: AppColors.red),
-                          ),
-                        ],
+                    if (!SchoolAdminImpersonationScope.active(
+                      context,
+                    )) ...const [
+                      PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: _SectionAction.delete,
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: AppColors.red,
+                            ),
+                            SizedBox(width: 10),
+                            Text(
+                              'Delete section',
+                              style: TextStyle(color: AppColors.red),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                   icon: const Icon(
                     Icons.more_horiz_rounded,

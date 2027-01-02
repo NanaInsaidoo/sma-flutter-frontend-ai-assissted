@@ -32,7 +32,7 @@ void main() {
             resumeOnboarding: false,
             schoolCode: null,
             onNavigatePath: (_) {},
-            onOpenSchoolAdministrator: () {},
+            onOpenSchoolAdministrator: ([school]) {},
             onLogout: () => signedOut = true,
           ),
         ),

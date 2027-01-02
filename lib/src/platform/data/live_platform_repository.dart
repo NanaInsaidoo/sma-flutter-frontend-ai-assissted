@@ -49,6 +49,82 @@ class LivePlatformRepository implements PlatformRepository {
   bool get _usesManagedSchoolEndpoint => role == PlatformRole.accountManager;
 
   @override
+  Future<List<SchoolAdminCandidate>> getEligibleSchoolAdmins(
+    String schoolId,
+  ) async {
+    _requireApi();
+    final school = Uri.encodeComponent(schoolId);
+    final response = await _get(
+      '/api/account-managers/schools/$school/administrators',
+    );
+    return [
+      for (final row in response as List)
+        (
+          id: row['id'] as int,
+          name: row['name'] as String,
+          username: row['username'] as String,
+        ),
+    ];
+  }
+
+  @override
+  Future<SchoolAdminSession> startAdminSession(
+    String schoolId,
+    int adminId,
+  ) async {
+    _requireApi();
+    final school = Uri.encodeComponent(schoolId);
+    final data = _asMap(
+      await _post('/api/account-managers/schools/$school/admin-sessions', {
+        'administratorId': adminId,
+      }),
+    );
+    final token = data['accessToken'] as String;
+    final duration = Duration(seconds: data['remainingSeconds'] as int);
+    if (data['customSchoolId'] != schoolId ||
+        data['userId'] != adminId ||
+        !const {'ADMINISTRATOR', 'ADMIN'}.contains(data['role']) ||
+        token.isEmpty ||
+        token == accessToken ||
+        duration.inSeconds <= 0) {
+      throw const FormatException('Invalid school admin session.');
+    }
+    return SchoolAdminSession(
+      id: data['id'] as String,
+      accessToken: token,
+      duration: duration,
+      schoolId: schoolId,
+      schoolName: data['schoolName'] as String,
+      adminId: adminId,
+      adminName: "${data['firstName']} ${data['lastName']}".trim(),
+      role: data['role'] as String,
+    );
+  }
+
+  @override
+  Future<bool> isAdminSessionActive(SchoolAdminSession session) async {
+    // Never retry school requests with the manager's broader platform token.
+    final response = await _client
+        .get(
+          Uri.parse(
+            '${PlatformApiClient.baseUrl}/api/account-managers/admin-sessions/current',
+          ),
+          headers: {'Authorization': 'Bearer ${session.accessToken}'},
+        )
+        .timeout(const Duration(seconds: 10));
+    return response.statusCode == 204;
+  }
+
+  @override
+  Future<void> endAdminSession(String sessionId) async {
+    _requireApi();
+    await _post(
+      '/api/account-managers/admin-sessions/${Uri.encodeComponent(sessionId)}/end',
+      {},
+    );
+  }
+
+  @override
   Future<AccountManagerSnapshot> getAccountManagerDashboard() async {
     _requireApi();
 
@@ -198,8 +274,28 @@ class LivePlatformRepository implements PlatformRepository {
     _requireApi();
 
     if (_usesManagedSchoolEndpoint) {
-      final managedPage = await _getManagedSchoolsPage(page: page, size: size);
-      final filteredSchools = managedPage.schools
+      final hasClientFilters =
+          (searchTerm?.trim().isNotEmpty ?? false) ||
+          _apiRegion(region) != null ||
+          (district?.trim().isNotEmpty ?? false) &&
+              district?.trim() != 'All Districts' ||
+          _apiSchoolStatus(status) != null ||
+          (accountManagerId?.trim().isNotEmpty ?? false) &&
+              accountManagerId?.trim() != 'All AMs';
+      if (!hasClientFilters) {
+        return _getManagedSchoolsPage(page: page, size: size);
+      }
+
+      // The assigned-schools API pages before filtering. Include later assignments
+      // when searching or restricting the picker to approved schools.
+      final first = await _getManagedSchoolsPage(page: 0, size: 100);
+      final assigned = [...first.schools];
+      for (var index = 1; index < first.totalPages; index++) {
+        assigned.addAll(
+          (await _getManagedSchoolsPage(page: index, size: 100)).schools,
+        );
+      }
+      final filteredSchools = assigned
           .where(
             (school) => _matchesApiFallbackFilters(
               school,
@@ -211,22 +307,12 @@ class LivePlatformRepository implements PlatformRepository {
             ),
           )
           .toList();
-      final hasClientFilters =
-          (searchTerm?.trim().isNotEmpty ?? false) ||
-          _apiRegion(region) != null ||
-          (district?.trim().isNotEmpty ?? false) &&
-              district?.trim() != 'All Districts' ||
-          _apiSchoolStatus(status) != null ||
-          (accountManagerId?.trim().isNotEmpty ?? false) &&
-              accountManagerId?.trim() != 'All AMs';
       return ManagedSchoolPage(
-        schools: filteredSchools,
-        totalElements: hasClientFilters
-            ? filteredSchools.length
-            : managedPage.totalElements,
-        totalPages: hasClientFilters ? 1 : managedPage.totalPages,
-        currentPage: hasClientFilters ? 0 : managedPage.currentPage,
-        pageSize: managedPage.pageSize,
+        schools: filteredSchools.skip(page * size).take(size).toList(),
+        totalElements: filteredSchools.length,
+        totalPages: (filteredSchools.length / size).ceil(),
+        currentPage: page,
+        pageSize: size,
       );
     }
 

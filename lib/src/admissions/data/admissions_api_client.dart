@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../../config/api_config.dart';
+import '../../guardian/data/guardian_portal_api_client.dart';
 import '../domain/guardian_directory.dart';
 import '../domain/admission_finances.dart';
 import '../domain/admission_approvers.dart';
@@ -28,7 +29,46 @@ class AdmissionsApiClient {
     required this.accessToken,
     this.onRefreshAccessToken,
     http.Client? client,
-  }) : _client = client ?? http.Client();
+  }) : _client = client ?? http.Client(), _parentSession = null;
+
+  AdmissionsApiClient._forParent(AdmissionsApiClient staff, String school, String id)
+      : _client = staff._client,
+        accessToken = staff.accessToken,
+        onRefreshAccessToken = staff.onRefreshAccessToken,
+        _parentSession = (school: school, id: id);
+
+  final ({String school, String id})? _parentSession;
+  bool get impersonating => _parentSession != null;
+
+  AdmissionsApiClient parentEditor(String school, String id) =>
+      AdmissionsApiClient._forParent(this, school, id);
+
+  GuardianPortalApiClient parentView(void Function() onUnavailable) {
+    final session = _parentSession!;
+    return GuardianPortalApiClient(
+      accessToken: accessToken,
+      onRefreshAccessToken: onRefreshAccessToken,
+      client: _client,
+      parentSessionId: session.id,
+      onSessionUnavailable: onUnavailable,
+    )..schoolId = session.school;
+  }
+
+  String _parentBase(String school) {
+    if (_parentSession?.school != school) {
+      throw const AdmissionsApiException('This session belongs to another school.');
+    }
+    return '${_register(school)}/parent-sessions/${Uri.encodeComponent(_parentSession!.id)}';
+  }
+
+  String _recordChanges(String school, String student) {
+    final base = impersonating ? _parentBase(school) : '/api/schools/$school';
+    return '$base/students/${Uri.encodeComponent(student)}/record-changes';
+  }
+
+  String _guardianForm(String school, String guardian) => impersonating
+      ? '${_parentBase(school)}/guardian-form'
+      : '/api/v1/guardians/schools/$school/guardians/$guardian';
 
   static const String baseUrl = ApiConfig.baseUrl;
   static const studentDocumentMimeTypes = {
@@ -88,7 +128,9 @@ class AdmissionsApiClient {
   }) async {
     final response = await _send(
       'GET',
-      '/api/v1/schools/$customSchoolId/households/$householdId/addresses',
+      impersonating
+          ? '${_parentBase(customSchoolId)}/household/addresses'
+          : '/api/v1/schools/$customSchoolId/households/$householdId/addresses',
     );
     return _extractList(
       _decode(response),
@@ -167,7 +209,7 @@ class AdmissionsApiClient {
   }) async {
     final response = await _send(
       'GET',
-      '/api/v1/guardians/schools/$customSchoolId/guardians/$customGuardianId',
+      _guardianForm(customSchoolId, customGuardianId),
     );
     return AdmissionGuardian.fromJson(_decodeMap(response));
   }
@@ -264,7 +306,7 @@ class AdmissionsApiClient {
   ) async => _decodeMap(
     await _send(
       'GET',
-      '/api/schools/$school/students/$student/record-changes/context',
+      '${_recordChanges(school, student)}/context',
     ),
   );
 
@@ -275,7 +317,7 @@ class AdmissionsApiClient {
   ) async => _decodeMap(
     await _send(
       'POST',
-      '/api/schools/$school/students/$student/record-changes/preview',
+      '${_recordChanges(school, student)}/preview',
       body: body,
     ),
   );
@@ -287,7 +329,7 @@ class AdmissionsApiClient {
   ) async => _decodeMap(
     await _send(
       'POST',
-      '/api/schools/$school/students/$student/record-changes',
+      _recordChanges(school, student),
       body: body,
     ),
   );
@@ -693,7 +735,7 @@ class AdmissionsApiClient {
     };
     final response = await _send(
       'PUT',
-      '/api/v1/guardians/schools/$customSchoolId/guardians/$customGuardianId/$endpointStep',
+      '${_guardianForm(customSchoolId, customGuardianId)}/$endpointStep',
       body: body,
     );
     return AdmissionSavedPerson.fromJson(_decodeMap(response));
@@ -1005,6 +1047,10 @@ class AdmissionsApiClient {
       throw const AdmissionsApiException('Please sign in again to continue.');
     }
 
+    if (impersonating && method != 'GET' && !path.startsWith('${_parentBase(_parentSession!.school)}/')) {
+      throw const AdmissionsApiException('This action is unavailable in a parent session.');
+    }
+
     Future<http.Response> send() {
       if (multipart != null) {
         final request = multipart();
@@ -1038,7 +1084,7 @@ class AdmissionsApiClient {
       }
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        if (method != 'GET') {
+        if (method != 'GET' && !path.contains('/parent-sessions')) {
           final school = RegExp(
             r'/api/(?:students|admissions)/schools/([^/]+)',
           ).firstMatch(path)?.group(1);
@@ -1046,7 +1092,7 @@ class AdmissionsApiClient {
         }
         return response;
       }
-      throw AdmissionsApiException(_messageFromResponse(response));
+      throw AdmissionsApiException(_messageFromResponse(response), statusCode: response.statusCode);
     } on TimeoutException {
       throw const AdmissionsApiException(
         'The admissions information took too long to load. Please try again.',
@@ -1169,8 +1215,9 @@ class AdmissionsApiClient {
 }
 
 class AdmissionsApiException implements Exception {
-  const AdmissionsApiException(this.message);
+  const AdmissionsApiException(this.message, {this.statusCode});
   final String message;
+  final int? statusCode;
 
   @override
   String toString() => message;
@@ -1233,6 +1280,7 @@ class AdmissionTermContext {
     required this.startDate,
     required this.endDate,
     this.closed = false,
+    this.active = false,
     this.teachingStartDate,
     this.teachingEndDate,
   });
@@ -1245,6 +1293,7 @@ class AdmissionTermContext {
       academicYear: _text(academicYear?['name']),
       term: _text(termType?['name']),
       closed: json['isClosed'] == true || json['lifecycleStatus'] == 'CLOSED',
+      active: json['lifecycleStatus'] == 'ACTIVE' || json['lifecycleStatus'] == 'VACATION',
       // Admissions can operate during vacation before teaching begins.
       startDate: _dateText(json['operationalStartDate'] ?? json['startDate']),
       endDate: _dateText(json['closingDate'] ?? json['endDate']),
@@ -1265,6 +1314,7 @@ class AdmissionTermContext {
   final String startDate;
   final String endDate;
   final bool closed;
+  final bool active;
   final String? teachingStartDate;
   final String? teachingEndDate;
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../data/classes_api_client.dart';
 import '../domain/class_models.dart';
 import '../../attendance/domain/attendance_models.dart';
+import '../../common/impersonation_bar.dart';
 import '../../theme/app_theme.dart';
 import 'class_subject_configuration_screen.dart';
 
@@ -362,9 +363,14 @@ class _Header extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Open a class to change its status or manage its sections.',
-                    style: TextStyle(color: AppColors.muted, fontSize: 13),
+                  Text(
+                    SchoolAdminImpersonationScope.active(context)
+                        ? 'Open a class to view, add or rename sections.'
+                        : 'Open a class to change its status or manage its sections.',
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 13,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   Wrap(

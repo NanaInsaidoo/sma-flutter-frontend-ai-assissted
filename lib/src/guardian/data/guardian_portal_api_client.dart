@@ -10,11 +10,16 @@ class GuardianPortalApiClient {
   GuardianPortalApiClient({
     required this.accessToken,
     this.onRefreshAccessToken,
+    this.parentSessionId,
+    this.onSessionUnavailable,
     http.Client? client,
   }) : _client = client ?? http.Client();
 
   String? accessToken;
   String? schoolId;
+  final String? parentSessionId;
+  final void Function()? onSessionUnavailable;
+  bool get impersonating => parentSessionId != null;
   final Future<String?> Function()? onRefreshAccessToken;
   final http.Client _client;
 
@@ -24,6 +29,18 @@ class GuardianPortalApiClient {
         method: input == null ? 'GET' : 'PUT',
         body: input,
       )));
+
+  // A cached tab still needs a fresh session check and an audit event.
+  Future<bool> openCachedTab(String page, {String? studentId}) async {
+    if (!impersonating) return true;
+    final query = studentId == null ? '' : '?studentId=${Uri.encodeQueryComponent(studentId)}';
+    try {
+      await _send('/api/v1/guardian-portal/views/$page$query', method: 'POST');
+      return true;
+    } on GuardianPortalException {
+      return false;
+    }
+  }
 
   Future<GuardianPortalSnapshot> dashboard() async =>
       GuardianPortalSnapshot.fromJson(
@@ -256,9 +273,19 @@ class GuardianPortalApiClient {
     Map<String, dynamic>? body,
     bool retry = true,
   }) async {
+    var endpoint = path;
+    if (impersonating) {
+      const prefix = '/api/v1/guardian-portal/';
+      final tabEvent = method == 'POST' && path.startsWith('${prefix}views/');
+      if ((method != 'GET' && !tabEvent) || !path.startsWith(prefix) || schoolId == null) {
+        throw const GuardianPortalException('This action is unavailable in a parent session.');
+      }
+      endpoint = '/api/admissions/schools/${Uri.encodeComponent(schoolId!)}/register/'
+          'parent-sessions/${Uri.encodeComponent(parentSessionId!)}/${path.substring(prefix.length)}';
+    }
     try {
       final request =
-          http.Request(method, Uri.parse('${ApiConfig.baseUrl}$path'))
+          http.Request(method, Uri.parse('${ApiConfig.baseUrl}$endpoint'))
             ..headers.addAll({
               'Accept': accept,
               if (body != null) 'Content-Type': 'application/json',
@@ -268,9 +295,10 @@ class GuardianPortalApiClient {
                 'X-School-ID': schoolId!,
             });
       if (body != null) request.body = jsonEncode(body);
-      final response = await http.Response.fromStream(
-        await _client.send(request),
-      ).timeout(const Duration(seconds: 20));
+      final response = await _client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 20));
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return response;
       }
@@ -285,6 +313,9 @@ class GuardianPortalApiClient {
             retry: false,
           );
         }
+      }
+      if (impersonating && const {401, 403, 410}.contains(response.statusCode)) {
+        onSessionUnavailable?.call();
       }
       throw GuardianPortalException(_message(response), response.statusCode);
     } on TimeoutException {

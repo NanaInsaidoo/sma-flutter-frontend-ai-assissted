@@ -2,6 +2,11 @@ import '../../fees/domain/fee_models.dart';
 
 enum HouseholdFeeState { unavailable, notAssessed, due, settled, credit }
 
+bool showInHousehold(String status, FeeStudentAccount? account) {
+  final former = const {'ALUMNI', 'WITHDRAWN'}.contains(status.trim().toUpperCase());
+  return !former || account == null || account.balance > 0;
+}
+
 bool householdHasAssessedFees(FeeStudentAccount account) {
   return account.assessments.isNotEmpty ||
       account.totalFees != 0 ||

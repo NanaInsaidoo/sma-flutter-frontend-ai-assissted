@@ -716,8 +716,15 @@ void main() {
       expect(find.text('1 admission pending'), findsOneWidget);
       expect(rowText(activeRow, 'Nursery 2 · Section 1'), findsOneWidget);
       expect(rowText(activeRow, 'STU-DUE'), findsOneWidget);
+      final feeDetails = find.byKey(const ValueKey('fee-details-STU-DUE'));
+      expect(rowText(activeRow, 'Surcharge GH₵ 20'), findsNothing);
+      await tester.tap(feeDetails);
+      await tester.pumpAndSettle();
       expect(rowText(activeRow, 'Surcharge GH₵ 20'), findsOneWidget);
       expect(rowText(activeRow, 'Discount GH₵ 5'), findsOneWidget);
+      await tester.tap(feeDetails);
+      await tester.pumpAndSettle();
+      expect(rowText(activeRow, 'Discount GH₵ 5'), findsNothing);
       expect(rowText(draftRow, 'Pay'), findsNothing);
       final pay = find.descendant(
         of: activeRow,

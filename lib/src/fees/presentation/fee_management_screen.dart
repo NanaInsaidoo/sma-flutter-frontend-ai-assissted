@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+
+import '../../common/impersonation_bar.dart';
 import 'package:printing/printing.dart';
 
 import '../../common/active_view_refresh.dart';
@@ -137,6 +139,7 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   bool _openingRecordPaymentRequest = false;
 
   bool get _canApproveFinance {
+    if (SchoolAdminImpersonationScope.active(context)) return false;
     final role = widget.role?.trim().toUpperCase();
     return role == 'ADMINISTRATOR' ||
         role == 'HEAD_TEACHER' ||
@@ -1292,6 +1295,7 @@ class _FeeManagementScreenState extends State<FeeManagementScreen> {
   }
 
   Future<void> _showRecordPaymentForm({String? selectedStudentId}) async {
+    if (SchoolAdminImpersonationScope.active(context)) return;
     final scopedStudentId = selectedStudentId?.trim() ?? '';
     if (scopedStudentId.isNotEmpty) {
       _studentFeeSearchDebounce?.cancel();
@@ -2120,13 +2124,14 @@ class _QuickActionsCard extends StatelessWidget {
               style: TextStyle(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 14),
-            _QuickActionTile(
-              icon: Icons.payments_rounded,
-              color: AppColors.green,
-              title: 'Record Payment',
-              subtitle: 'Enter a new fee payment',
-              onTap: onRecordPayment,
-            ),
+            if (!SchoolAdminImpersonationScope.active(context))
+              _QuickActionTile(
+                icon: Icons.payments_rounded,
+                color: AppColors.green,
+                title: 'Record Payment',
+                subtitle: 'Enter a new fee payment',
+                onTap: onRecordPayment,
+              ),
             _QuickActionTile(
               icon: Icons.groups_rounded,
               color: AppColors.blue,
@@ -3580,6 +3585,7 @@ class _StudentFeesContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final studentCount = page?.totalElements ?? rows.length;
+    final delegated = SchoolAdminImpersonationScope.active(context);
     final pageCount = page?.totalPages ?? 0;
     final currentPage = page?.currentPage ?? 0;
     return Column(
@@ -3606,13 +3612,14 @@ class _StudentFeesContent extends StatelessWidget {
                 ],
               ),
             ),
-            FilledButton.icon(
-              onPressed: loading
-                  ? null
-                  : () => _showRecordPaymentForm(context, rows),
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Collect Fees'),
-            ),
+            if (!delegated)
+              FilledButton.icon(
+                onPressed: loading
+                    ? null
+                    : () => _showRecordPaymentForm(context, rows),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Collect Fees'),
+              ),
           ],
         ),
         const SizedBox(height: 18),
@@ -3666,6 +3673,7 @@ class _StudentFeesContent extends StatelessWidget {
                         const DataColumn(label: Text('')),
                       ],
                       rows: rows.map((row) {
+                        final canPay = !delegated && row.balance > 0;
                         return DataRow(
                           key: ValueKey(row.id),
                           onSelectChanged: (_) =>
@@ -3707,12 +3715,12 @@ class _StudentFeesContent extends StatelessWidget {
                                 onPressed: () =>
                                     _showStudentDetails(context, row),
                                 icon: Icon(
-                                  row.balance > 0
+                                  canPay
                                       ? Icons.add_rounded
                                       : Icons.visibility_outlined,
                                   size: 16,
                                 ),
-                                label: Text(row.balance > 0 ? 'Pay' : 'View'),
+                                label: Text(canPay ? 'Pay' : 'View'),
                               ),
                             ),
                           ],
@@ -3765,6 +3773,7 @@ class _StudentFeesContent extends StatelessWidget {
   void _showStudentDetails(BuildContext context, _StudentFeeRow row) {
     showGeneralDialog<void>(
       context: context,
+      useRootNavigator: !SchoolAdminImpersonationScope.active(context),
       barrierDismissible: true,
       barrierLabel: 'Close student fee details',
       barrierColor: Colors.black.withValues(alpha: .42),
@@ -5620,10 +5629,11 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
         }
       }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('$error')));
+      }
     } finally {
       if (mounted) setState(() => _addingAdjustment = false);
     }
@@ -5807,46 +5817,48 @@ class _StudentFeeDetailPanelState extends State<_StudentFeeDetailPanel> {
                   },
                 ),
               ),
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: _collectPayment,
-                        icon: const Icon(Icons.add_rounded),
-                        label: const Text('Collect Fees'),
+              if (!SchoolAdminImpersonationScope.active(context)) ...[
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _collectPayment,
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Collect Fees'),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            key: const Key('add-student-fee-adjustment'),
-                            onPressed: _addingAdjustment
-                                ? null
-                                : _addFeeAdjustment,
-                            icon: const Icon(Icons.tune_rounded),
-                            label: const Text('Add adjustment'),
+                      const SizedBox(width: 10),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              key: const Key('add-student-fee-adjustment'),
+                              onPressed: _addingAdjustment
+                                  ? null
+                                  : _addFeeAdjustment,
+                              icon: const Icon(Icons.tune_rounded),
+                              label: const Text('Add adjustment'),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () {},
-                            icon: const Icon(Icons.print_outlined),
-                            label: const Text('Print Statement'),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () {},
+                              icon: const Icon(Icons.print_outlined),
+                              label: const Text('Print Statement'),
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

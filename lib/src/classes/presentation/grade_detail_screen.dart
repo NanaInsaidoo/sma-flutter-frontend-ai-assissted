@@ -7,6 +7,7 @@ import '../../attendance/data/attendance_api_client.dart';
 import '../../attendance/domain/attendance_models.dart';
 import '../../attendance/presentation/attendance_screen.dart';
 import '../../common/display_formatters.dart';
+import '../../common/impersonation_bar.dart';
 import '../../common/responsive_section_navigation.dart';
 import '../../theme/app_theme.dart';
 
@@ -554,6 +555,8 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final editable =
+        widget.active && !SchoolAdminImpersonationScope.active(context);
     if (_attendanceRegisterOpen) {
       return AttendanceScreen(
         customSchoolId: widget.customSchoolId,
@@ -562,7 +565,7 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
         initialStreamId: widget.streamId,
         initialDate: _attendanceRegisterDate,
         showClassSelectors: false,
-        readOnly: !widget.active,
+        readOnly: !editable,
         onBack: () {
           setState(() {
             _attendanceRegisterOpen = false;
@@ -650,7 +653,7 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
                                   onSetPrimary: _setPrimaryClassTeacher,
                                   onToggleActive: _toggleClassTeacher,
                                   onRemove: _removeClassTeacher,
-                                  editable: widget.active,
+                                  editable: editable,
                                 ),
                                 const SizedBox(height: 18),
                               ],
@@ -736,20 +739,20 @@ class _GradeDetailScreenState extends State<GradeDetailScreen> {
                             onAddSubject: _addSubjectToStream,
                             onAvailabilityChanged: _setSubjectAvailableInStream,
                             onManage: _manageSubjectTeachers,
-                            editable: widget.active && !widget.teacherView,
+                            editable: editable && !widget.teacherView,
                           ),
                           _StreamDetailTab.attendance => _StreamAttendanceTab(
                             streamName: widget.streamName,
                             enrolled: widget.enrolled,
                             rosterFuture: _rosterFuture,
                             historyFuture: _attendanceHistoryFuture,
-                            onTakeAttendance: widget.active
+                            onTakeAttendance: editable
                                 ? () => _openAttendanceRegister(DateTime.now())
                                 : null,
                             onOpenDay: _openAttendanceRegister,
                             onResolveDay: _resolveNonSchoolDay,
                             canResolveNonSchoolDay:
-                                widget.active && !widget.teacherView,
+                                editable && !widget.teacherView,
                             onRetry: () => setState(
                               () => _attendanceHistoryFuture =
                                   _loadAttendanceHistory(),

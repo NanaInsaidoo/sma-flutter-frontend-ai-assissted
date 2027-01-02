@@ -18,12 +18,14 @@ class GuardianPortalScreen extends StatefulWidget {
     required this.onLogout,
     this.schoolMemberships = const [],
     this.initialChildId,
+    this.onEditFamilyProfile,
   });
 
   final GuardianPortalApiClient api;
   final VoidCallback onLogout;
   final List<AuthSchoolMembership> schoolMemberships;
   final String? initialChildId;
+  final Future<bool> Function(BuildContext context, String? studentId)? onEditFamilyProfile;
 
   @override
   State<GuardianPortalScreen> createState() => _GuardianPortalScreenState();
@@ -73,6 +75,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
 
   void _startFeeUpdatesTimer() {
     _feeUpdatesTimer?.cancel();
+    if (widget.api.impersonating) return;
     _feeUpdatesTimer = Timer.periodic(
       const Duration(seconds: 30),
       (_) => unawaited(_checkFeeUpdates()),
@@ -80,7 +83,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
   }
 
   Future<void> _checkFeeUpdates() async {
-    if (!mounted || _checkingFeeUpdates) return;
+    if (!mounted || widget.api.impersonating || _checkingFeeUpdates) return;
     final displayed = _snapshot;
     final school = widget.api.schoolId;
     _checkingFeeUpdates = true;
@@ -122,13 +125,26 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
     });
   }
 
-  void _openPage(int page) {
+  Future<bool> _allowTab(String page) async {
+    final allowed = await widget.api.openCachedTab(page);
+    if (mounted && !allowed) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open this page. Please try again.')));
+    }
+    return mounted && allowed;
+  }
+
+  Future<void> _openPage(int page) async {
+    if (widget.api.impersonating && page == 2 && !await _allowTab('messages')) return;
     setState(() {
       _page = page;
       _selectedChildId = null;
       _showCalendar = false;
       if (page == 1) _selectedFeeChildId = null;
-      _snapshot = widget.api.dashboard();
+      // The parent session already has a dashboard. Loading it again while
+      // building a subpage would issue duplicate, audited profile/fee reads.
+      if (!widget.api.impersonating || page == 0) {
+        _snapshot = widget.api.dashboard();
+      }
     });
   }
 
@@ -138,7 +154,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
   ]) async {
     final school = widget.api.schoolId;
     try {
-      if (notice.unread) await widget.api.markFeeNotificationRead(notice.id);
+      if (notice.unread && !widget.api.impersonating) {
+        await widget.api.markFeeNotificationRead(notice.id);
+      }
       if (!mounted || widget.api.schoolId != school) return;
       setState(() {
         if (studentId != null) {
@@ -147,7 +165,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
           _showCalendar = false;
           _page = 1;
         }
-        _snapshot = widget.api.dashboard();
+        if (!widget.api.impersonating) _snapshot = widget.api.dashboard();
       });
     } catch (error) {
       if (mounted && widget.api.schoolId == school) {
@@ -186,8 +204,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
             schoolName: data?.schoolName ?? 'Parent portal',
             term: data == null ? '' : '${data.termName} · ${data.academicYear}',
             guardianName: data?.guardianName ?? '',
-            onPayFees: data == null
-                ? () {}
+            onPayFees: widget.api.impersonating
+                ? null
                 : () => _showMobileMoneyComingSoon(context),
             onRefresh: _refresh,
             schoolMemberships: widget.schoolMemberships
@@ -209,16 +227,18 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 1280;
                     final body = _content(data!);
-                    if (!wide) return body;
+                    // Keep the current page mounted across desktop/mobile layout changes.
+                    // Recreating it would reload personal records and duplicate audit events.
                     return Column(
                       children: [
-                        _ParentDesktopNavigation(
-                          selectedIndex: _page,
-                          unreadCount: data.unreadFeeNotifications,
-                          onSelected: _openPage,
-                          onLogout: widget.onLogout,
-                        ),
-                        Expanded(child: body),
+                        if (wide)
+                          _ParentDesktopNavigation(
+                            selectedIndex: _page,
+                            unreadCount: data.unreadFeeNotifications,
+                            onSelected: _openPage,
+                            onLogout: widget.api.impersonating ? null : widget.onLogout,
+                          ),
+                        Expanded(key: const ValueKey('parent-content'), child: body),
                       ],
                     );
                   },
@@ -280,6 +300,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
           data: data,
           child: child,
           api: widget.api,
+          onEdit: widget.onEditFamilyProfile == null
+              ? null
+              : () => widget.onEditFamilyProfile!(context, child.studentId),
           onBack: () => setState(() => _selectedChildId = null),
         );
       }
@@ -291,7 +314,10 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         onOpenChild: (studentId) =>
             setState(() => _selectedChildId = studentId),
         onOpenMessages: () => _openPage(2),
-        onOpenCalendar: () => setState(() => _showCalendar = true),
+        onOpenCalendar: () async {
+          if (widget.api.impersonating && !await _allowTab('calendar')) return;
+          setState(() => _showCalendar = true);
+        },
       ),
       1 => _ParentFees(
         data: data,
@@ -309,6 +335,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
         data: data,
         api: widget.api,
         onProfileUpdated: _refresh,
+        onEdit: widget.onEditFamilyProfile == null
+            ? null
+            : () => widget.onEditFamilyProfile!(context, null),
         onOpenMessages: () => _openPage(2),
         onLogout: widget.onLogout,
       ),
@@ -330,7 +359,7 @@ class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String schoolName;
   final String term;
   final String guardianName;
-  final VoidCallback onPayFees;
+  final VoidCallback? onPayFees;
   final VoidCallback onRefresh;
   final List<AuthSchoolMembership> schoolMemberships;
   final String? selectedSchoolId;
@@ -438,14 +467,14 @@ class _ParentAppBar extends StatelessWidget implements PreferredSizeWidget {
             ),
           ),
         if (!compact) const SizedBox(width: 14),
-        if (compact)
+        if (onPayFees != null && compact)
           IconButton(
             key: const Key('guardian-pay-fees'),
             tooltip: 'Pay school fees',
             onPressed: onPayFees,
             icon: const Icon(Icons.payments_outlined),
           )
-        else
+        else if (onPayFees != null)
           FilledButton.icon(
             key: const Key('guardian-pay-fees'),
             onPressed: onPayFees,
@@ -504,7 +533,7 @@ class _ParentDesktopNavigation extends StatelessWidget {
   final int selectedIndex;
   final int unreadCount;
   final ValueChanged<int> onSelected;
-  final VoidCallback onLogout;
+  final VoidCallback? onLogout;
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -552,7 +581,7 @@ class _ParentDesktopNavigation extends StatelessWidget {
                     onTap: () => onSelected(3),
                   ),
                   const Spacer(),
-                  TextButton.icon(
+                  if (onLogout != null) TextButton.icon(
                     key: const Key('guardian-logout'),
                     onPressed: onLogout,
                     icon: const Icon(Icons.logout_rounded, size: 18),
@@ -2365,6 +2394,7 @@ class _DetailLine extends StatelessWidget {
 
 class _ParentChildWorkspace extends StatefulWidget {
   const _ParentChildWorkspace({
+    this.onEdit,
     required this.data,
     required this.child,
     required this.api,
@@ -2375,6 +2405,7 @@ class _ParentChildWorkspace extends StatefulWidget {
   final GuardianChildSummary child;
   final GuardianPortalApiClient api;
   final VoidCallback onBack;
+  final Future<bool> Function()? onEdit;
 
   @override
   State<_ParentChildWorkspace> createState() => _ParentChildWorkspaceState();
@@ -2382,6 +2413,31 @@ class _ParentChildWorkspace extends StatefulWidget {
 
 class _ParentChildWorkspaceState extends State<_ParentChildWorkspace> {
   int section = 0;
+  int revision = 0;
+  Future<GuardianAcademicData>? overview;
+
+  Future<void> _selectSection(int value) async {
+    if (value == section) return;
+    const cached = {0: 'overview', 1: 'academics', 3: 'timetable'};
+    final tab = cached[value];
+    if (widget.api.impersonating && tab != null) {
+      final allowed = await widget.api.openCachedTab(tab, studentId: widget.child.studentId);
+      if (!mounted) return;
+      if (!allowed) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open this page. Please try again.')));
+        return;
+      }
+    }
+    setState(() => section = value);
+  }
+
+  @override
+  void didUpdateWidget(_ParentChildWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.child.studentId != widget.child.studentId || oldWidget.api != widget.api) {
+      overview = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2392,26 +2448,40 @@ class _ParentChildWorkspaceState extends State<_ParentChildWorkspace> {
       subtitle:
           '${child.className} · ${child.studentId} · ${widget.data.termName} ${widget.data.academicYear}',
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const Key('child-workspace-back'),
-            onPressed: widget.onBack,
-            icon: const Icon(Icons.arrow_back_rounded),
-            label: const Text('Back to family home'),
-          ),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          runSpacing: 8,
+          children: [
+            TextButton.icon(
+              key: const Key('child-workspace-back'),
+              onPressed: widget.onBack,
+              icon: const Icon(Icons.arrow_back_rounded),
+              label: const Text('Back to family home'),
+            ),
+            if (widget.onEdit != null)
+              OutlinedButton.icon(
+                onPressed: () async {
+                  if (await widget.onEdit!() && mounted) setState(() => revision++);
+                },
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                label: const Text('Edit child profile'),
+              ),
+          ],
         ),
         _ChildWorkspaceTabs(
           selected: section,
-          onSelected: (value) => setState(() => section = value),
+          onSelected: _selectSection,
         ),
         switch (section) {
           0 => _ChildWorkspaceOverview(
             child: child,
-            api: widget.api,
-            onOpenSection: (value) => setState(() => section = value),
+            data: overview ??= widget.api.academics(child.studentId),
+            onOpenSection: _selectSection,
           ),
-          1 => _PreviewScores(child: child, api: widget.api),
+          1 => _PreviewScores(
+            child: child, api: widget.api,
+            data: overview ??= widget.api.academics(child.studentId),
+          ),
           2 => _PreviewHomework(child: child, api: widget.api),
           3 => const _AcademicEmptySection(
             icon: Icons.calendar_view_week_outlined,
@@ -2426,7 +2496,10 @@ class _ParentChildWorkspaceState extends State<_ParentChildWorkspace> {
             api: widget.api,
           ),
           6 => _GuardianRequiredItemsPanel(child: child, api: widget.api),
-          _ => _ChildPersonalDetails(child: child, api: widget.api),
+          _ => KeyedSubtree(
+            key: ValueKey(revision),
+            child: _ChildPersonalDetails(child: child, api: widget.api),
+          ),
         },
       ],
     );
@@ -2488,16 +2561,16 @@ class _ChildWorkspaceTabs extends StatelessWidget {
 class _ChildWorkspaceOverview extends StatelessWidget {
   const _ChildWorkspaceOverview({
     required this.child,
-    required this.api,
+    required this.data,
     required this.onOpenSection,
   });
   final GuardianChildSummary child;
-  final GuardianPortalApiClient api;
+  final Future<GuardianAcademicData> data;
   final ValueChanged<int> onOpenSection;
 
   @override
   Widget build(BuildContext context) => FutureBuilder<GuardianAcademicData>(
-    future: api.academics(child.studentId),
+    future: data,
     builder: (context, result) {
       final academics = result.data;
       final pendingWork =
@@ -4438,14 +4511,15 @@ class _PreviewTimetable extends StatelessWidget {
 }
 
 class _PreviewScores extends StatelessWidget {
-  const _PreviewScores({required this.child, required this.api});
+  const _PreviewScores({required this.child, required this.api, this.data});
+  final Future<GuardianAcademicData>? data;
   final GuardianChildSummary child;
   final GuardianPortalApiClient api;
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<GuardianAcademicData>(
-      future: api.academics(child.studentId),
+      future: data ?? api.academics(child.studentId),
       builder: (context, result) => _Card(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -5423,7 +5497,7 @@ class _PreviewMessageRow extends StatelessWidget {
 class _FeesActionBanner extends StatelessWidget {
   const _FeesActionBanner({required this.data, required this.onPay});
   final GuardianPortalSnapshot data;
-  final VoidCallback onPay;
+  final VoidCallback? onPay;
 
   @override
   Widget build(BuildContext context) {
@@ -5463,6 +5537,7 @@ class _FeesActionBanner extends StatelessWidget {
               ),
             ],
           );
+          if (onPay == null) return details;
           final button = FilledButton.icon(
             onPressed: onPay,
             icon: const Icon(Icons.payments_outlined),
@@ -5559,7 +5634,7 @@ class _ParentFeesState extends State<_ParentFees> {
         else ...[
           _FeesActionBanner(
             data: widget.data,
-            onPay: () => _showMobileMoneyComingSoon(context),
+            onPay: widget.api.impersonating ? null : () => _showMobileMoneyComingSoon(context),
           ),
           _ChildPicker(
             children: widget.data.children,
@@ -6459,6 +6534,7 @@ Future<void> _showPreviewPaymentSheet(
 
 class _ParentMore extends StatelessWidget {
   const _ParentMore({
+    this.onEdit,
     required this.data,
     required this.api,
     required this.onProfileUpdated,
@@ -6468,12 +6544,15 @@ class _ParentMore extends StatelessWidget {
   final GuardianPortalSnapshot data;
   final GuardianPortalApiClient api;
   final VoidCallback onProfileUpdated;
+  final Future<bool> Function()? onEdit;
   final VoidCallback onOpenMessages;
   final VoidCallback onLogout;
   @override
   Widget build(BuildContext context) => _PageScroll(
     title: 'My account',
-    subtitle: 'Manage your contact information and communication preferences.',
+    subtitle: api.impersonating
+        ? 'Review and update the guardian’s profile.'
+        : 'Manage your contact information and communication preferences.',
     children: [
       _Card(
         child: Column(
@@ -6512,9 +6591,9 @@ class _ParentMore extends StatelessWidget {
                     ],
                   ),
                 ),
-                OutlinedButton.icon(
+                if (!api.impersonating || onEdit != null) OutlinedButton.icon(
                   onPressed: () async {
-                    final changed = await _showProfileEditor(context, api);
+                    final changed = await (onEdit?.call() ?? _showProfileEditor(context, api));
                     if (changed) onProfileUpdated();
                   },
                   icon: const Icon(Icons.edit_outlined, size: 18),
@@ -6525,7 +6604,7 @@ class _ParentMore extends StatelessWidget {
           ],
         ),
       ),
-      _GuardianStoredDetailsCard(api: api),
+      KeyedSubtree(key: ObjectKey(data), child: _GuardianStoredDetailsCard(api: api)),
       _OtherGuardiansCard(api: api),
       _ResponsivePair(
         left: _HomeInfoPanel(
@@ -6543,7 +6622,7 @@ class _ParentMore extends StatelessWidget {
               'Important academic, payment and school updates are enabled.',
         ),
       ),
-      _Card(
+      if (!api.impersonating) _Card(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -6732,13 +6811,20 @@ Future<void> _showGuardianMergeDialog(
 String? _requiredDialogValue(String? value) =>
     value == null || value.trim().isEmpty ? 'Required' : null;
 
-class _GuardianStoredDetailsCard extends StatelessWidget {
+class _GuardianStoredDetailsCard extends StatefulWidget {
   const _GuardianStoredDetailsCard({required this.api});
   final GuardianPortalApiClient api;
 
   @override
+  State<_GuardianStoredDetailsCard> createState() => _GuardianStoredDetailsCardState();
+}
+
+class _GuardianStoredDetailsCardState extends State<_GuardianStoredDetailsCard> {
+  late final _profile = widget.api.profile();
+
+  @override
   Widget build(BuildContext context) => FutureBuilder<GuardianProfile>(
-    future: api.profile(),
+    future: _profile,
     builder: (context, result) {
       if (result.connectionState == ConnectionState.waiting) {
         return const _LoadingCard();
