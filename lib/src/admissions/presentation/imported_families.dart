@@ -11,11 +11,7 @@ import '../../common/impersonation_bar.dart';
 import 'household_assistance.dart';
 
 typedef OpenProfileHousehold =
-    Future<void> Function(
-      BuildContext context,
-      FamilyRecord family,
-      bool assist,
-    );
+    Future<void> Function(BuildContext context, FamilyRecord family);
 
 class ImportedFamilies extends StatefulWidget {
   const ImportedFamilies({
@@ -51,8 +47,8 @@ class _ImportedFamiliesState extends State<ImportedFamilies> {
     });
   }
 
-  Future<void> open(FamilyRecord family, bool assist) async {
-    await widget.onOpenHousehold?.call(context, family, assist);
+  Future<void> open(FamilyRecord family) async {
+    await widget.onOpenHousehold?.call(context, family);
     refresh();
   }
 
@@ -162,10 +158,7 @@ class _ImportedFamiliesState extends State<ImportedFamilies> {
                       showConfirmation: widget.importedOnly,
                       onView: widget.onOpenHousehold == null
                           ? null
-                          : () => open(f, false),
-                      onAssist: widget.onOpenHousehold == null
-                          ? null
-                          : () => open(f, true),
+                          : () => open(f),
                     );
                   },
                 );
@@ -182,12 +175,11 @@ class _HouseholdProgressRow extends StatelessWidget {
   const _HouseholdProgressRow({
     this.family,
     this.onView,
-    this.onAssist,
     this.compact = false,
     this.showConfirmation = false,
   });
   final FamilyRecord? family;
-  final VoidCallback? onView, onAssist;
+  final VoidCallback? onView;
   final bool compact, showConfirmation;
   static const headings = [
     'Primary guardian',
@@ -195,9 +187,8 @@ class _HouseholdProgressRow extends StatelessWidget {
     'Children’s profiles',
     'Portal access',
     'Last login',
-    'Action',
   ];
-  static const widths = [26, 15, 15, 19, 13, 21];
+  static const widths = [30, 16, 17, 21, 16];
 
   @override
   Widget build(BuildContext context) {
@@ -285,28 +276,6 @@ class _HouseholdProgressRow extends StatelessWidget {
               child: PortalStage(f['portalStatus']),
             ),
             Text(lastPortalLogin(context, f)),
-            if (SchoolAdminImpersonationScope.active(context))
-              const SizedBox.shrink()
-            else
-              OutlinedButton.icon(
-                key: ValueKey("impersonate-parent-${f['householdId']}"),
-                onPressed:
-                    const {
-                      'INACTIVE',
-                      'SUSPENDED',
-                      'BLOCKED',
-                      'APPROVAL_PENDING',
-                      'CHECK_ACCESS',
-                      'SETUP_PENDING',
-                    }.contains(f['portalStatus'])
-                    ? null
-                    : onAssist,
-                icon: const Icon(Icons.visibility_outlined, size: 18),
-                label: const Text('View as parent'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                ),
-              ),
           ];
     return Padding(
       padding: EdgeInsets.only(bottom: compact ? 12 : 0),
@@ -332,7 +301,7 @@ class _HouseholdProgressRow extends StatelessWidget {
                     children: [
                       cells.first,
                       const Divider(height: 22),
-                      for (int i = 1; i < cells.length - 1; i++)
+                      for (int i = 1; i < cells.length; i++)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Wrap(
@@ -352,7 +321,6 @@ class _HouseholdProgressRow extends StatelessWidget {
                             ],
                           ),
                         ),
-                      cells.last,
                     ],
                   )
                 : Row(
@@ -361,9 +329,7 @@ class _HouseholdProgressRow extends StatelessWidget {
                         Expanded(
                           flex: widths[i],
                           child: Align(
-                            alignment: i == cells.length - 1
-                                ? Alignment.center
-                                : Alignment.centerLeft,
+                            alignment: Alignment.centerLeft,
                             child: cells[i],
                           ),
                         ),
@@ -523,13 +489,11 @@ class ImportedGuardianAccess extends StatefulWidget {
     required this.school,
     required this.family,
     required this.refresh,
-    this.onAssist,
   });
   final AdmissionsApiClient api;
   final String school;
   final FamilyRecord family;
   final VoidCallback refresh;
-  final Future<void> Function()? onAssist;
 
   @override
   State<ImportedGuardianAccess> createState() => _ImportedGuardianAccessState();
@@ -641,15 +605,6 @@ class _ImportedGuardianAccessState extends State<ImportedGuardianAccess> {
                 spacing: 10,
                 runSpacing: 8,
                 children: [
-                  if (widget.onAssist != null)
-                    OutlinedButton.icon(
-                      icon: const Icon(
-                        Icons.visibility_outlined,
-                        size: 18,
-                      ),
-                      onPressed: busy ? null : () => run(widget.onAssist!),
-                      label: const Text('View as parent'),
-                    ),
                   if (hasFamilyQueries(f))
                     OutlinedButton(
                       onPressed: busy ? null : () => viewQueries(f),

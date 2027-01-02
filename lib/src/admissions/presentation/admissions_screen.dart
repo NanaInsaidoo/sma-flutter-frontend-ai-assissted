@@ -46,29 +46,13 @@ bool _canAssist(String? role) => const {
   'HEADMASTER',
 }.contains(role?.trim().toUpperCase());
 
-Future<void> _viewAsParent(
-  BuildContext context, AdmissionsApiClient staff, String school,
-  int householdId, String guardianId,
-) => Navigator.of(context).push(MaterialPageRoute<void>(
-  builder: (_) => ParentImpersonation(
-    staff: staff,
-    school: school,
-    householdId: householdId,
-    guardianId: guardianId,
-  ),
-));
-
 Future<void> openProfileHousehold(
   BuildContext context,
   AdmissionsApiClient api,
   String school,
-  Map<String, dynamic> family,
-  bool impersonate, {
+  Map<String, dynamic> family, {
   String? viewerRole,
 }) async {
-  if (impersonate) {
-    return _viewAsParent(context, api, school, family['householdId'], family['id']);
-  }
   final primary = GuardianDirectoryEntry.fromJson({
     'customGuardianId': family['id'],
     'firstName': family['name'],
@@ -497,8 +481,7 @@ class _AdmissionsScreenState extends State<AdmissionsScreen> {
   Future<void> _openHousehold(
     BuildContext context,
     FamilyRecord family,
-    bool impersonate,
-  ) => openProfileHousehold(context, _api, widget.customSchoolId, family, impersonate);
+  ) => openProfileHousehold(context, _api, widget.customSchoolId, family);
 
   void _showFamilyOnboarding() {
     Navigator.of(context).push(
@@ -725,8 +708,8 @@ class _HouseholdsGuardiansScreenState extends State<HouseholdsGuardiansScreen> {
         importedOnly: false,
         api: _api,
         school: widget.customSchoolId,
-        onOpenHousehold: (context, family, assist) => openProfileHousehold(
-          context, _api, widget.customSchoolId, family, assist,
+        onOpenHousehold: (context, family) => openProfileHousehold(
+          context, _api, widget.customSchoolId, family,
           viewerRole: widget.viewerRole,
         ),
       ),
@@ -1594,10 +1577,16 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
     );
   }
 
-  Future<void> _viewParentPortal(int id) async {
-    await _viewAsParent(
-      context, widget.admissionsApi, widget.customSchoolId,
-      id, widget.guardian.customGuardianId,
+  Future<void> _viewParentPortal(int householdId) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ParentImpersonation(
+          staff: widget.admissionsApi,
+          school: widget.customSchoolId,
+          householdId: householdId,
+          guardianId: widget.guardian.customGuardianId,
+        ),
+      ),
     );
     if (mounted) _reload();
   }
@@ -1922,20 +1911,25 @@ class _GuardianDetailScreenState extends State<_GuardianDetailScreen> {
                     );
                   }
                   final data = snapshot.data!;
+                  final guardian = data.guardian;
+                  final householdId = guardian.householdId;
+                  final delegated = SchoolAdminImpersonationScope.active(context);
                   return _GuardianDetailOverview(
                     data: data,
-                    onEdit: data.guardian.rawJson['canEditProfile'] == true &&
-                            !SchoolAdminImpersonationScope.active(context)
+                    onViewAsParent: !delegated &&
+                            !widget.inAssistedSession &&
+                            guardian.isPrimary &&
+                            householdId != null &&
+                            guardian.rawJson['canViewAsParent'] == true
+                        ? () => _viewParentPortal(householdId)
+                        : null,
+                    onEdit: guardian.rawJson['canEditProfile'] == true && !delegated
                         ? () => _editGuardian(data.guardian)
                         : null,
                     importedFamily: data.guardian.rawJson['importedFamily'] is Map<String, dynamic>
                         ? ImportedGuardianAccess(
                             api: widget.admissionsApi,
                             school: widget.customSchoolId,
-                            onAssist: widget.inAssistedSession || data.guardian.householdId == null ||
-                                    data.guardian.isPrimary != true
-                                ? null
-                                : () => _viewParentPortal(data.guardian.householdId!),
                             family: data.guardian.rawJson['importedFamily'] as Map<String, dynamic>,
                             refresh: _reload,
                           )
@@ -1976,6 +1970,7 @@ class _GuardianDetailOverview extends StatelessWidget {
   const _GuardianDetailOverview({
     required this.data,
     required this.importedFamily,
+    required this.onViewAsParent,
     required this.onEdit,
     required this.onOpenStudent,
     required this.onEnableParentAccess,
@@ -1986,6 +1981,7 @@ class _GuardianDetailOverview extends StatelessWidget {
 
   final _GuardianDetailData data;
   final Widget? importedFamily;
+  final VoidCallback? onViewAsParent;
   final VoidCallback? onEdit;
   final ValueChanged<AdmissionStudent> onOpenStudent;
   final VoidCallback onEnableParentAccess;
@@ -2011,7 +2007,11 @@ class _GuardianDetailOverview extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _GuardianProfileHeader(guardian: guardian, onEdit: onEdit),
+              _GuardianProfileHeader(
+                guardian: guardian,
+                onEdit: onEdit,
+                onViewAsParent: onViewAsParent,
+              ),
               if (_isSubmittedAdmission(guardian.status) &&
                   !SchoolAdminImpersonationScope.active(context)) ...[
                 const SizedBox(height: 12),
@@ -2224,7 +2224,12 @@ class _GuardianPortalAccessCard extends StatelessWidget {
 }
 
 class _GuardianProfileHeader extends StatelessWidget {
-  const _GuardianProfileHeader({required this.guardian, required this.onEdit});
+  const _GuardianProfileHeader({
+    required this.guardian,
+    required this.onEdit,
+    required this.onViewAsParent,
+  });
+  final VoidCallback? onViewAsParent;
   final VoidCallback? onEdit;
   final AdmissionGuardian guardian;
 
@@ -2295,6 +2300,12 @@ class _GuardianProfileHeader extends StatelessWidget {
                 icon: const Icon(Icons.edit_outlined, size: 18),
                 label: const Text('Edit guardian'),
               ),
+            if (onViewAsParent != null)
+              OutlinedButton.icon(
+                onPressed: onViewAsParent,
+                icon: const Icon(Icons.visibility_outlined, size: 18),
+                label: const Text('View as parent'),
+              ),
           ],
         ),
       ),
@@ -2325,12 +2336,14 @@ class _GuardianDetailSection extends StatelessWidget {
               children: [
                 Icon(icon, color: AppColors.green, size: 20),
                 const SizedBox(width: 9),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.text,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      color: AppColors.text,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
               ],

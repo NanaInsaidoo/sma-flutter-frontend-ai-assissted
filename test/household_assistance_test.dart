@@ -23,6 +23,8 @@ class HouseholdMock {
   int loads = 0;
   bool confirmed = false;
   bool imported = true;
+  String portalStatus = 'INVITATION_NEEDED';
+  bool get active => portalStatus == 'ACTIVE';
   bool rejectConfirmation = false;
   bool hasDispute = false;
   final endings = <Map<String, dynamic>>[];
@@ -70,7 +72,7 @@ class HouseholdMock {
     'name': 'Akosua Sarpong',
     'children': 2,
     if (imported) 'reference': 'MAP-G01',
-    'portalStatus': 'INVITATION_NEEDED',
+    'portalStatus': portalStatus,
     'confirmed': confirmed,
     'disputes': hasDispute ? 1 : 0,
     'corrections': 0,
@@ -89,6 +91,7 @@ class HouseholdMock {
       sessionRequests.add('${req.method} $path');
       final suffix = path.split('/parent-sessions').last;
       if (suffix == '') {
+        expectSync(active, isTrue);
         expectSync(req.method, 'POST');
         expectSync(jsonDecode(req.body), {
           'guardianId': 'G1',
@@ -186,7 +189,20 @@ class HouseholdMock {
     }
     if (path.endsWith('/students/filter')) return json(students);
     if (req.method == 'GET' && path.endsWith('/guardians/G1')) {
-      return json(guardian);
+      final linked = active || portalStatus == 'FIRST_LOGIN_PENDING';
+      return json({
+        ...guardian,
+        'canViewAsParent': active,
+        if (linked) 'userId': 22,
+        'importedGuardian': imported,
+        if (imported)
+          'importedFamily': {
+            ...family,
+            'linked': linked,
+            'phone': '233200000000',
+            'invitation': linked ? 'ACTIVATED' : 'PENDING',
+          },
+      });
     }
     if (req.method == 'PUT' && path.endsWith('/guardians/G1/contact-info')) {
       expectSync(req.headers['Authorization'], 'Bearer test');
@@ -282,6 +298,7 @@ Future<void> start(
   double width = 1600,
   bool viaAdmissions = false,
   bool canImport = true,
+  bool delegated = false,
 }) async {
   tester.view.physicalSize = Size(width, 1080);
   tester.view.devicePixelRatio = 1;
@@ -294,6 +311,9 @@ Future<void> start(
   await tester.pumpWidget(
     MaterialApp(
       theme: viaAdmissions ? AppTheme.light : null,
+      builder: delegated
+          ? (_, child) => SchoolAdminImpersonationScope(child: child!)
+          : null,
       home: viaAdmissions
           ? Scaffold(
               body: AdmissionsScreen(
@@ -306,8 +326,8 @@ Future<void> start(
               api: api,
               school: 'MAPLE',
               importedOnly: false,
-              onOpenHousehold: (context, family, assist) =>
-                  openProfileHousehold(context, api, 'MAPLE', family, assist),
+              onOpenHousehold: (context, family) =>
+                  openProfileHousehold(context, api, 'MAPLE', family),
             ),
     ),
   );
@@ -318,6 +338,14 @@ Future<void> tap(WidgetTester tester, Finder target) async {
   await tester.ensureVisible(target);
   await tester.tap(target);
   await tester.pumpAndSettle();
+}
+
+Future<void> openGuardianProfile(WidgetTester tester) async {
+  expect(find.text('View as parent'), findsNothing);
+  await tap(tester, find.text('Akosua Sarpong'));
+  expect(find.text('View as parent'), findsNothing);
+  await tap(tester, find.text('Open guardian profile'));
+  expect(find.text('Guardian profile'), findsOneWidget);
 }
 
 Finder field(String label) => find.byWidgetPredicate(
@@ -420,58 +448,53 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Parent portal access opens directly without an invitation and blocks nested sessions',
-    (tester) async {
-      final school = HouseholdMock();
-      final api = AdmissionsApiClient(
-        accessToken: 'test',
-        client: MockClient(school.send),
-      );
-      final card = Builder(
-        builder: (context) => ImportedGuardianAccess(
-          api: api,
-          school: 'MAPLE',
-          family: {
-            ...school.family,
-            'invitation': 'PENDING',
-            'phone': '233200000000',
-          },
-          onAssist: () =>
-              openProfileHousehold(context, api, 'MAPLE', school.family, true),
-          refresh: () {},
-        ),
-      );
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: card)));
-      expect(find.textContaining('Invitation needed'), findsOneWidget);
-      expect(find.text('Invite parent'), findsOneWidget);
-      expect(find.text('Correct phone'), findsNothing);
-      await tap(tester, find.text('View as parent'));
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
-      await tap(tester, find.text('End session'));
-      expect(find.text('Parent portal access'), findsOneWidget);
-      expect(find.byType(AlertDialog), findsNothing);
-      expect(school.parentEndings.single, isEmpty);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: SchoolAdminImpersonationScope(child: card)),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('View as parent'), findsNothing);
-      expect(find.text('Invite parent'), findsNothing);
-      expect(find.text('Correct phone'), findsNothing);
-    },
-  );
+  testWidgets('Unactivated profiles keep staff edits and invitations only', (
+    tester,
+  ) async {
+    final school = HouseholdMock();
+    await start(tester, school);
+    await openGuardianProfile(tester);
+    expect(find.textContaining('Invitation needed'), findsOneWidget);
+    expect(find.text('Invite parent'), findsOneWidget);
+    expect(find.text('Edit guardian'), findsOneWidget);
+    expect(find.text('Correct phone'), findsNothing);
+    expect(find.text('View as parent'), findsNothing);
+    expect(school.sessionRequests, isEmpty);
+  });
+
+  testWidgets('A linked account awaiting first login cannot be viewed', (
+    tester,
+  ) async {
+    final school = HouseholdMock()..portalStatus = 'FIRST_LOGIN_PENDING';
+    await start(tester, school);
+    await openGuardianProfile(tester);
+    expect(find.textContaining('Account linked'), findsOneWidget);
+    expect(find.text('View as parent'), findsNothing);
+    expect(school.sessionRequests, isEmpty);
+  });
+
+  testWidgets('Managers cannot open a nested session for an active parent', (
+    tester,
+  ) async {
+    final school = HouseholdMock()..portalStatus = 'ACTIVE';
+    await start(tester, school, delegated: true);
+    await openGuardianProfile(tester);
+    expect(find.text('View as parent'), findsNothing);
+    expect(find.text('Edit guardian'), findsNothing);
+    expect(find.text('Invite parent'), findsNothing);
+    expect(school.sessionRequests, isEmpty);
+  });
 
   testWidgets(
-    'View as parent opens an unactivated family read-only and returns to staff',
+    'Only the active guardian profile opens a read-only parent session',
     (tester) async {
-      final school = HouseholdMock();
+      final school = HouseholdMock()..portalStatus = 'ACTIVE';
       await start(tester, school, viaAdmissions: true);
       await tap(tester, find.text('Family onboarding'));
+      await openGuardianProfile(tester);
+      expect(find.text('View as parent'), findsOneWidget);
       await tap(tester, find.text('View as parent'));
+      expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
       expect(find.text('Initiated by Ama Mensah'), findsOneWidget);
       expect(find.text('Activity logged'), findsOneWidget);
@@ -514,9 +537,9 @@ void main() {
         hasLength(1),
       );
       expect(school.parentEndings.single, isEmpty);
-      expect(find.text('Family onboarding'), findsOneWidget);
+      expect(find.text('Guardian profile'), findsOneWidget);
       expect(find.text('Viewing as Akosua Sarpong'), findsNothing);
-      expect(school.loads, 2);
+      expect(find.text('View as parent'), findsOneWidget);
     },
   );
 
@@ -559,16 +582,19 @@ void main() {
   testWidgets(
     'Parent session expires on a narrow screen without confirming or logging in',
     (tester) async {
-      final school = HouseholdMock()..remainingSeconds = 4;
+      final school = HouseholdMock()
+        ..portalStatus = 'ACTIVE'
+        ..remainingSeconds = 4;
       await start(tester, school, viaAdmissions: true, width: 405);
       await tap(tester, find.text('Family onboarding'));
+      await openGuardianProfile(tester);
       await tap(tester, find.text('View as parent'));
       expect(find.text('Hello, Akosua'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       expect(school.parentEndings.single, isEmpty);
       expect(find.text('Viewing as Akosua Sarpong'), findsNothing);
-      expect(find.text('Family onboarding'), findsOneWidget);
+      expect(find.text('Guardian profile'), findsOneWidget);
     },
   );
 
@@ -624,7 +650,11 @@ void main() {
       for (final m in school.members) {
         m['complete'] = true;
       }
+      school
+        ..imported = false
+        ..portalStatus = 'ACTIVE';
       await start(tester, school);
+      await openGuardianProfile(tester);
       for (final back in [false, true]) {
         await tap(tester, find.text('View as parent'));
         expect(find.text('Viewing as Akosua Sarpong'), findsOneWidget);
@@ -720,7 +750,8 @@ void main() {
     await start(tester, school, viaAdmissions: true, width: 405);
     await tap(tester, find.text('Family onboarding'));
     expect(school.importedOnly, isTrue);
-    expect(find.text('View as parent'), findsOneWidget);
+    expect(find.text('Last login'), findsOneWidget);
+    expect(find.text('View as parent'), findsNothing);
   });
 
   testWidgets('An impersonating manager can only view admissions', (
