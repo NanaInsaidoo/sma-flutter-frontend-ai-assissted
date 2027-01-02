@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:school_management_app/src/common/profile_photos.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:school_management_app/src/term_review/domain/teacher_term_review_models.dart';
 import 'package:school_management_app/src/term_review/presentation/teacher_review_management_panel.dart';
@@ -27,6 +28,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Close your teaching term'), findsOneWidget);
+    expect(find.text('Alex Head'), findsOneWidget);
+    final leader = tester.widget<ProfilePortrait>(find.byType(ProfilePortrait));
+    expect(leader.kind, 'USER');
+    expect(leader.id, 51);
     expect(find.text('Items requiring action'), findsOneWidget);
     expect(find.text('4 required answers pending'), findsOneWidget);
     expect(find.text('Pending'), findsWidgets);
@@ -253,6 +258,8 @@ class _FakeTeacherReviewRepository implements TeacherTermReviewRepository {
         status: 'OPEN',
         opensOn: DateTime.now().subtract(const Duration(days: 1)),
         deadline: DateTime.now().add(const Duration(days: 7)),
+        headmasterName: 'Alex Head',
+        headmasterUserId: 51,
         reviewStatus: 'NOT_STARTED',
         reflection: reflectionComplete
             ? const {

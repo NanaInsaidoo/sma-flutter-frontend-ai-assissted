@@ -1881,14 +1881,24 @@ class _StudentProfileViewState extends State<StudentProfileView> {
         content: SizedBox(
           width: 620,
           child: SingleChildScrollView(
-            child: StudentRecordHistoryPanel(
-              api: api,
-              school: school,
-              student: student,
-              collapsible: false,
-              onChanged: () {
-                if (mounted) _refreshRecord();
-              },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                PhotoHistoryButton(
+                  kind: 'STUDENT',
+                  id: student,
+                  label: 'Photo history',
+                ),
+                StudentRecordHistoryPanel(
+                  api: api,
+                  school: school,
+                  student: student,
+                  collapsible: false,
+                  onChanged: () {
+                    if (mounted) _refreshRecord();
+                  },
+                ),
+              ],
             ),
           ),
         ),

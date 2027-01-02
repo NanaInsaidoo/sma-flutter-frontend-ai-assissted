@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../domain/staff_review_models.dart';
@@ -505,14 +506,22 @@ class _ReviewFormState extends State<_ReviewForm> {
                 children: [
                   Row(
                     children: [
-                      CircleAvatar(
-                        radius: 28,
-                        backgroundColor: AppColors.green.withValues(alpha: .12),
-                        child: Text(
-                          _initials(_review.staffName),
-                          style: const TextStyle(
-                            color: AppColors.green,
-                            fontWeight: FontWeight.w800,
+                      ProfilePortrait(
+                        kind: 'USER',
+                        id: _review.staffId.replaceFirst('USER-', ''),
+                        name: _review.staffName,
+                        size: 56,
+                        child: CircleAvatar(
+                          radius: 28,
+                          backgroundColor: AppColors.green.withValues(
+                            alpha: .12,
+                          ),
+                          child: Text(
+                            _initials(_review.staffName),
+                            style: const TextStyle(
+                              color: AppColors.green,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                       ),
@@ -876,13 +885,19 @@ class _ReviewRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
       child: Row(
         children: [
-          CircleAvatar(
-            backgroundColor: AppColors.green.withValues(alpha: .1),
-            child: Text(
-              _initials(review.staffName),
-              style: const TextStyle(
-                color: AppColors.green,
-                fontWeight: FontWeight.w800,
+          ProfilePortrait(
+            kind: 'USER',
+            id: review.staffId.replaceFirst('USER-', ''),
+            name: review.staffName,
+            size: 40,
+            child: CircleAvatar(
+              backgroundColor: AppColors.green.withValues(alpha: .1),
+              child: Text(
+                _initials(review.staffName),
+                style: const TextStyle(
+                  color: AppColors.green,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),

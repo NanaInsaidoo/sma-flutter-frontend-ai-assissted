@@ -8,6 +8,7 @@ import '../../theme/app_theme.dart';
 import '../data/audit_api_client.dart';
 import '../domain/audit_models.dart';
 import 'audit_csv_export.dart';
+import '../../common/photo_history.dart';
 import 'parent_session_activity.dart';
 
 enum _AuditPeriod { today, sevenDays, thirtyDays, custom, all }
@@ -47,6 +48,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
     'PAYMENT_REVERSAL',
     'SCORE_CORRECTION',
     'PARENT_IMPERSONATION',
+    'PROFILE_PHOTO',
     'CREATE',
     'EDIT',
     'SUSPEND',
@@ -678,7 +680,9 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            record.isStudentActivity || record.isParentSession
+                            record.isStudentActivity ||
+                                    record.isParentSession ||
+                                    record.actionType == 'PROFILE_PHOTO'
                                 ? _actionLabel(record.actionType)
                                 : record.actionType,
                             style: TextStyle(
@@ -893,7 +897,9 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           SizedBox(
             width: 112,
             child: Text(
-              record.isStudentActivity || record.isParentSession
+              record.isStudentActivity ||
+                      record.isParentSession ||
+                      record.actionType == 'PROFILE_PHOTO'
                   ? _actionLabel(record.actionType)
                   : record.actionType,
               maxLines: 2,
@@ -943,7 +949,12 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                   Expanded(
                     child: Text(
                       record.description,
-                      maxLines: record.isStudentActivity || record.isParentSession ? 2 : 1,
+                      maxLines:
+                          record.isStudentActivity ||
+                              record.isParentSession ||
+                              record.actionType == 'PROFILE_PHOTO'
+                          ? 2
+                          : 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12),
                     ),
@@ -1265,8 +1276,11 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
         ),
       );
     }
-    final metadata = record.isStudentActivity ? '' : _prettyMetadata(record.metadata);
-    final details = record.isStudentActivity
+    final photo = record.actionType == 'PROFILE_PHOTO';
+    final metadata = record.isStudentActivity || photo
+        ? ''
+        : _prettyMetadata(record.metadata);
+    final details = record.isStudentActivity || photo
         ? _schoolDetails(record.metadata)
         : const <String, dynamic>{};
     return showDialog<void>(
@@ -1291,15 +1305,21 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
                 _detail('Date and time', _dateTime(record.timestamp)),
                 _detail('Scope', _scopeLabel(record.customSchoolId)),
                 _detail(
-                  record.isStudentActivity ? 'Student' : 'Affected account',
+                  photo
+                      ? 'Photo of'
+                      : record.isStudentActivity
+                      ? 'Student'
+                      : 'Affected account',
                   record.subjectName,
                 ),
-                if (record.subjectUsername.isNotEmpty)
+                if (!photo && record.subjectUsername.isNotEmpty)
                   _detail(
                     record.isStudentActivity ? 'Student ID' : 'Username',
                     record.subjectUsername,
                   ),
-                if (!record.isStudentActivity && record.subjectRole.isNotEmpty)
+                if (!photo &&
+                    !record.isStudentActivity &&
+                    record.subjectRole.isNotEmpty)
                   _detail('Role', _actionLabel(record.subjectRole)),
                 _detail(
                   record.isStudentActivity
@@ -1354,6 +1374,19 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
           ),
         ),
         actions: [
+          if (photo)
+            TextButton.icon(
+              onPressed: () => printPhotoLog(context, [
+                {
+                  'Date and time': _dateTime(record.timestamp),
+                  'Performed by': record.actorName,
+                  for (final field in details.entries)
+                    field.key: field.value.toString(),
+                },
+              ]),
+              icon: const Icon(Icons.print_outlined),
+              label: const Text('Print'),
+            ),
           FilledButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('Close'),
@@ -1857,6 +1890,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
 
   static String _actionLabel(String value) {
     if (value == 'PAYMENT_REVERSAL') return 'Payment reversal';
+    if (value == 'PROFILE_PHOTO') return 'Profile photos';
     if (value == 'PARENT_IMPERSONATION') return 'Parent impersonation';
     if (value == 'SCORE_CORRECTION') return 'Score correction';
     final words = value
@@ -1870,6 +1904,7 @@ class _AuditActivityScreenState extends State<AuditActivityScreen> {
 
   _ActionStyle _actionStyle(String action) {
     return switch (action) {
+      'PROFILE_PHOTO' => const _ActionStyle(AppColors.green, Icons.photo_camera_outlined),
       'PARENT_IMPERSONATION' => const _ActionStyle(
         Color(0xFF884600),
         Icons.manage_accounts_outlined,

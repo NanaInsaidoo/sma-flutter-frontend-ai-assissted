@@ -2372,6 +2372,10 @@ class _StaffProfilePageState extends State<_StaffProfilePage> {
                     spacing: 10,
                     runSpacing: 10,
                     children: [
+                      PhotoHistoryButton(
+                        kind: 'STAFF',
+                        id: staff.staffProfileId,
+                      ),
                       if (widget.onEdit != null)
                         OutlinedButton.icon(
                           onPressed: widget.onEdit,

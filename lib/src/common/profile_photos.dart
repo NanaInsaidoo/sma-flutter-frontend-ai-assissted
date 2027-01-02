@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import '../messaging/messaging_api.dart';
 import '../theme/app_theme.dart';
+import 'photo_history.dart';
 
 /// A memory-only cache, discarded on account, role or school changes. Batch
 /// visible rows so a class list does not make a request for every child.
@@ -94,7 +95,7 @@ class _Scope extends InheritedWidget {
       cache != old.cache || editable != old.editable;
 }
 
-class _PhotoCache {
+class _PhotoCache extends ChangeNotifier {
   _PhotoCache(this.api);
   final MessagingApi api;
   final _values = <String, (DateTime, Future<Uint8List?>)>{};
@@ -134,10 +135,48 @@ class _PhotoCache {
     }
   }
 
+  void invalidate() {
+    if (closed) return;
+    _values.clear();
+    notifyListeners();
+  }
+
   void close() {
     closed = true;
     api.close();
     _values.clear();
+    dispose();
+  }
+}
+
+void refreshPortraits(BuildContext context) {
+  context.getInheritedWidgetOfExactType<_Scope>()?.cache?.invalidate();
+}
+
+class PhotoHistoryButton extends StatelessWidget {
+  const PhotoHistoryButton({
+    super.key,
+    required this.kind,
+    required this.id,
+    this.label = 'Change history',
+  });
+  final String kind, label;
+  final Object? id;
+  @override
+  Widget build(BuildContext context) {
+    final scope = _Scope.of(context);
+    final api = scope?.cache?.api;
+    if (api == null ||
+        scope?.editable != true ||
+        id == null ||
+        id.toString().isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return TextButton.icon(
+      icon: const Icon(Icons.history, size: 18),
+      label: Text(label),
+      onPressed: () => showPhotoHistory(context, api, kind, id.toString()),
+    );
   }
 }
 
@@ -164,23 +203,56 @@ class ProfilePortrait extends StatelessWidget {
       return child;
     }
     final key = '$kind:$id';
-    final image = FutureBuilder<Uint8List?>(
-      key: ValueKey((cache, key)),
-      future: cache.get(key),
-      builder: (context, snap) => snap.data == null
-          ? child
-          : ClipOval(
-              child: Image.memory(
-                snap.data!,
-                width: size,
-                height: size,
-                fit: BoxFit.cover,
-                excludeFromSemantics: true,
-                errorBuilder: (_, _, _) => child,
+    final editable = edit && scope?.editable == true;
+    final image = ListenableBuilder(
+      listenable: cache,
+      builder: (context, _) => FutureBuilder<Uint8List?>(
+        key: ValueKey((cache, key)),
+        future: cache.get(key),
+        builder: (context, snap) {
+          final bytes = snap.data;
+          if (bytes == null) return child;
+          final portrait = ClipOval(
+            child: Image.memory(
+              bytes,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => child,
+            ),
+          );
+          if (editable) return portrait;
+          return InkWell(
+            borderRadius: BorderRadius.circular(size),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: Text(name.isEmpty ? 'Profile photo' : name),
+                content: Image.memory(
+                  bytes,
+                  width: 280,
+                  height: 280,
+                  fit: BoxFit.contain,
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'),
+                  ),
+                ],
               ),
             ),
+            child: Semantics(
+              label: name.isEmpty ? 'View photo' : 'View photo of $name',
+              button: true,
+              child: portrait,
+            ),
+          );
+        },
+      ),
     );
-    if (!edit || scope?.editable != true) return image;
+    if (!editable) return image;
     return Tooltip(
       message: 'Manage photo',
       excludeFromSemantics: true,
@@ -191,7 +263,7 @@ class ProfilePortrait extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(size),
           onTap: () async {
-            final sent = await showDialog<bool>(
+            final outcome = await showDialog<_PhotoOutcome>(
               context: context,
               builder: (_) => _PhotoEditor(
                 api: cache.api,
@@ -201,10 +273,16 @@ class ProfilePortrait extends StatelessWidget {
                 photo: cache.get(key),
               ),
             );
-            if (sent == true && context.mounted) {
+            if (outcome == null || cache.closed) return;
+            if (outcome == _PhotoOutcome.saved) cache.invalidate();
+            if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Photo change sent for approval.'),
+                SnackBar(
+                  content: Text(
+                    outcome == _PhotoOutcome.saved
+                        ? 'Photo saved.'
+                        : 'Photo change sent for approval.',
+                  ),
                 ),
               );
             }
@@ -237,6 +315,8 @@ class ProfilePortrait extends StatelessWidget {
   }
 }
 
+enum _PhotoOutcome { saved, pending }
+
 class _PhotoEditor extends StatefulWidget {
   const _PhotoEditor({
     required this.api,
@@ -259,7 +339,7 @@ class _PhotoEditorState extends State<_PhotoEditor> {
   Uint8List? file;
   bool remove = false, busy = false;
   int? reviewer;
-  String reason = 'New profile photo';
+  String reason = 'Updated profile photo';
   String? error;
 
   Future<void> pick() async {
@@ -285,26 +365,37 @@ class _PhotoEditorState extends State<_PhotoEditor> {
     }
   }
 
-  Future<void> submit(int? current, int approver) async {
+  Future<void> submit(
+    int? current,
+    int? approver,
+    bool review,
+    bool first,
+  ) async {
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      await widget.api.request(
+      final result = await widget.api.request(
         '/photos',
         method: 'POST',
         data: {
           'kind': widget.kind,
           'target': widget.id,
-          'reviewer': approver,
-          'reason': reason,
+          if (review) 'reviewer': approver,
+          if (!first) 'reason': reason,
           'current': current,
           'removal': remove,
           if (!remove) 'image': base64Encode(file!),
         },
       );
-      if (mounted) Navigator.pop(context, true);
+      final pending = (result as MessageJson)['pending'] as bool? ?? review;
+      if (mounted) {
+        Navigator.pop(
+          context,
+          pending ? _PhotoOutcome.pending : _PhotoOutcome.saved,
+        );
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -324,8 +415,14 @@ class _PhotoEditorState extends State<_PhotoEditor> {
       final approver =
           reviewer ?? (people.length == 1 ? people.first['id'] as int : null);
       final pending = data?['pending'] == true;
+      final review = remove || data?['requiresApproval'] != false;
+      final first =
+          data?['current'] == null && data?['restoration'] != true && !review;
       final canSubmit =
-          !busy && !pending && approver != null && (file != null || remove);
+          !busy &&
+          !pending &&
+          (!review || approver != null) &&
+          (file != null || remove);
       return AlertDialog(
         title: const Text('Profile photo'),
         insetPadding: const EdgeInsets.all(16),
@@ -346,7 +443,7 @@ class _PhotoEditorState extends State<_PhotoEditor> {
                   const CircularProgressIndicator()
                 else if (pending)
                   const Text('A photo change is already awaiting approval.')
-                else if (people.isEmpty)
+                else if (review && people.isEmpty && !remove)
                   const Text(
                     'Another eligible administrator is needed to review this change.',
                   )
@@ -399,55 +496,72 @@ class _PhotoEditorState extends State<_PhotoEditor> {
                   Text(
                     remove
                         ? 'Removal takes effect after approval.'
-                        : 'JPEG or PNG up to 3 MB. Centre the face in the photo. The square crop appears after approval.',
+                        : 'JPEG or PNG up to 3 MB. Centre the face in the photo. '
+                              '${review ? "The square crop appears after approval." : "The square crop appears when you save."}',
                     style: const TextStyle(color: AppColors.muted),
                   ),
-                  const SizedBox(height: 18),
-                  DropdownButtonFormField<int>(
-                    value: approver,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Reviewer'),
-                    items: [
-                      for (final person in people)
-                        DropdownMenuItem<int>(
-                          value: person['id'],
-                          child: Text(
-                            person['name'],
-                            overflow: TextOverflow.ellipsis,
+                  if (review && people.isEmpty)
+                    const Text(
+                      'Another eligible administrator is needed to review this change.',
+                    ),
+                  if (review && people.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    DropdownButtonFormField<int>(
+                      value: approver,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Reviewer'),
+                      items: [
+                        for (final person in people)
+                          DropdownMenuItem<int>(
+                            value: person['id'],
+                            child: Text(
+                              person['name'],
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                    ],
-                    onChanged: busy
-                        ? null
-                        : (v) => setState(() => reviewer = v),
-                  ),
-                  const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
-                    key: ValueKey(remove),
-                    value: reason,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Reason'),
-                    items: [
-                      for (final x
-                          in remove
-                              ? const [
-                                  'Remove outdated photo',
-                                  'Photo added in error',
-                                  'Privacy request',
-                                ]
-                              : const [
-                                  'New profile photo',
-                                  'Updated profile photo',
-                                  'Correct profile photo',
-                                ])
-                        DropdownMenuItem(
-                          value: x,
-                          child: Text(x, overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                    onChanged: busy ? null : (v) => setState(() => reason = v!),
-                  ),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => reviewer = v),
+                    ),
+                  ],
+                  if (!first) ...[
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(remove),
+                      value: reason,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Reason'),
+                      items: [
+                        for (final x
+                            in remove
+                                ? const [
+                                    'Remove outdated photo',
+                                    'Photo added in error',
+                                    'Privacy request',
+                                  ]
+                                : const [
+                                    'Updated profile photo',
+                                    'Recent photo',
+                                    'Correct profile photo',
+                                  ])
+                          DropdownMenuItem(
+                            value: x,
+                            child: Text(x, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => reason = v!),
+                    ),
+                  ],
                 ],
+                if (data != null)
+                  PhotoHistoryButton(
+                    kind: widget.kind,
+                    id: widget.id,
+                    label: 'Photo history',
+                  ),
                 if (error != null)
                   Text(
                     error!,
@@ -464,12 +578,18 @@ class _PhotoEditorState extends State<_PhotoEditor> {
             onPressed: busy ? null : () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
-          if (!pending && people.isNotEmpty)
+          if (data != null && !pending && (!review || people.isNotEmpty))
             FilledButton(
               onPressed: canSubmit
-                  ? () => submit(data?['current'], approver)
+                  ? () => submit(data['current'], approver, review, first)
                   : null,
-              child: Text(busy ? 'Sending…' : 'Submit for approval'),
+              child: Text(
+                busy
+                    ? 'Saving…'
+                    : review
+                    ? 'Submit for approval'
+                    : 'Save photo',
+              ),
             ),
         ],
       );

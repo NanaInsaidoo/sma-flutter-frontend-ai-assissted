@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 import '../../attendance/presentation/attendance_change_history_dialog.dart';
@@ -591,13 +592,19 @@ class _StaffAttendanceScreenState extends State<StaffAttendanceScreen> {
       builder: (context, box) {
         final identity = Row(
           children: [
-            CircleAvatar(
-              backgroundColor: AppColors.greenSoft,
-              child: Text(
-                entry.person.initials,
-                style: const TextStyle(
-                  color: AppColors.green,
-                  fontWeight: FontWeight.w800,
+            ProfilePortrait(
+              kind: 'USER',
+              id: entry.person.id,
+              name: entry.person.name,
+              size: 40,
+              child: CircleAvatar(
+                backgroundColor: AppColors.greenSoft,
+                child: Text(
+                  entry.person.initials,
+                  style: const TextStyle(
+                    color: AppColors.green,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),

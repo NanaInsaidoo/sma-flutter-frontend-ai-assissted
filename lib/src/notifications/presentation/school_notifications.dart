@@ -183,6 +183,7 @@ List<Notice<SchoolNoticeTarget>> schoolNotices(
             : key.isNotEmpty
             ? 'Requests & Approvals'
             : switch (n.sourceType) {
+                'PROFILE_PHOTO' => 'Staff profile',
                 'PAYMENT' => 'Fees & payments',
                 'ATTENDANCE_LATE_ESCALATION' => 'Student attendance',
                 'HOUSEHOLD_PRIMARY_AUDIT' => 'Households',
@@ -215,6 +216,8 @@ List<Notice<SchoolNoticeTarget>> schoolNotices(
             ? Icons.shield_outlined
             : money
             ? Icons.receipt_long_outlined
+            : n.sourceType == 'PROFILE_PHOTO'
+            ? Icons.photo_camera_outlined
             : n.sourceType == 'STAFF_LEAVE_EVENT'
             ? Icons.event_outlined
             : Icons.notifications_outlined,

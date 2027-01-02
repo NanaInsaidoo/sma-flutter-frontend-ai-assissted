@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
 
@@ -948,14 +949,20 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
               style: const TextStyle(color: AppColors.muted, fontSize: 11),
             ),
           ),
-          CircleAvatar(
-            radius: 22,
-            backgroundColor: AppColors.greenSoft,
-            child: Text(
-              _initials(entry.student.fullName),
-              style: const TextStyle(
-                color: AppColors.green,
-                fontWeight: FontWeight.w800,
+          ProfilePortrait(
+            kind: 'STUDENT',
+            id: entry.student.customStudentId,
+            name: entry.student.fullName,
+            size: 44,
+            child: CircleAvatar(
+              radius: 22,
+              backgroundColor: AppColors.greenSoft,
+              child: Text(
+                _initials(entry.student.fullName),
+                style: const TextStyle(
+                  color: AppColors.green,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
@@ -1367,15 +1374,21 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
           children: [
             Row(
               children: [
-                CircleAvatar(
-                  radius: 18,
-                  backgroundColor: AppColors.amber,
-                  child: Text(
-                    _initials(concern.fullName),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
+                ProfilePortrait(
+                  kind: 'STUDENT',
+                  id: concern.customStudentId,
+                  name: concern.fullName,
+                  size: 36,
+                  child: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: AppColors.amber,
+                    child: Text(
+                      _initials(concern.fullName),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                 ),

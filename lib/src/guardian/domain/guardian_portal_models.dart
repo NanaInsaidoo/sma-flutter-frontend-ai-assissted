@@ -4,6 +4,8 @@ import '../../notifications/domain/school_notification_models.dart'
 class GuardianProfileNotice {
   GuardianProfileNotice.fromJson(Map<String, dynamic> json)
     : id = _integer(json['id']),
+      photoTitle = json['photoTitle']?.toString() ?? '',
+      photoSubject = json['photoSubject']?.toString() ?? '',
       approved = json['status'] == 'APPROVED',
       read = json['read'] == true,
       createdAt = notificationTime(json['createdAt']);
@@ -11,7 +13,11 @@ class GuardianProfileNotice {
   final int id;
   final bool approved, read;
   final DateTime? createdAt;
-  String get title => approved
+  final String photoTitle, photoSubject;
+  bool get photo => photoTitle.isNotEmpty;
+  String get title => photo
+      ? photoTitle
+      : approved
       ? 'Your profile change was approved'
       : 'Your profile change was rejected';
 }

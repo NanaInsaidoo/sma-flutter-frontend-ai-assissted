@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
+import '../../common/profile_photos.dart';
 import '../domain/teacher_term_review_models.dart';
 
 const _pendingTextColor = Color(0xFF805209);
@@ -438,6 +439,40 @@ class _TeacherTermClosingScreenState extends State<TeacherTermClosingScreen> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (_review?.headmasterUserId != null) ...[
+          Row(
+            children: [
+              ProfilePortrait(
+                kind: 'USER',
+                id: _review!.headmasterUserId,
+                name: _review!.headmasterName,
+                size: 52,
+                child: const CircleAvatar(
+                  radius: 26,
+                  child: Icon(Icons.person_outline_rounded),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_review!.headmasterName.isNotEmpty)
+                      Text(
+                        _review!.headmasterName,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    const Text('Headmaster'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ],
         ...leadershipQuestions.entries.map(
           (e) => Padding(
             padding: const EdgeInsets.only(bottom: 14),

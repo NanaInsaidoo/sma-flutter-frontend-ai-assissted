@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import '../../common/public_id.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -5904,11 +5905,17 @@ class _AssignmentReadOnlyViewState extends State<_AssignmentReadOnlyView> {
     final id = student['id']?.toString() ?? '';
     final studentRatings = ratings[id] ?? const {};
     return ExpansionTile(
-      leading: CircleAvatar(
-        child: Text(
-          (student['name']?.toString().trim().isNotEmpty ?? false)
-              ? student['name'].toString().trim()[0].toUpperCase()
-              : '?',
+      leading: ProfilePortrait(
+        kind: 'STUDENT',
+        id: id,
+        name: student['name']?.toString() ?? '',
+        size: 40,
+        child: CircleAvatar(
+          child: Text(
+            (student['name']?.toString().trim().isNotEmpty ?? false)
+                ? student['name'].toString().trim()[0].toUpperCase()
+                : '?',
+          ),
         ),
       ),
       title: Text(
@@ -6670,11 +6677,17 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
                 padding: const EdgeInsets.all(14),
                 child: Row(
                   children: [
-                    CircleAvatar(
-                      child: Text(
-                        student['name'].toString().isEmpty
-                            ? '?'
-                            : student['name'].toString()[0],
+                    ProfilePortrait(
+                      kind: 'STUDENT',
+                      id: id,
+                      name: student['name']?.toString() ?? '',
+                      size: 40,
+                      child: CircleAvatar(
+                        child: Text(
+                          student['name'].toString().isEmpty
+                              ? '?'
+                              : student['name'].toString()[0],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -6749,11 +6762,17 @@ class _AssignmentEntryState extends State<_AssignmentEntry> {
               .toList();
           return Card(
             child: ExpansionTile(
-              leading: Icon(
+              leading: ProfilePortrait(
+                kind: 'STUDENT',
+                id: id,
+                name: student['name']?.toString() ?? '',
+                size: 36,
+                child: Icon(
                 missing.isEmpty
                     ? Icons.check_circle
                     : Icons.warning_amber_rounded,
                 color: missing.isEmpty ? Colors.green : Colors.orange,
+                ),
               ),
               title: Text(student['name'].toString()),
               subtitle: Text(
@@ -7947,14 +7966,20 @@ class _ConsolidatedReviewState extends State<_ConsolidatedReview> {
               ),
               const SizedBox(width: 6),
             ],
-            CircleAvatar(
-              radius: 22,
-              backgroundColor: const Color(0xFFE4F5F2),
-              child: Text(
-                initials,
-                style: const TextStyle(
-                  color: Color(0xFF16766B),
-                  fontWeight: FontWeight.w800,
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: student['id'],
+              name: name,
+              size: 44,
+              child: CircleAvatar(
+                radius: 22,
+                backgroundColor: const Color(0xFFE4F5F2),
+                child: Text(
+                  initials,
+                  style: const TextStyle(
+                    color: Color(0xFF16766B),
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
             ),
@@ -9268,7 +9293,24 @@ class _StudentFinalReviewState extends State<_StudentFinalReview> {
               'Review the combined teacher ratings and add the student’s final class-teacher comment.',
           };
     return Scaffold(
-      appBar: AppBar(title: Text(widget.student['name'].toString())),
+      appBar: AppBar(
+        title: Row(
+          children: [
+            ProfilePortrait(
+              kind: 'STUDENT',
+              id: widget.student['id'],
+              name: widget.student['name'].toString(),
+              size: 36,
+              child: const CircleAvatar(
+                radius: 18,
+                child: Icon(Icons.person_outline),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Text(widget.student['name'].toString())),
+          ],
+        ),
+      ),
       bottomNavigationBar:
           widget.commentProgress != null &&
               !lockedForReview &&

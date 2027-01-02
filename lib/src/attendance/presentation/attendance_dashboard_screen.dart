@@ -1,5 +1,6 @@
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
+import '../../common/profile_photos.dart';
 
 import '../../theme/app_theme.dart';
 import '../domain/attendance_models.dart';
@@ -3257,20 +3258,44 @@ class _AttendanceReportsViewState extends State<_AttendanceReportsView> {
                             (student) => DataRow(
                               cells: [
                                 DataCell(
-                                  Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(student.studentName),
-                                      Text(
-                                        displayPublicIds(
-                                          student.customStudentId,
+                                      ProfilePortrait(
+                                        kind: 'STUDENT',
+                                        id: student.customStudentId,
+                                        name: student.studentName,
+                                        size: 32,
+                                        child: CircleAvatar(
+                                          radius: 16,
+                                          child: Text(
+                                            student.studentName.isEmpty
+                                                ? '?'
+                                                : student
+                                                      .studentName
+                                                      .characters
+                                                      .first,
+                                          ),
                                         ),
-                                        style: const TextStyle(
-                                          color: AppColors.muted,
-                                          fontSize: 10,
-                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(student.studentName),
+                                          Text(
+                                            displayPublicIds(
+                                              student.customStudentId,
+                                            ),
+                                            style: const TextStyle(
+                                              color: AppColors.muted,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),

@@ -2299,6 +2299,7 @@ class _GuardianProfileHeader extends StatelessWidget {
                 ],
               ),
             ),
+            PhotoHistoryButton(kind: 'GUARDIAN', id: guardian.customGuardianId),
             if (guardian.isPrimary)
               const _StatusPill(
                 label: 'Primary guardian',

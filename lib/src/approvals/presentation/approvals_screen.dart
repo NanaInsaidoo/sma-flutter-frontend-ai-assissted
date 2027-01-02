@@ -246,7 +246,12 @@ Future<void> openApprovalDetails({
       receivedQuantity: receivedQuantity,
       itemsInRecipientPossession: itemsInRecipientPossession,
     );
-    if (context.mounted) onInboxChanged(inbox);
+    if (context.mounted) {
+      if (request.type == 'PROFILE_PHOTO' && action == 'APPROVE') {
+        refreshPortraits(context);
+      }
+      onInboxChanged(inbox);
+    }
   }
 
   if (item.type == 'STAFF_LEAVE') {
@@ -981,6 +986,9 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
       reason: reason,
       approverId: approverId,
     );
+    if (mounted && item.type == 'PROFILE_PHOTO' && action == 'APPROVE') {
+      refreshPortraits(context);
+    }
     _applyInbox(inbox);
   }
 

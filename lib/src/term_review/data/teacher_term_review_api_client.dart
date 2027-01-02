@@ -131,6 +131,8 @@ class TeacherTermReviewApiClient implements TeacherTermReviewRepository {
     deadline: _date(j['deadline']),
   );
   TeacherTermReview _review(Map<String, dynamic> j) => TeacherTermReview(
+    headmasterUserId: int.tryParse('${j['headmasterUserId']}'),
+    headmasterName: j['headmasterName']?.toString() ?? '',
     termId: _i(j['termId']),
     status: '${j['windowStatus']}',
     opensOn: _date(j['opensOn']),

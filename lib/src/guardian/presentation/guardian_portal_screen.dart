@@ -205,7 +205,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('Profile change')),
+          appBar: AppBar(
+            title: Text(n.photo ? 'Photo update' : 'Profile change'),
+          ),
           body: ListView(
             padding: const EdgeInsets.all(20),
             children: [
@@ -216,12 +218,13 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                     context,
                   ).formatMediumDate(n.createdAt!.toLocal()),
                 ),
-              if (!n.approved)
+              if (n.photo) Text(n.photoSubject),
+              if (!n.photo && !n.approved)
                 const Text(
                   'Your recorded details remain unchanged. Contact the school if you have questions.',
                 ),
               const SizedBox(height: 16),
-              _GuardianStoredDetailsCard(api: widget.api),
+              if (!n.photo) _GuardianStoredDetailsCard(api: widget.api),
             ],
           ),
         ),
@@ -265,13 +268,15 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen>
                   Notice(
                     target: n,
                     title: n.title,
-                    subject: data.schoolName,
-                    link: 'View profile',
+                    subject: n.photo ? n.photoSubject : data.schoolName,
+                    link: n.photo ? 'View update' : 'View profile',
                     time: n.createdAt,
-                    icon: n.approved
+                    icon: n.photo
+                        ? Icons.photo_camera_outlined
+                        : n.approved
                         ? Icons.person_outline_rounded
                         : Icons.cancel_outlined,
-                    color: n.approved
+                    color: n.approved || n.photo
                         ? const Color(0xFF006A60)
                         : const Color(0xFFA13850),
                     unread: !n.read,
@@ -5497,11 +5502,15 @@ class _ParentMessagesState extends State<_ParentMessages> {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(
-                    n.approved
+                    n.photo
+                        ? Icons.photo_camera_outlined
+                        : n.approved
                         ? Icons.check_circle_outline
                         : Icons.cancel_outlined,
                   ),
-                  title: Text(n.title),
+                  title: Text(
+                    n.photo ? '${n.title} · ${n.photoSubject}' : n.title,
+                  ),
                   subtitle: n.createdAt == null
                       ? null
                       : Text(

@@ -1,3 +1,4 @@
+import '../../common/profile_photos.dart';
 import 'package:flutter/material.dart';
 
 import '../../common/display_formatters.dart';
@@ -232,19 +233,25 @@ class _TeacherReviewManagementPanelState
     final person = Row(
       children: [
         ExcludeSemantics(
-          child: CircleAvatar(
-            radius: 19,
-            backgroundColor: AppColors.greenSoft,
-            foregroundColor: const Color(0xFF17685C),
-            child: initials.isEmpty
-                ? const Icon(Icons.person_outline, size: 19)
-                : Text(
-                    initials,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
+          child: ProfilePortrait(
+            kind: 'USER',
+            id: teacher.teacherUserId,
+            name: teacher.name,
+            size: 38,
+            child: CircleAvatar(
+              radius: 19,
+              backgroundColor: AppColors.greenSoft,
+              foregroundColor: const Color(0xFF17685C),
+              child: initials.isEmpty
+                  ? const Icon(Icons.person_outline, size: 19)
+                  : Text(
+                      initials,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
+            ),
           ),
         ),
         const SizedBox(width: 12),

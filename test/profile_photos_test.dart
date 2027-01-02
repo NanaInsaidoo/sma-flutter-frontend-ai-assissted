@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:school_management_app/src/common/profile_photos.dart';
+import 'package:school_management_app/src/common/photo_history.dart';
 
 Widget portraits({
   bool canEdit = false,
@@ -58,6 +59,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.photo_camera_outlined));
         await tester.pumpAndSettle();
+        expect(find.text('Reviewer'), findsNothing);
+        expect(find.text('Reason'), findsNothing);
         await tester.tap(find.text('Choose photo'));
         await tester.pump();
         await tester.pumpWidget(portraits(canEdit: true, token: 'resumed'));
@@ -68,19 +71,17 @@ void main() {
         // A scheduled token renewal can also occur while reviewing the image.
         await tester.pumpWidget(portraits(canEdit: true, token: 'renewed'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Submit for approval'));
+        await tester.tap(find.text('Save photo'));
         await tester.pumpAndSettle();
         expect(find.text('This session has ended.'), findsNothing);
-        expect(find.text('Photo change sent for approval.'), findsOneWidget);
+        expect(find.text('Photo saved.'), findsOneWidget);
         expect(submissions, hasLength(1));
         expect(submissions.single.headers['Authorization'], 'Bearer renewed');
         expect(submissions.single.headers['X-School-ID'], 'school-a');
         expect(jsonDecode(submissions.single.body), {
           'kind': 'STUDENT',
           'target': 'P0',
-          'reason': 'New profile photo',
           'current': null,
-          'reviewer': 2,
           'removal': false,
           'image': png,
         });
@@ -89,7 +90,7 @@ void main() {
         if (req.url.path.endsWith('/lookup')) return http.Response('{}', 200);
         if (req.method == 'GET') {
           return http.Response(
-            '{"reviewers":[{"id":2,"name":"School lead"}]}',
+            '{"requiresApproval":false,"reviewers":[]}',
             200,
           );
         }
@@ -98,6 +99,86 @@ void main() {
       }),
     );
   });
+
+  testWidgets('Replacement changes to independent review only for removal', (
+    tester,
+  ) async {
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(portraits(canEdit: true));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.photo_camera_outlined));
+        await tester.pumpAndSettle();
+        expect(find.text('Reason'), findsOneWidget);
+        expect(find.text('Reviewer'), findsNothing);
+        expect(find.text('Save photo'), findsOneWidget);
+        await tester.tap(find.text('Remove photo'));
+        await tester.pumpAndSettle();
+        expect(find.text('Reviewer'), findsOneWidget);
+        expect(find.text('Submit for approval'), findsOneWidget);
+        expect(find.text('Save photo'), findsNothing);
+      },
+      () => MockClient(
+        (req) async => http.Response(
+          req.url.path.endsWith('/lookup')
+              ? '{}'
+              : '{"current":27,"requiresApproval":false,"reviewers":[{"id":2,"name":"School lead"}]}',
+          200,
+        ),
+      ),
+    );
+  });
+
+  testWidgets('Restoring a removed portrait requires a reviewer', (
+    tester,
+  ) async {
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(portraits(canEdit: true));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.photo_camera_outlined));
+        await tester.pumpAndSettle();
+        expect(find.text('Reviewer'), findsOneWidget);
+        expect(find.text('Reason'), findsOneWidget);
+        expect(find.text('Submit for approval'), findsOneWidget);
+        expect(find.text('Save photo'), findsNothing);
+      },
+      () => MockClient(
+        (req) async => http.Response(
+          req.url.path.endsWith('/lookup')
+              ? '{}'
+              : '{"current":null,"restoration":true,"requiresApproval":true,"reviewers":[{"id":2,"name":"School lead"}]}',
+          200,
+        ),
+      ),
+    );
+  });
+
+  test(
+    'Photo log exports version references and escapes spreadsheet formulas',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final row = photoLogRow({
+        'action': 'Replacement',
+        'name': 'Ama Doe',
+        'kind': 'STUDENT',
+        'school': 'School',
+        'target': 'STU-1',
+        'reason': '=Example, "test"',
+        'id': 4,
+        'requestedBy': 'Alex',
+        'createdAt': '2026-12-01T11:22:33',
+        'previousPhoto': 3,
+        'newPhoto': 4,
+        'status': 'APPLIED',
+      });
+      expect(row['Status'], 'Saved directly');
+      expect(photoLogCsv([row]), contains("'=Example"));
+      expect(photoLogCsv([row]), contains('"#3","#4"'));
+      final data = await photoLogPdf([row]);
+      expect(ascii.decode(data.take(4).toList()), '%PDF');
+    },
+  );
 
   for (final change in {
     'sign-out': portraits(token: null),
@@ -231,7 +312,7 @@ void main() {
           if (req.url.path.endsWith('/lookup')) return http.Response('{}', 200);
           if (req.method == 'GET') {
             return http.Response(
-              '{"current":27,"pending":false,"reviewers":[{"id":2,"name":"School lead"}]}',
+              '{"current":27,"pending":false,"requiresApproval":false,"reviewers":[{"id":2,"name":"School lead"}]}',
               200,
             );
           }

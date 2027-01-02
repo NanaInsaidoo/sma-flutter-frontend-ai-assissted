@@ -76,6 +76,8 @@ class TeacherTermReview extends TeacherReviewWindow {
     required super.status,
     super.opensOn,
     super.deadline,
+    this.headmasterUserId,
+    this.headmasterName = '',
     required this.reviewStatus,
     required this.reflection,
     required this.leadership,
@@ -87,6 +89,8 @@ class TeacherTermReview extends TeacherReviewWindow {
     required this.assessmentIncompleteCount,
     required this.evaluationIncompleteCount,
   });
+  final int? headmasterUserId;
+  final String headmasterName;
   final String reviewStatus;
   final Map<String, String> reflection, leadership;
   final List<NextTermRecommendation> recommendations;

@@ -1,5 +1,6 @@
 import '../../common/public_id.dart';
 import 'package:flutter/material.dart';
+import '../../common/profile_photos.dart';
 import '../../attendance/presentation/attendance_report_export.dart';
 import '../../common/display_formatters.dart';
 import '../../theme/app_theme.dart';
@@ -856,7 +857,28 @@ class _StaffAttendanceDashboardState extends State<StaffAttendanceDashboard> {
                     .map(
                       (row) => DataRow(
                         cells: [
-                          DataCell(Text(row.person.name)),
+                          DataCell(
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ProfilePortrait(
+                                  kind: 'USER',
+                                  id: row.person.id,
+                                  name: row.person.name,
+                                  size: 32,
+                                  child: CircleAvatar(
+                                    radius: 16,
+                                    child: Text(
+                                      row.person.initials,
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Text(row.person.name),
+                              ],
+                            ),
+                          ),
                           DataCell(Text(displayRoleName(row.person.role))),
                           DataCell(Text('${row.recordedDays}')),
                           DataCell(Text('${row.present}')),
