@@ -649,6 +649,7 @@ class _SchoolManagementAppState extends State<SchoolManagementApp>
         child: PhotoSession(
           school: _session?.customSchoolId,
           user: _session?.userId,
+          roles: _session?.effectiveRoles.toSet() ?? const {},
           refresh: _refreshAccessToken,
           token:
               _session == null ||

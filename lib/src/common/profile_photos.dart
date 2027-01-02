@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import '../messaging/messaging_api.dart';
 import '../theme/app_theme.dart';
@@ -17,10 +18,12 @@ class PhotoSession extends StatefulWidget {
     required this.user,
     required this.editable,
     required this.child,
+    this.roles = const {},
     this.refresh,
   });
   final String? school, token;
   final Object? user;
+  final Set<String> roles;
   final bool editable;
   final Future<String?> Function()? refresh;
   final Widget child;
@@ -55,8 +58,13 @@ class _PhotoSessionState extends State<PhotoSession> {
     if (old.school != widget.school ||
         old.user != widget.user ||
         old.editable != widget.editable ||
-        old.token != widget.token) {
+        !setEquals(old.roles, widget.roles) ||
+        (photos != null) != (widget.token?.isNotEmpty == true)) {
       bind();
+    } else if (old.token != widget.token) {
+      // Returning from the file picker can renew the token. An open editor
+      // still holds this client, so update it without closing the session.
+      photos?.api.token = widget.token;
     }
   }
 

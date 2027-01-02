@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -10,11 +12,14 @@ Widget portraits({
   bool canEdit = false,
   String? token = 'test',
   String school = 'school-a',
+  int user = 1,
+  Set<String> roles = const {'ADMINISTRATOR'},
   int count = 1,
 }) => PhotoSession(
   school: school,
   token: token,
-  user: 1,
+  user: user,
+  roles: roles,
   editable: canEdit,
   child: MaterialApp(
     home: Scaffold(
@@ -35,6 +40,103 @@ Widget portraits({
 );
 
 void main() {
+  testWidgets('Student photo uses the renewed token after the picker returns', (
+    tester,
+  ) async {
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    final bytes = base64Decode(png);
+    final picker = Completer<Object?>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('miguelruivo.flutter.plugins.filepicker'),
+      (_) => picker.future,
+    );
+    final submissions = <http.Request>[];
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(portraits(canEdit: true));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.photo_camera_outlined));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Choose photo'));
+        await tester.pump();
+        await tester.pumpWidget(portraits(canEdit: true, token: 'resumed'));
+        picker.complete([
+          {'name': 'portrait.png', 'size': bytes.length, 'bytes': bytes},
+        ]);
+        await tester.pumpAndSettle();
+        // A scheduled token renewal can also occur while reviewing the image.
+        await tester.pumpWidget(portraits(canEdit: true, token: 'renewed'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Submit for approval'));
+        await tester.pumpAndSettle();
+        expect(find.text('This session has ended.'), findsNothing);
+        expect(find.text('Photo change sent for approval.'), findsOneWidget);
+        expect(submissions, hasLength(1));
+        expect(submissions.single.headers['Authorization'], 'Bearer renewed');
+        expect(submissions.single.headers['X-School-ID'], 'school-a');
+        expect(jsonDecode(submissions.single.body), {
+          'kind': 'STUDENT',
+          'target': 'P0',
+          'reason': 'New profile photo',
+          'current': null,
+          'reviewer': 2,
+          'removal': false,
+          'image': png,
+        });
+      },
+      () => MockClient((req) async {
+        if (req.url.path.endsWith('/lookup')) return http.Response('{}', 200);
+        if (req.method == 'GET') {
+          return http.Response(
+            '{"reviewers":[{"id":2,"name":"School lead"}]}',
+            200,
+          );
+        }
+        submissions.add(req);
+        return http.Response('{"id":28}', 200);
+      }),
+    );
+  });
+
+  for (final change in {
+    'sign-out': portraits(token: null),
+    'another account': portraits(canEdit: true, user: 2),
+    'another school': portraits(canEdit: true, school: 'school-b'),
+    'a role change': portraits(canEdit: true, roles: {'HEAD_TEACHER'}),
+    'removal of edit access': portraits(),
+  }.entries) {
+    testWidgets('Open editor cannot submit after ${change.key}', (
+      tester,
+    ) async {
+      var submissions = 0;
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(portraits(canEdit: true));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(Icons.photo_camera_outlined));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Remove photo'));
+          await tester.pumpAndSettle();
+          await tester.pumpWidget(change.value);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Submit for approval'));
+          await tester.pumpAndSettle();
+          expect(submissions, 0);
+          expect(find.text('This session has ended.'), findsOneWidget);
+        },
+        () => MockClient((req) async {
+          if (req.url.path.endsWith('/lookup')) return http.Response('{}', 200);
+          if (req.method == 'POST') submissions++;
+          return http.Response(
+            '{"current":27,"reviewers":[{"id":2,"name":"School lead"}]}',
+            200,
+          );
+        }),
+      );
+    });
+  }
+
   testWidgets(
     'Read-only lists batch unique photos by school and preserve initials on failure',
     (tester) async {
